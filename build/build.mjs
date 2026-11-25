@@ -25,7 +25,7 @@ const targets = {
       // Firefox MV3 has no extension service workers; it runs background scripts as an event page.
       background: { scripts: ["background.js"], type: "module" },
       content_security_policy: LOCAL_WS_CSP,
-      browser_specific_settings: { gecko: { id: "agent-bridge@xore.dev", strict_min_version: "128.0" } },
+      browser_specific_settings: { gecko: { id: "remora@xore.dev", strict_min_version: "128.0" } },
     };
   },
   safari: (m) => {

@@ -1,6 +1,6 @@
 // Renders the real extension popup in every theme, light and dark, in a throwaway Opera GX profile,
 // checks that the browser is detected, and writes a single gallery image.
-// Usage (from opera-bridge/server):  node test/theme-shots.mjs <output folder>
+// Usage (from remora/server):  node test/theme-shots.mjs <output folder>
 import { WebSocket } from "ws";
 import { spawn, execSync } from "node:child_process";
 import http from "node:http";
@@ -14,7 +14,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const EXT = path.join(ROOT, "extension");
 const CDP_PORT = 9335, WEB_PORT = 17393;
 const OPERA = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA, "Programs", "Opera GX", "opera.exe");
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "gx-bridge-themes-"));
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-themes-"));
 const THEMES = ["operagx", "opera", "chrome", "edge", "brave", "vivaldi", "firefox", "safari", "neutral"];
 
 // Minimal CDP session on one target.

@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Agent Bridge",
+  "name": "Remora",
   "version": "0.2.0",
-  "description": "Lets a local AI agent (any MCP client) read and drive this browser over a token-protected localhost connection.",
+  "description": "Your AI agent rides along in this browser: it reads and drives your tabs over a private connection on your own computer.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "debugger", "scripting", "storage", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_popup": "popup.html", "default_title": "Agent Bridge" }
+  "action": { "default_popup": "popup.html", "default_title": "Remora" }
 }

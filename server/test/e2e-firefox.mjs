@@ -1,7 +1,7 @@
 // End-to-end test in Firefox: throwaway profile + dist/firefox as a temporary add-on + real MCP server.
 // Firefox's own WebDriver BiDi (--remote-debugging-port) installs the add-on and seeds its token;
 // everything else goes through the bridge exactly as an agent would use it.
-// Usage (from opera-bridge/server):  FIREFOX_EXE=path\to\firefox.exe node test/e2e-firefox.mjs
+// Usage (from remora/server):  FIREFOX_EXE=path\to\firefox.exe node test/e2e-firefox.mjs
 import { WebSocket } from "ws";
 import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ import { ROOT, SERVER, TOKEN, cleanupKeys, sleep, results, check, startWeb, mcpC
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
 const PORT = 17397, WEB_PORT = 17396, BIDI_PORT = 9334;
-const ADDON_ID = "agent-bridge@xore.dev";
+const ADDON_ID = "remora@xore.dev";
 const ADDON_UUID = "3c1d9a52-7e0b-4f39-9a64-2b8e5d0c7f11"; // pinned so the test knows the moz-extension:// host
 const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-ff-e2e-"));
 const DIST = path.join(ROOT, "dist", "firefox");
@@ -58,7 +58,7 @@ function bidiConnect(url) {
 
 try {
   daemon = spawn(process.execPath, [SERVER, "--daemon"], {
-    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, REMORA_PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"],
   });
   let daemonLog = "";
   daemon.stderr.on("data", (d) => (daemonLog += d));

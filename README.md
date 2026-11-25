@@ -1,6 +1,8 @@
-# Agent Bridge
+# remora
 
-Lets an AI agent (Claude Code or any MCP client) drive **your own browser** with your real profile and sign-ins.
+*Your AI rides along in your real browser.*
+
+Like a remora riding with a shark, the agent works inside the browser you already use instead of launching its own. It lets an AI agent (Claude Code or any MCP client) drive **your own browser** with your real profile and sign-ins.
 
 ```
 MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
@@ -34,7 +36,7 @@ like plain Chromium to extensions, so they get a neutral theme. Any theme can be
 ## Everything stays on your computer
 
 The bridge only listens on `127.0.0.1` (your own machine); nothing is sent to any server, ours included. Two keys,
-both generated on first run and stored only in `~/.opera-bridge/`:
+both generated on first run and stored only in `~/.remora/`:
 
 | Key | File | Who uses it | What it allows |
 |---|---|---|---|
@@ -45,7 +47,7 @@ both generated on first run and stored only in `~/.opera-bridge/`:
 The bridge only answers browser extensions: browsers attach the extension's identity (its `chrome-extension://` or
 `moz-extension://` origin) to the request, web pages are refused outright, and the answer is the extension key only.
 So even another extension that pressed the same button couldn't drive your browser with it. Every pairing is
-recorded in `~/.opera-bridge/paired.json` and shown by the `status` tool. To reset everything, delete the folder.
+recorded in `~/.remora/paired.json` and shown by the `status` tool. To reset everything, delete the folder.
 
 ## Build
 
@@ -66,7 +68,7 @@ recorded in `~/.opera-bridge/paired.json` and shown by the `status` tool. To res
 
 ## Always-on mode
 
-`node server/index.mjs --daemon` runs just the hub (no MCP) and logs to `~/.opera-bridge/daemon.log`.
+`node server/index.mjs --daemon` runs just the hub (no MCP) and logs to `~/.remora/daemon.log`.
 MCP sessions relay through it, so the browser stays connected while sessions start and stop.
 `node server/index.mjs --reload-extension` reloads the browser extension through the bridge after an update.
 

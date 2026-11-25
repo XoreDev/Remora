@@ -3,7 +3,7 @@
 // wrong person by click time), relative times tick every second, and the other side shows "typing…"
 // before answering. Runs the agent's fast path through the real MCP server + extension (throwaway
 // Opera GX) and reports calls, seconds and tokens per step, for both input drivers.
-// Usage (from opera-bridge/server):  node test/scenario.mjs
+// Usage (from remora/server):  node test/scenario.mjs
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { WebSocket } from "ws";
@@ -17,7 +17,7 @@ import { ROOT, SERVER, TOKEN, sleep, results, check, cleanupKeys } from "./share
 const EXT = path.join(ROOT, "extension");
 const PORT = 17389, CDP_PORT = 9337, WEB_PORT = 17388;
 const OPERA = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA, "Programs", "Opera GX", "opera.exe");
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "gx-bridge-scenario-"));
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-scenario-"));
 
 const NAMES = ["Ibrahim", "M", "Emir Ali", "Haitham", "Mayusi", "perla", "omar", "Obai Haji", "Lyam", "vickyy", "Abood", "Rastin",
   "Yousef Fahmy", "Asim", "Tage", "hyunji", "Saeed", "MUSA", "edoalae", "Adam", "aser", "jad", "Maazin", "olivia", "Muhammed Thaha"];
@@ -90,10 +90,10 @@ async function seedAndConnect(sw, driver) {
 }
 
 try {
-  daemon = spawn(process.execPath, [SERVER, "--daemon"], { env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) }, stdio: "ignore" });
+  daemon = spawn(process.execPath, [SERVER, "--daemon"], { env: { ...process.env, REMORA_PORT: String(PORT) }, stdio: "ignore" });
   await sleep(1200);
   client = new Client({ name: "scenario", version: "0" });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) } }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...process.env, REMORA_PORT: String(PORT) } }));
   opera = spawn(OPERA, [`--user-data-dir=${PROFILE}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`,
     `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
   let sw;

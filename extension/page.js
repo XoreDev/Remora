@@ -11,7 +11,7 @@ export function snapshotPage(opts) {
   // The panel around an element (the chat pane around a message box): the highest ancestor that is
   // still narrower than most of the window. Replies to what's typed there show up inside it.
   const paneOf = (ref) => {
-    const el = ref != null && document.querySelector(`[data-gx-ref="${ref}"]`);
+    const el = ref != null && document.querySelector(`[data-remora-ref="${ref}"]`);
     if (!el) return document.body || document.documentElement;
     let pane = null;
     for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
@@ -68,7 +68,7 @@ export function snapshotPage(opts) {
     } catch { return h.slice(0, 60); }
   };
 
-  let next = window.__gxNextRef || 1;
+  let next = window.__remoraNextRef || 1;
   const inter = new Set(document.querySelectorAll(INTERACTIVE));
   const all = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
   const nodes = within != null ? [...all].filter((el) => region.contains(el)) : all;
@@ -77,7 +77,7 @@ export function snapshotPage(opts) {
   let size = 0, truncated = false, outside = 0, moreMatches = 0;
   // What each ref looked like when the agent last saw it, so an action can tell if a site reused the
   // element for something else (virtualized lists do) and follow the original instead.
-  const sigs = window.__gxSigs || (window.__gxSigs = {});
+  const sigs = window.__remoraSigs || (window.__remoraSigs = {});
   const usedRefs = new Set();
 
   for (const el of nodes) {
@@ -87,13 +87,13 @@ export function snapshotPage(opts) {
     let line;
     if (inter.has(el)) {
       // Sites that clone elements copy our attribute too; each element must have its own ref.
-      if (!el.dataset.gxRef || usedRefs.has(el.dataset.gxRef)) el.dataset.gxRef = String(next++);
-      usedRefs.add(el.dataset.gxRef);
+      if (!el.dataset.remoraRef || usedRefs.has(el.dataset.remoraRef)) el.dataset.remoraRef = String(next++);
+      usedRefs.add(el.dataset.remoraRef);
       const role = roleOf(el), name = nameOf(el);
       // A ref remembers what the agent was shown. State snapshots (for change reports) aren't shown, so
       // they only fill in refs that have no memory yet; the report itself records what it mentions.
-      if (mode !== "state" || !sigs[el.dataset.gxRef]) sigs[el.dataset.gxRef] = role + "|" + name;
-      line = `[${el.dataset.gxRef}] ${role} "${name}"`;
+      if (mode !== "state" || !sigs[el.dataset.remoraRef]) sigs[el.dataset.remoraRef] = role + "|" + name;
+      line = `[${el.dataset.remoraRef}] ${role} "${name}"`;
       if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
       if (["textbox", "combobox", "searchbox"].includes(role) && el.value) line += ` ="${String(el.value).slice(0, 60)}"`;
       if (el.type === "checkbox" || el.type === "radio") line += el.checked ? " [x]" : " [ ]";
@@ -105,7 +105,7 @@ export function snapshotPage(opts) {
     }
     if (q && !line.toLowerCase().includes(q)) continue;
     if (scope !== "viewport" && !inView(el)) {
-      if (mode === "state") { if (inter.has(el)) offscreen.push(el.dataset.gxRef); }
+      if (mode === "state") { if (inter.has(el)) offscreen.push(el.dataset.remoraRef); }
       else line += " (offscreen)";
     }
     if (seenLines.has(line)) continue; // nested elements often repeat the same text
@@ -115,7 +115,7 @@ export function snapshotPage(opts) {
     lines.push(line);
     size += line.length + 1;
   }
-  window.__gxNextRef = next;
+  window.__remoraNextRef = next;
 
   if (mode === "state") {
     // Visible text near the elements (toasts, errors, new list items) for change reports.
@@ -131,7 +131,7 @@ export function snapshotPage(opts) {
     let a = document.activeElement;
     while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
     const focus = a && a !== document.body && a !== document.documentElement
-      ? `${a.dataset?.gxRef ? `[${a.dataset.gxRef}] ` : ""}${roleOf(a)} "${nameOf(a)}"` : "";
+      ? `${a.dataset?.remoraRef ? `[${a.dataset.remoraRef}] ` : ""}${roleOf(a)} "${nameOf(a)}"` : "";
     const dialogs = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog]')]
       .filter(visible).map((d) => `dialog "${nameOf(d).slice(0, 60)}"`);
     return { url: location.href, title: document.title, lines, offscreen, texts: [...texts], focus, dialogs,
@@ -141,14 +141,14 @@ export function snapshotPage(opts) {
   const head = `${document.title} | ${location.href}\nviewport ${vw}x${vh}, scrolled ${Math.round(scrollY)}/${document.documentElement.scrollHeight}` +
     (document.querySelectorAll("iframe").length ? `, ${document.querySelectorAll("iframe").length} iframe(s) not included` : "");
   if (mode === "diff") {
-    const prev = window.__gxLastSnap || [];
-    window.__gxLastSnap = lines;
+    const prev = window.__remoraLastSnap || [];
+    window.__remoraLastSnap = lines;
     const before = new Set(prev), now = new Set(lines);
     const added = lines.filter((l) => !before.has(l)), removed = prev.filter((l) => !now.has(l));
     if (!added.length && !removed.length) return `${head}\nno change since the last read_page`;
     return `${head}\nsince the last read_page:\n` + [...added.map((l) => "+ " + l), ...removed.map((l) => "- " + l)].join("\n");
   }
-  window.__gxLastSnap = lines;
+  window.__remoraLastSnap = lines;
   const tail = [
     truncated ? "…truncated; narrow it with find" : "",
     moreMatches ? `+${moreMatches} more matches; use a more specific query` : "",
@@ -158,7 +158,7 @@ export function snapshotPage(opts) {
 }
 
 export function refCenter(ref, scroll) {
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!el) return null;
   if (scroll) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const r = el.getBoundingClientRect();
@@ -167,7 +167,7 @@ export function refCenter(ref, scroll) {
 
 // Element box in CSS px (for element screenshots), scrolled into view.
 export function refRect(ref) {
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!el) return null;
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const r = el.getBoundingClientRect();
@@ -198,7 +198,7 @@ export function pageText(maxChars, offset, fromEnd) {
 }
 
 export function setValue(ref, value) {
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!el) return { ok: false, error: `ref ${ref} not found; call read_page again` };
   el.scrollIntoView({ block: "center", behavior: "instant" });
   if (el.tagName === "SELECT") {
@@ -224,7 +224,7 @@ export function setValue(ref, value) {
 }
 
 export function scrollRefIntoView(ref) {
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!el) return false;
   el.scrollIntoView({ block: "center", behavior: "instant" });
   return true;
@@ -299,8 +299,8 @@ export function resolveRef(ref) {
   ).slice(0, 100);
   // Words that tick (12s, 3m) never identify anything.
   const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w));
-  const want = (window.__gxSigs || {})[ref];
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const want = (window.__remoraSigs || {})[ref];
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!want) return el ? { ok: true, ref } : { ok: false, error: `ref ${ref} not found; call read_page or find again` };
   const [wantRole, ...rest] = want.split("|");
   const wantName = rest.join("|");
@@ -332,13 +332,13 @@ export function resolveRef(ref) {
   }
   // Give it a ref of its own: it may carry a copied one (even this very ref), and acting on a shared
   // ref would hit whichever element comes first.
-  if (!best.dataset.gxRef || document.querySelectorAll(`[data-gx-ref="${best.dataset.gxRef}"]`).length > 1) {
-    const n = window.__gxNextRef || 1;
-    best.dataset.gxRef = String(n);
-    window.__gxNextRef = n + 1;
+  if (!best.dataset.remoraRef || document.querySelectorAll(`[data-remora-ref="${best.dataset.remoraRef}"]`).length > 1) {
+    const n = window.__remoraNextRef || 1;
+    best.dataset.remoraRef = String(n);
+    window.__remoraNextRef = n + 1;
   }
-  window.__gxSigs[best.dataset.gxRef] = wantRole + "|" + nameOf(best);
-  return { ok: true, ref: best.dataset.gxRef, note: `[${ref}] ${now}; used [${best.dataset.gxRef}] "${nameOf(best).slice(0, 40)}"` };
+  window.__remoraSigs[best.dataset.remoraRef] = wantRole + "|" + nameOf(best);
+  return { ok: true, ref: best.dataset.remoraRef, note: `[${ref}] ${now}; used [${best.dataset.remoraRef}] "${nameOf(best).slice(0, 40)}"` };
 }
 
 // Watching for new text (a chat reply, a result, an error) in two quick calls, so the timing loop runs
@@ -349,7 +349,7 @@ export function watchStart(within) {
   // The panel around an element (the chat pane around a message box): the highest ancestor that is
   // still narrower than most of the window. Replies to what's typed there show up inside it.
   const paneOf = (ref) => {
-    const el = ref != null && document.querySelector(`[data-gx-ref="${ref}"]`);
+    const el = ref != null && document.querySelector(`[data-remora-ref="${ref}"]`);
     if (!el) return document.body || document.documentElement;
     let pane = null;
     for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
@@ -362,7 +362,7 @@ export function watchStart(within) {
   const region = paneOf(within);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
-  const old = window.__gxWatch;
+  const old = window.__remoraWatch;
   if (old) old.mo.disconnect();
   // Replies and results arrive as new elements, or as text in an element that was empty. Recycled
   // list rows (an existing element whose text is swapped for another person's) don't count.
@@ -387,14 +387,14 @@ export function watchStart(within) {
     const t = clean(n.nodeValue);
     if (t.length >= 2) before.add(t.slice(0, 300).replace(TICK, "#"));
   }
-  window.__gxWatch = { mo, fresh, before, region };
+  window.__remoraWatch = { mo, fresh, before, region };
   return true;
 }
 
 // New text since watchStart, from new or previously empty elements only. Clock text (47s, 11:34 PM)
 // is ignored; "typing…" indicators are returned separately so the caller can keep waiting past them.
 export function watchCollect() {
-  const w = window.__gxWatch;
+  const w = window.__remoraWatch;
   if (!w) return { lost: true };
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
@@ -419,14 +419,14 @@ export function watchCollect() {
 }
 
 export function watchStop() {
-  window.__gxWatch?.mo.disconnect();
-  window.__gxWatch = null;
+  window.__remoraWatch?.mo.disconnect();
+  window.__remoraWatch = null;
   return true;
 }
 
 // Records what refs looked like in a change report the agent was shown ([[ref, "role|name"], ...]).
 export function rememberSigs(pairs) {
-  const sigs = window.__gxSigs || (window.__gxSigs = {});
+  const sigs = window.__remoraSigs || (window.__remoraSigs = {});
   for (const [ref, sig] of pairs) sigs[ref] = sig;
   return true;
 }
@@ -434,7 +434,7 @@ export function rememberSigs(pairs) {
 // Is the element under (x, y) still the ref, still showing what the agent saw? Run right before a
 // debugger click presses, so a list that moved can't turn the click into a click on someone else.
 export function hitCheck(ref, x, y) {
-  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
   if (!el) return { ok: false, why: "gone" };
   let hit = document.elementFromPoint(x, y);
   while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
@@ -443,7 +443,7 @@ export function hitCheck(ref, x, y) {
   if (!inside) return { ok: false, why: "something else is under the pointer" };
   // Also what it shows: a list can swap the row's content between the ref check and the press, and
   // a click on the wrong person is worse than a refused one.
-  const want = (window.__gxSigs || {})[ref];
+  const want = (window.__remoraSigs || {})[ref];
   if (!want) return { ok: true };
   const first = (s) => (s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w))[0] || "");
   const wantName = want.split("|").slice(1).join("|");

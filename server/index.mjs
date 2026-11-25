@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Agent Bridge — MCP server (stdio) <-> browser extension (localhost WebSocket).
+// Remora — MCP server (stdio) <-> browser extension (localhost WebSocket).
 //
 // The first instance binds 127.0.0.1:PORT and becomes the "hub" the extension connects to.
 // Later instances (other Claude sessions) find the port taken and relay through the hub.
@@ -21,19 +21,33 @@ import { fileURLToPath } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
 // Code stamp: this file's modification time, which changes with every install or update.
-const STAMP = Number(process.env.OPERA_BRIDGE_STAMP) || Math.floor(fs.statSync(SELF).mtimeMs);
+// Settings come from REMORA_*; the old OPERA_BRIDGE_* names (before the rename) still work.
+const env = (name) => process.env[`REMORA_${name}`] || process.env[`OPERA_BRIDGE_${name}`];
+const STAMP = Number(env("STAMP")) || Math.floor(fs.statSync(SELF).mtimeMs);
 const IS_DAEMON = process.argv.includes("--daemon");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Should bridge `a` hold the hub rather than bridge `b`?
 const outranks = (a, b) => (a.stamp !== b.stamp ? a.stamp > b.stamp : a.daemon && !b.daemon);
 
-const PORT = Number(process.env.OPERA_BRIDGE_PORT || 17345);
+const PORT = Number(env("PORT") || 17345);
 const CALL_TIMEOUT_MS = 60_000;
-const DIR = process.env.OPERA_BRIDGE_DIR || path.join(os.homedir(), ".opera-bridge");
+const DIR = env("DIR") || path.join(os.homedir(), ".remora");
+// Before the rename the keys lived in ~/.opera-bridge. Copy them over once so an extension that's
+// already paired keeps working; the old folder is left as it was.
+if (!env("DIR")) {
+  const OLD_DIR = path.join(os.homedir(), ".opera-bridge");
+  if (!fs.existsSync(DIR) && fs.existsSync(OLD_DIR)) {
+    fs.mkdirSync(DIR, { recursive: true });
+    for (const f of ["token", "extension-token", "paired.json"]) {
+      const from = path.join(OLD_DIR, f);
+      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(DIR, f));
+    }
+  }
+}
 const PAIRED_FILE = path.join(DIR, "paired.json");
 const EXTENSION_ORIGIN = /^(chrome|opera|moz|safari-web)-extension:\/\/[^/]+$/;
 
-const log = (...a) => console.error("[opera-bridge]", ...a);
+const log = (...a) => console.error("[remora]", ...a);
 
 function loadSecret(name) {
   fs.mkdirSync(DIR, { recursive: true });
@@ -49,7 +63,7 @@ const EXT_TOKEN = loadSecret("extension-token");
 
 if (process.argv.includes("--reload-extension")) {
   const { WebSocket: WS } = await import("ws");
-  const sock = new WS(`ws://127.0.0.1:${process.env.OPERA_BRIDGE_PORT || 17345}`);
+  const sock = new WS(`ws://127.0.0.1:${PORT}`);
   const fail = (m) => { console.error(m); process.exit(1); };
   setTimeout(() => fail("no answer from the bridge"), 5000);
   sock.on("error", () => fail("the bridge isn't running"));
@@ -400,7 +414,7 @@ class Bridge {
 }
 
 const NOT_CONNECTED =
-  "The browser extension is not connected. Make sure 'Agent Bridge' is enabled in your browser's extensions page " +
+  "The browser extension is not connected. Make sure 'Remora' is enabled in your browser's extensions page " +
   "and that its popup shows 'Connected' (if it asks for a token, press 'Get token' in the popup).";
 
 // ---------------------------------------------------------------- daemon mode

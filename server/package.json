@@ -1,12 +1,12 @@
 {
-  "name": "opera-bridge-server",
-  "version": "0.1.0",
+  "name": "remora-server",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "MCP server that lets Claude Code drive Opera GX through the GX Agent Bridge extension.",
+  "description": "Remora: MCP server that lets an AI agent drive your own browser (Chrome, Edge, Brave, Opera, Firefox, Safari) through the Remora extension.",
   "main": "index.mjs",
   "bin": {
-    "opera-bridge": "index.mjs"
+    "remora": "index.mjs"
   },
   "scripts": {
     "start": "node index.mjs",

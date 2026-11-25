@@ -27,9 +27,9 @@ function renderToggle() {
 
 // The command that copies the token depends on the OS, not the browser.
 const TOKEN_HELP = {
-  win: ["Or copy it by hand in PowerShell:", "Get-Content ~/.opera-bridge/token | Set-Clipboard"],
-  mac: ["Or copy it by hand in Terminal:", "pbcopy < ~/.opera-bridge/token"],
-  linux: ["Or copy it by hand in a terminal (Wayland: wl-copy instead of xclip):", "xclip -selection clipboard < ~/.opera-bridge/token"],
+  win: ["Or copy it by hand in PowerShell:", "Get-Content ~/.remora/token | Set-Clipboard"],
+  mac: ["Or copy it by hand in Terminal:", "pbcopy < ~/.remora/token"],
+  linux: ["Or copy it by hand in a terminal (Wayland: wl-copy instead of xclip):", "xclip -selection clipboard < ~/.remora/token"],
 };
 async function renderTokenHelp() {
   let os = "";

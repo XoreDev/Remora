@@ -1,6 +1,6 @@
 // Who holds the bridge hub: newer code takes it over, the always-on daemon wins on equal code,
 // duplicate daemons exit, and an outdated daemon hands over and restarts itself.
-// No browser needed. Usage (from opera-bridge/server):  node test/handover.mjs
+// No browser needed. Usage (from remora/server):  node test/handover.mjs
 import { WebSocket } from "ws";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,7 +13,7 @@ const procs = [];
 // A bridge copy with a given code stamp. Sessions get a stdin pipe kept open, like an MCP client.
 function bridge(stamp, daemon = false) {
   const p = spawn(process.execPath, daemon ? [SERVER, "--daemon"] : [SERVER], {
-    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT), OPERA_BRIDGE_STAMP: String(stamp) },
+    env: { ...process.env, REMORA_PORT: String(PORT), REMORA_STAMP: String(stamp) },
     stdio: ["pipe", "ignore", "pipe"],
   });
   p.log = "";

@@ -2,7 +2,7 @@
 // counting what the agent receives. Text ~ chars/4 tokens; images ~ width*height/750 tokens (after the
 // model's own resize to at most 1568 px on the long edge), which is how Claude bills images.
 //
-// Usage (from opera-bridge/server):  node test/bench.mjs [out.json]
+// Usage (from remora/server):  node test/bench.mjs [out.json]
 // BENCH_ROOT=<another checkout> measures that checkout instead (for before/after).
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -19,7 +19,7 @@ const SERVER = path.join(ROOT, "server", "index.mjs");
 const EXT = path.join(ROOT, "extension");
 const PORT = 17392, CDP_PORT = 9336, WEB_PORT = 17391;
 const OPERA = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA, "Programs", "Opera GX", "opera.exe");
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "gx-bridge-bench-"));
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-bench-"));
 
 // ---------------------------------------------------------------- fixture pages
 const links = (n, label, base) => Array.from({ length: n }, (_, i) => `<a href="${base}/${label.toLowerCase()}-${i}?utm_source=nav&ref=${i}">${label} ${i}</a>`).join(" ");
@@ -73,10 +73,10 @@ const textOf = (r) => r.content.filter((c) => c.type === "text").map((c) => c.te
 let opera, daemon;
 const out = process.argv[2];
 try {
-  daemon = spawn(process.execPath, [SERVER, "--daemon"], { env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) }, stdio: "ignore" });
+  daemon = spawn(process.execPath, [SERVER, "--daemon"], { env: { ...process.env, REMORA_PORT: String(PORT) }, stdio: "ignore" });
   await sleep(1500);
   const client = new Client({ name: "bench", version: "0" });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) } }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...process.env, REMORA_PORT: String(PORT) } }));
   const { tools } = await client.listTools();
   const names = new Set(tools.map((t) => t.name));
   const defsChars = JSON.stringify(tools).length + (client.getInstructions?.() || "").length; // instructions travel with them

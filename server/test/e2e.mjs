@@ -1,5 +1,5 @@
 // End-to-end test: throwaway Opera GX profile + unpacked extension + real MCP server over stdio.
-// Usage (from opera-bridge/server):  node test/e2e.mjs
+// Usage (from remora/server):  node test/e2e.mjs
 import { WebSocket } from "ws";
 import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results,
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
 const OPERA = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA, "Programs", "Opera GX", "opera.exe");
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "gx-bridge-e2e-"));
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-e2e-"));
 const web = startWeb(WEB_PORT);
 const mcpClient = () => client(PORT);
 
@@ -27,7 +27,7 @@ function killOpera() {
 try {
   // Always-on daemon owns the port; MCP clients relay through it (the real setup).
   daemon = spawn(process.execPath, [SERVER, "--daemon"], {
-    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, REMORA_PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"],
   });
   let daemonLog = "";
   daemon.stderr.on("data", (d) => (daemonLog += d));
@@ -153,10 +153,10 @@ try {
   await relay.close();
 
   // --- hammering Reconnect must end connected, with the popup state agreeing
-  await swEval("for (let i = 0; i < 8; i++) gxReconnect(); true");
+  await swEval("for (let i = 0; i < 8; i++) remoraReconnect(); true");
   await sleep(3000);
   const afterSpam = JSON.parse(textOf(await call(hub, "status")));
-  const popupState = await swEval("gxState().status");
+  const popupState = await swEval("remoraState().status");
   const stillWorks = new RegExp(`^[* ]${tabId} `, "m").test(textOf(await call(hub, "tabs", { action: "list" })));
   check("reconnect spam: still connected, popup says connected, commands work",
     afterSpam.extensionConnected && popupState === "connected" && stillWorks, `popup=${popupState}`);
@@ -184,13 +184,13 @@ try {
   const offNow = JSON.parse(textOf(await call(hub, "status")));
   await sleep(8000); // longer than several retry/alarm cycles
   const offLater = JSON.parse(textOf(await call(hub, "status")));
-  const offState = await swEval("gxState().status");
+  const offState = await swEval("remoraState().status");
   check("Disconnect drops the connection and it stays off", !offNow.extensionConnected && !offLater.extensionConnected && offState === "off", `popup=${offState}`);
 
   await swEval("chrome.storage.local.set({ enabled: true })");
   let reconn;
   for (let i = 0; i < 20; i++) { reconn = JSON.parse(textOf(await call(hub, "status"))); if (reconn.extensionConnected) break; await sleep(250); }
-  check("Connect re-establishes it", reconn.extensionConnected && (await swEval("gxState().status")) === "connected");
+  check("Connect re-establishes it", reconn.extensionConnected && (await swEval("remoraState().status")) === "connected");
 
   // --- Claude sessions coming and going don't drop Opera's connection (daemon holds it)
   const before = JSON.parse(textOf(await call(hub, "status"))).extension.connectedAt;
@@ -205,7 +205,7 @@ try {
   const newer = new Client({ name: "e2e-newer", version: "0" });
   await newer.connect(new StdioClientTransport({
     command: process.execPath, args: [SERVER], stderr: "inherit",
-    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT), OPERA_BRIDGE_STAMP: String(Date.now() + 1e9) },
+    env: { ...process.env, REMORA_PORT: String(PORT), REMORA_STAMP: String(Date.now() + 1e9) },
   }));
   let moved;
   for (let i = 0; i < 40; i++) {
@@ -258,7 +258,7 @@ try {
   await restartOpera();
   let st = await waitStatus((s) => s.extensionConnected, 20);
   check("auto-connect on: connects when the browser opens, even after Disconnect",
-    st.extensionConnected && (await swEval("gxState().status")) === "connected", `popup=${await swEval("gxState().status")}`);
+    st.extensionConnected && (await swEval("remoraState().status")) === "connected", `popup=${await swEval("remoraState().status")}`);
 
   await swEval("chrome.storage.local.set({ autoConnect: false })");
   await restartOpera();
@@ -266,7 +266,7 @@ try {
   check("the auto-connect setting survives a browser restart", kept === "false", kept);
   await sleep(6000);
   st = JSON.parse(textOf(await call(newer, "status")));
-  const offAfterRestart = await swEval("gxState().status");
+  const offAfterRestart = await swEval("remoraState().status");
   check("auto-connect off: stays disconnected when the browser opens", !st.extensionConnected && offAfterRestart === "off",
     `popup=${offAfterRestart}`);
   await swEval("chrome.storage.local.set({ enabled: true })"); // Connect pressed

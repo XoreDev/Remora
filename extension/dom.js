@@ -31,7 +31,7 @@ export function domInput(action, a) {
 
   function locate() {
     if (a.ref != null) {
-      const el = document.querySelector(`[data-gx-ref="${a.ref}"]`);
+      const el = document.querySelector(`[data-remora-ref="${a.ref}"]`);
       if (!el) return { error: `ref_${a.ref} not found on the page; call read_page or find again` };
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       const r = el.getBoundingClientRect();
@@ -62,7 +62,7 @@ export function domInput(action, a) {
   function chain(n) { const out = []; for (; n; n = up(n)) if (n.nodeType === 1) out.push(n); return out; }
 
   function hoverTo(t, x, y) {
-    const prev = window.__gxHover && window.__gxHover.isConnected ? window.__gxHover : null;
+    const prev = window.__remoraHover && window.__remoraHover.isConnected ? window.__remoraHover : null;
     if (prev !== t) {
       const newChain = chain(t), oldChain = prev ? chain(prev) : [];
       if (prev) {
@@ -75,7 +75,7 @@ export function domInput(action, a) {
       for (const n of [...newChain].reverse()) if (!oldChain.includes(n)) {
         mouse("pointerenter", n, x, y, { bubbles: false }); mouse("mouseenter", n, x, y, { bubbles: false });
       }
-      window.__gxHover = t;
+      window.__remoraHover = t;
     }
     mouse("pointermove", t, x, y); mouse("mousemove", t, x, y);
   }

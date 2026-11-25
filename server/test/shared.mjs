@@ -11,10 +11,10 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, "..", "..");
 export const SERVER = path.join(ROOT, "server", "index.mjs");
-// Tests use their own key folder, so they never touch (or pair against) the real ~/.opera-bridge.
-// Servers spawned by the tests inherit OPERA_BRIDGE_DIR through process.env.
+// Tests use their own key folder, so they never touch (or pair against) the real ~/.remora.
+// Servers spawned by the tests inherit REMORA_DIR through process.env.
 export const BRIDGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-keys-"));
-process.env.OPERA_BRIDGE_DIR = BRIDGE_DIR;
+process.env.REMORA_DIR = BRIDGE_DIR;
 export const TOKEN = (await import("node:crypto")).randomBytes(24).toString("hex");
 fs.writeFileSync(path.join(BRIDGE_DIR, "token"), TOKEN);
 export const extToken = () => fs.readFileSync(path.join(BRIDGE_DIR, "extension-token"), "utf8").trim();
@@ -27,7 +27,7 @@ export function check(name, ok, info = "") {
   if (!ok) results.failures++;
 }
 
-const PAGE = `<!doctype html><title>GX bridge test</title>
+const PAGE = `<!doctype html><title>Remora test</title>
 <h1>Bridge test page</h1>
 <button id="b" onclick="this.textContent='clicked!'; console.log('button-clicked')">Press me</button>
 <input id="name" placeholder="Your name">
@@ -53,7 +53,7 @@ export async function mcpClient(port) {
   const c = new Client({ name: "e2e", version: "0" });
   await c.connect(new StdioClientTransport({
     command: process.execPath, args: [SERVER],
-    env: { ...process.env, OPERA_BRIDGE_PORT: String(port) }, stderr: "inherit",
+    env: { ...process.env, REMORA_PORT: String(port) }, stderr: "inherit",
   }));
   return c;
 }
@@ -85,12 +85,12 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const D = `[${label}]`;
   const created = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/` }));
   const tabId = created.tabId;
-  check(`tabs create + wait for load ${D}`, created.title === "GX bridge test", created.title);
+  check(`tabs create + wait for load ${D}`, created.title === "Remora test", created.title);
   const js = async (code) => textOf(await call(hub, "javascript", { tabId, code }));
 
   const list = textOf(await call(hub, "tabs", { action: "list" }));
   check(`tabs list includes new tab ${D}`, new RegExp(`^[* ]${tabId} `, "m").test(list));
-  const filtered = textOf(await call(hub, "tabs", { action: "list", query: "GX bridge" }));
+  const filtered = textOf(await call(hub, "tabs", { action: "list", query: "Remora test" }));
   check(`tabs list query filters ${D}`, /^\d+ tabs matching/.test(filtered) && filtered.includes(String(tabId)), filtered.split("\n")[0]);
 
   const snap = textOf(await call(hub, "read_page", { tabId }));
@@ -212,6 +212,6 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const nav = textOf(await call(hub, "click", { tabId, ref: twoRef }));
   check(`a click that navigates reports the new page ${D}`, /now at: Two \|/.test(nav), nav);
   const back = tabOf(await call(hub, "navigate", { tabId, url: "back" }));
-  check(`navigate + back ${D}`, back.title === "GX bridge test", back.title);
+  check(`navigate + back ${D}`, back.title === "Remora test", back.title);
   return tabId;
 }
