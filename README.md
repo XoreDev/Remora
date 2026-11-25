@@ -10,7 +10,7 @@ MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:1734
 |---|---|---|---|
 | Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Arc | `extension/` (or `dist/chromium`) | `cdp` (trusted), `dom` | Tested (Opera GX, both drivers) |
 | Firefox 128+ | `dist/firefox` | `dom` | Tested (Firefox 161) |
-| Safari (macOS) | `dist/safari` + Xcode wrapper | `dom` | Built, needs a Mac to package and test |
+| Safari (macOS) | `dist/safari` + Xcode wrapper | `dom` | Page side tested in WebKit 27.2; extension itself needs a Mac |
 
 Every tool works with every driver. `cdp` uses `chrome.debugger` for trusted input (`isTrusted === true`) and shows
 the browser's "started debugging this browser" bar. `dom` sends page events and performs the default action itself
@@ -68,3 +68,7 @@ runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/
 
 `$env:FIREFOX_EXE = "<path to firefox.exe>"; node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
 `dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, and runs the same suite.
+
+`$env:PLAYWRIGHT_CORE = "<playwright-core folder>"; node test/e2e-webkit.mjs` runs the same suite against WebKit
+(Safari's engine) on Windows or Linux. It uses the extension's real page code but stands in for Safari's extension
+runtime, so manifest, permissions, the localhost WebSocket and tab capture still need a real Safari on a Mac.
