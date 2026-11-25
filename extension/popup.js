@@ -81,6 +81,18 @@ $("grant").onclick = async () => {
   renderGrant();
 };
 
+// Theme picker (THEMES, applyTheme and detectBrowserTheme come from theme.js). Applies and saves right away.
+{
+  const sel = $("theme");
+  sel.append(new Option(`Match browser (${THEMES[detectBrowserTheme()]})`, "auto"));
+  for (const [id, name] of Object.entries(THEMES)) sel.append(new Option(name, id));
+  api.storage.local.get("theme").then((c) => (sel.value = THEMES[c.theme] ? c.theme : "auto"));
+  sel.onchange = () => {
+    applyTheme(sel.value === "auto" ? null : sel.value);
+    api.storage.local.set({ theme: sel.value });
+  };
+}
+
 // Takes effect the next time the browser opens; saved right away.
 $("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
 

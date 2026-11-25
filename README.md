@@ -21,6 +21,14 @@ pickers (use `form_input` for `<select>`), it can't paste, and `javascript` fail
 
 - The first MCP session to start becomes the **hub** and binds the port. Other sessions **relay** through it.
 
+## Looks native in every browser
+
+The popup themes itself after the browser it runs in: Opera GX, Opera, Chrome, Edge, Brave, Firefox and Safari each
+get their own colors, in light and dark (following the browser's mode; Opera GX is dark only). Vivaldi and Arc look
+like plain Chromium to extensions, so they get a neutral theme. Any theme can be picked in Settings → Theme.
+
+![Popup themes](docs/themes.png)
+
 ## Everything stays on your computer
 
 The bridge only listens on `127.0.0.1` (your own machine); nothing is sent to any server, ours included. Two keys,

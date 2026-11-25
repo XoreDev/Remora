@@ -1,0 +1,131 @@
+/* Popup themes: one per browser family, so the popup looks native wherever it runs.
+   theme.js sets <html data-theme="..."> from the detected browser (or the user's choice in Settings).
+   Light/dark follows the browser, except Opera GX which is dark only.
+   Colors are approximations of each browser's own UI palette; no logos or brand artwork. */
+
+:root, [data-theme="neutral"] {
+  --bg:#ffffff; --surface:#f3f4f6; --fg:#1f2328; --muted:#5f6670; --line:#d9dce1;
+  --accent:#4f5bd5; --on-accent:#ffffff; --secondary:#eceef1; --on-secondary:#1f2328;
+  --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --on-warn:#ffffff;
+  --radius:6px; --btn-radius:6px; --font:system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root, [data-theme="neutral"] {
+    --bg:#1c1d21; --surface:#26282d; --fg:#e8e9ec; --muted:#9ea3ab; --line:#363940;
+    --accent:#7c86ff; --on-accent:#0f1014; --secondary:#2c2f35; --on-secondary:#e8e9ec;
+    --ok:#3fb950; --bad:#f85149; --warn:#d29922; --on-warn:#1c1d21;
+  }
+}
+
+/* Opera GX: always dark, deep purple-black with GX red. */
+[data-theme="operagx"] {
+  --bg:#13101a; --surface:#0c0a10; --fg:#ece8f4; --muted:#9a93a8; --line:#2e2838;
+  --accent:#fa1e4e; --on-accent:#ffffff; --secondary:#241e2e; --on-secondary:#ece8f4;
+  --ok:#3fb950; --bad:#ff4d6a; --warn:#e0a526; --on-warn:#13101a;
+  --radius:6px; --btn-radius:4px; --font:system-ui, sans-serif;
+}
+
+/* Opera */
+[data-theme="opera"] {
+  --bg:#ffffff; --surface:#f3f4f7; --fg:#1d1d22; --muted:#666b78; --line:#e1e3e9;
+  --accent:#ff1b2d; --on-accent:#ffffff; --secondary:#eef0f4; --on-secondary:#1d1d22;
+  --ok:#1a7f37; --bad:#d70f1f; --warn:#9a6700; --on-warn:#ffffff;
+  --radius:8px; --btn-radius:8px; --font:system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="opera"] {
+    --bg:#1f2026; --surface:#15161b; --fg:#f2f2f5; --muted:#a2a5b0; --line:#34363f;
+    --accent:#ff3b4b; --on-accent:#ffffff; --secondary:#2c2e36; --on-secondary:#f2f2f5;
+    --ok:#3fb950; --bad:#ff5c69; --warn:#d29922; --on-warn:#1f2026;
+  }
+}
+
+/* Chrome: Material, Google blue, pill buttons. */
+[data-theme="chrome"] {
+  --bg:#ffffff; --surface:#f1f3f4; --fg:#202124; --muted:#5f6368; --line:#dadce0;
+  --accent:#1a73e8; --on-accent:#ffffff; --secondary:#e8f0fe; --on-secondary:#1967d2;
+  --ok:#188038; --bad:#d93025; --warn:#b06000; --on-warn:#ffffff;
+  --radius:8px; --btn-radius:18px; --font:"Segoe UI", Roboto, system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="chrome"] {
+    --bg:#202124; --surface:#303134; --fg:#e8eaed; --muted:#9aa0a6; --line:#3c4043;
+    --accent:#8ab4f8; --on-accent:#202124; --secondary:#303134; --on-secondary:#8ab4f8;
+    --ok:#81c995; --bad:#f28b82; --warn:#fdd663; --on-warn:#202124;
+  }
+}
+
+/* Edge: Fluent, Edge blue, small radius. */
+[data-theme="edge"] {
+  --bg:#ffffff; --surface:#f5f5f5; --fg:#1a1a1a; --muted:#616161; --line:#e0e0e0;
+  --accent:#0f6cbd; --on-accent:#ffffff; --secondary:#f5f5f5; --on-secondary:#1a1a1a;
+  --ok:#107c10; --bad:#c50f1f; --warn:#8a5300; --on-warn:#ffffff;
+  --radius:4px; --btn-radius:4px; --font:"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="edge"] {
+    --bg:#292929; --surface:#1f1f1f; --fg:#ffffff; --muted:#adadad; --line:#3d3d3d;
+    --accent:#479ef5; --on-accent:#0a0a0a; --secondary:#333333; --on-secondary:#ffffff;
+    --ok:#54b054; --bad:#f1707b; --warn:#f2c661; --on-warn:#1a1a1a;
+  }
+}
+
+/* Brave: Brave orange, rounded. */
+[data-theme="brave"] {
+  --bg:#ffffff; --surface:#f2f4f7; --fg:#1f2129; --muted:#6b7084; --line:#e2e5ec;
+  --accent:#fb542b; --on-accent:#ffffff; --secondary:#f0f1f5; --on-secondary:#1f2129;
+  --ok:#1a7f37; --bad:#d9232e; --warn:#9a6700; --on-warn:#ffffff;
+  --radius:8px; --btn-radius:20px; --font:Poppins, "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="brave"] {
+    --bg:#1e2029; --surface:#17181f; --fg:#f0f1f5; --muted:#a0a5b2; --line:#3b3e4f;
+    --accent:#fb542b; --on-accent:#ffffff; --secondary:#2d2f3b; --on-secondary:#f0f1f5;
+    --ok:#3fb950; --bad:#ff6b6b; --warn:#d29922; --on-warn:#1e2029;
+  }
+}
+
+/* Vivaldi: Vivaldi red. */
+[data-theme="vivaldi"] {
+  --bg:#f5f5f5; --surface:#ffffff; --fg:#1f1f1f; --muted:#666666; --line:#dddddd;
+  --accent:#ef3939; --on-accent:#ffffff; --secondary:#e8e8e8; --on-secondary:#1f1f1f;
+  --ok:#1a7f37; --bad:#c81e1e; --warn:#9a6700; --on-warn:#ffffff;
+  --radius:5px; --btn-radius:5px; --font:system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="vivaldi"] {
+    --bg:#2b2c33; --surface:#1f2026; --fg:#f0f0f0; --muted:#a8a9b0; --line:#40414a;
+    --accent:#ef3939; --on-accent:#ffffff; --secondary:#383942; --on-secondary:#f0f0f0;
+    --ok:#3fb950; --bad:#ff6363; --warn:#d29922; --on-warn:#2b2c33;
+  }
+}
+
+/* Firefox: Photon / Acorn, blue light, cyan dark. */
+[data-theme="firefox"] {
+  --bg:#f9f9fb; --surface:#ffffff; --fg:#15141a; --muted:#5b5b66; --line:#cfcfd8;
+  --accent:#0061e0; --on-accent:#ffffff; --secondary:#f0f0f4; --on-secondary:#15141a;
+  --ok:#017a40; --bad:#d7264c; --warn:#a4520a; --on-warn:#ffffff;
+  --radius:4px; --btn-radius:4px; --font:system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="firefox"] {
+    --bg:#2b2a33; --surface:#1c1b22; --fg:#fbfbfe; --muted:#bfbfc9; --line:#52525e;
+    --accent:#00ddff; --on-accent:#15141a; --secondary:#3a3944; --on-secondary:#fbfbfe;
+    --ok:#54ffbd; --bad:#ff848b; --warn:#ffd567; --on-warn:#15141a;
+  }
+}
+
+/* Safari: macOS system colors and font. */
+[data-theme="safari"] {
+  --bg:#f5f5f7; --surface:#ffffff; --fg:#1d1d1f; --muted:#6e6e73; --line:#d2d2d7;
+  --accent:#007aff; --on-accent:#ffffff; --secondary:#e8e8ed; --on-secondary:#1d1d1f;
+  --ok:#248a3d; --bad:#d70015; --warn:#a05a00; --on-warn:#ffffff;
+  --radius:8px; --btn-radius:8px; --font:-apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme="safari"] {
+    --bg:#1e1e1e; --surface:#2c2c2e; --fg:#f5f5f7; --muted:#98989d; --line:#3a3a3c;
+    --accent:#0a84ff; --on-accent:#ffffff; --secondary:#3a3a3c; --on-secondary:#f5f5f7;
+    --ok:#30d158; --bad:#ff453a; --warn:#ffd60a; --on-warn:#1e1e1e;
+  }
+}
