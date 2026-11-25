@@ -5,7 +5,9 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite } from "./shared.mjs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -176,8 +178,27 @@ try {
   hub = await mcpClient();
   const after = JSON.parse(textOf(await call(hub, "status")));
   check("connection survives MCP session restart", after.extensionConnected && after.extension.connectedAt === before && before !== connectedAt);
+  check("the always-on bridge holds the hub, not a session copy", after.hub?.alwaysOn === true, JSON.stringify(after.hub));
 
-  await call(hub, "tabs_close", { tabId });
+  // --- an updated bridge (newer code) takes the hub over and the extension follows it by itself
+  const newer = new Client({ name: "e2e-newer", version: "0" });
+  await newer.connect(new StdioClientTransport({
+    command: process.execPath, args: [SERVER], stderr: "inherit",
+    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT), OPERA_BRIDGE_STAMP: String(Date.now() + 1e9) },
+  }));
+  let moved;
+  for (let i = 0; i < 40; i++) {
+    moved = JSON.parse(textOf(await call(newer, "status")));
+    if (moved.hub?.alwaysOn === false && moved.extensionConnected) break;
+    await sleep(250);
+  }
+  check("newer code takes the hub and the extension reconnects to it", moved.hub?.alwaysOn === false && moved.extensionConnected,
+    JSON.stringify(moved.hub));
+  const stillWorks2 = JSON.parse(textOf(await call(newer, "tabs_list"))).some((t) => t.tabId === tabId);
+  check("commands work through the new hub", stillWorks2);
+  await newer.close();
+
+  await call(hub, "tabs_close", { tabId }).catch(() => {});
   await hub.close();
 } catch (e) {
   results.failures++;
@@ -185,6 +206,11 @@ try {
 } finally {
   web.close();
   daemon?.kill();
+  // The outdated daemon restarts itself when newer code takes over: stop that copy too.
+  try {
+    const dlog = fs.readFileSync(path.join(BRIDGE_DIR, "daemon.log"), "utf8");
+    for (const m of dlog.matchAll(/restarting on the new code as pid (\d+)/g)) try { process.kill(Number(m[1])); } catch {}
+  } catch {}
   // Kill every Opera process using the temp profile (Opera spawns a process tree).
   try {
     execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='opera.exe'\\" | ? { $_.CommandLine -like '*${path.basename(PROFILE)}*' } | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`, { stdio: "ignore" });

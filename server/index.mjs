@@ -3,6 +3,8 @@
 //
 // The first instance binds 127.0.0.1:PORT and becomes the "hub" the extension connects to.
 // Later instances (other Claude sessions) find the port taken and relay through the hub.
+// Which copy holds the hub matters, since it answers the extension: newer code always takes the
+// hub over, and on equal code the always-on daemon does. An outdated daemon restarts itself.
 // All logging goes to stderr: stdout is the MCP channel.
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,6 +16,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const SELF = fileURLToPath(import.meta.url);
+// Code stamp: this file's modification time, which changes with every install or update.
+const STAMP = Number(process.env.OPERA_BRIDGE_STAMP) || Math.floor(fs.statSync(SELF).mtimeMs);
+const IS_DAEMON = process.argv.includes("--daemon");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Should bridge `a` hold the hub rather than bridge `b`?
+const outranks = (a, b) => (a.stamp !== b.stamp ? a.stamp > b.stamp : a.daemon && !b.daemon);
 
 const PORT = Number(process.env.OPERA_BRIDGE_PORT || 17345);
 const CALL_TIMEOUT_MS = 60_000;
@@ -70,19 +82,36 @@ class Bridge {
   nextId = 1;
   pending = new Map(); // id -> { resolve, reject, timer } | { client, origId }
 
-  // Daemon: hub only, no MCP. If a Claude session currently holds the port, keep trying
-  // to take it over (that session's hub will exit eventually and relays re-home to us).
+  server = null;
+  wss = null;
+
+  // Daemon: hub only, no MCP. While another bridge holds the port, ask it to hand over (it does
+  // if it's a Claude session's copy or older code) and retry every 5s, e.g. while an old copy that
+  // can't hand over is still running.
   async startDaemon() {
     for (;;) {
       try {
         await this.#listen();
         this.mode = "hub";
-        log(`daemon hub listening on 127.0.0.1:${PORT}`);
+        log(`daemon hub listening on 127.0.0.1:${PORT} (pid ${process.pid})`);
         return;
       } catch (e) {
         if (e.code !== "EADDRINUSE") throw e;
-        await new Promise((r) => setTimeout(r, 5000));
       }
+      const r = await this.#takeOver();
+      if (r.yielded) {
+        if (await this.#listenRetry()) {
+          this.mode = "hub";
+          log(`daemon took over the hub on 127.0.0.1:${PORT} (pid ${process.pid})`);
+          return;
+        }
+        continue;
+      }
+      if (r.hub?.daemon && r.hub.stamp >= STAMP) {
+        log(`another always-on bridge (pid ${r.hub.pid}) is already running the same or newer code; exiting`);
+        process.exit(0);
+      }
+      await sleep(5000);
     }
   }
 
@@ -91,12 +120,80 @@ class Bridge {
       await this.#listen();
       this.mode = "hub";
       log(`hub listening on 127.0.0.1:${PORT}`);
+      return;
     } catch (e) {
       if (e.code !== "EADDRINUSE") throw e;
-      this.mode = "relay";
-      log(`port ${PORT} in use, relaying through existing hub`);
-      this.#connectHub();
     }
+    // A newer copy (e.g. after an update) takes the hub from an older one.
+    if ((await this.#takeOver()).yielded && await this.#listenRetry()) {
+      this.mode = "hub";
+      log(`took over the hub from an older bridge on 127.0.0.1:${PORT}`);
+      return;
+    }
+    this.mode = "relay";
+    log(`port ${PORT} in use, relaying through existing hub`);
+    this.#connectHub();
+  }
+
+  // Ask the current hub to step down. It does only if this process outranks it.
+  #takeOver() {
+    return new Promise((resolve) => {
+      let settled = false;
+      const sock = new WebSocket(`ws://127.0.0.1:${PORT}`);
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { sock.close(); } catch {}
+        resolve(v);
+      };
+      const timer = setTimeout(() => done({ yielded: false }), 3000);
+      sock.on("open", () => sock.send(JSON.stringify({ type: "hello", role: "client", token: TOKEN })));
+      sock.on("message", (raw) => {
+        let msg;
+        try { msg = JSON.parse(raw); } catch { return; }
+        if (msg.type === "welcome") {
+          return sock.send(JSON.stringify({ id: 1, method: "__yield", params: { stamp: STAMP, daemon: IS_DAEMON, pid: process.pid } }));
+        }
+        // Copies from before handover existed don't know __yield and answer with an error.
+        if (msg.id === 1) done({ yielded: msg.result?.yielded === true, hub: msg.result?.hub });
+      });
+      sock.on("error", () => done({ yielded: false }));
+      sock.on("close", () => done({ yielded: false }));
+    });
+  }
+
+  async #listenRetry(ms = 3000) {
+    const end = Date.now() + ms;
+    for (;;) {
+      try { await this.#listen(); return true; } catch (e) {
+        if (e.code !== "EADDRINUSE" || Date.now() > end) return false;
+        await sleep(100);
+      }
+    }
+  }
+
+  #stepDown(them) {
+    log(`handing the hub to ${them.stamp > STAMP ? "newer code" : "the always-on bridge"} (pid ${them.pid})`);
+    for (const c of this.wss.clients) c.terminate(); // the extension and relays reconnect to the new hub
+    this.wss.close();
+    this.server.close();
+    this.wss = this.server = null;
+    this.ext = null;
+    for (const [id, p] of this.pending) {
+      this.pending.delete(id);
+      this.#settle(p, { error: "bridge hub moved to a newer process; retry" });
+    }
+    if (IS_DAEMON) {
+      // An always-on bridge only steps down for newer code: start again on it.
+      const child = spawn(process.execPath, [SELF, "--daemon"], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref();
+      log(`always-on bridge restarting on the new code as pid ${child.pid}`);
+      setTimeout(() => process.exit(0), 200);
+      return;
+    }
+    this.mode = "relay";
+    setTimeout(() => this.#connectHub(), 500);
   }
 
   #listen() {
@@ -105,6 +202,7 @@ class Bridge {
       server.once("error", reject);
       server.listen(PORT, "127.0.0.1", () => {
         server.off("error", reject);
+        this.server = server;
         const wss = new WebSocketServer({
           server,
           maxPayload: 64 * 1024 * 1024,
@@ -115,6 +213,7 @@ class Bridge {
             return ok;
           },
         });
+        this.wss = wss;
         wss.on("connection", (sock, req) => this.#onConnection(sock, req.headers.origin));
         resolve();
       });
@@ -203,6 +302,14 @@ class Bridge {
     if (msg.method === "__status") {
       return client.send(JSON.stringify({ id: msg.id, result: this.#localStatus() }));
     }
+    if (msg.method === "__yield") {
+      const me = { stamp: STAMP, daemon: IS_DAEMON, pid: process.pid };
+      const them = { stamp: Number(msg.params?.stamp) || 0, daemon: !!msg.params?.daemon, pid: msg.params?.pid };
+      const yielded = outranks(them, me);
+      client.send(JSON.stringify({ id: msg.id, result: { yielded, hub: me } }));
+      if (yielded) setTimeout(() => this.#stepDown(them), 50);
+      return;
+    }
     if (!this.ext) {
       return client.send(JSON.stringify({ id: msg.id, error: NOT_CONNECTED }));
     }
@@ -212,7 +319,10 @@ class Bridge {
   }
 
   #localStatus() {
-    return { extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList() };
+    return {
+      extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      hub: { pid: process.pid, alwaysOn: IS_DAEMON, codeStamp: STAMP },
+    };
   }
 
   #connectHub() {
