@@ -134,7 +134,14 @@ try {
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);
-  await sleep(500);
+  // Switching to dom registers the console hook in the background; pages loaded before that
+  // finishes have no capture (the tool says to reload). Wait for it, as a user reloading would.
+  let hooked = 0;
+  for (let i = 0; i < 40 && !hooked; i++) {
+    hooked = await swEval(`chrome.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] }).then((r) => r.length)`);
+    if (!hooked) await sleep(100);
+  }
+  check("switching to dom registers the console hook", hooked === 1);
   const tabId = await driveSuite(hub, "dom", WEB_PORT);
   await swEval(`chrome.storage.local.set({ driver: "auto" })`);
 

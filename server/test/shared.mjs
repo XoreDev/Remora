@@ -194,7 +194,7 @@ export async function driveSuite(hub, d, webPort, label = d) {
   check(`read_page diff shows only what changed ${D}`, /since the last read_page|no change since/.test(diff) && !diff.includes('"Go to page two"'), diff);
 
   const logs = textOf(await call(hub, "console_messages", { tabId }));
-  check(`console_messages captures console.log ${D}`, logs.includes("button-clicked"));
+  check(`console_messages captures console.log ${D}`, logs.includes("button-clicked"), logs.includes("button-clicked") ? "" : logs.slice(0, 200));
   check(`console_messages captures uncaught errors with message ${D}`, logs.includes("boom-test"));
 
   check(`get_page_text ${D}`, textOf(await call(hub, "get_page_text", { tabId })).includes("Bridge test page"));

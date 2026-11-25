@@ -2,90 +2,133 @@
 //
 // Playwright's WebKit build has no extension APIs, so this can't load the Safari extension. Instead a
 // small stand-in for background.js runs the extension's real page code (dom.js, page.js,
-// console-hook.js) in WebKit the way the extension injects it, and the shared suite drives it.
-// What it covers: event dispatch, text insertion, selection, focus, scrolling, console capture in WebKit.
-// What it doesn't: Safari's extension runtime (manifest, permissions, WebSocket, tab capture).
+// console-hook.js) and its real change reports (report.js) in WebKit the way the extension injects
+// them, and the shared suite drives it like any browser.
+// What it covers: event dispatch, text insertion, selection, focus, scrolling, change reports, waiting,
+// console capture in WebKit. What it doesn't: Safari's extension runtime (manifest, permissions,
+// WebSocket, tab capture), which needs a real Safari on a Mac.
 //
 // Usage: $env:PLAYWRIGHT_CORE = "<dir of playwright-core>"; node test/e2e-webkit.mjs
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, results, check, startWeb, textOf, driveSuite, cleanupKeys } from "./shared.mjs";
+import { ROOT, results, check, startWeb, driveSuite, cleanupKeys } from "./shared.mjs";
 import { domInput, runUserCode, readConsole, viewportInfo } from "../../extension/dom.js";
-import { snapshotPage, pageText, setValue, scrollRefIntoView } from "../../extension/page.js";
+import { snapshotPage, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
+import { tabLine, describeChanges } from "../../extension/report.js";
 
 const PW = process.env.PLAYWRIGHT_CORE;
 if (!PW || !fs.existsSync(path.join(PW, "index.mjs"))) { console.error("Set PLAYWRIGHT_CORE to the playwright-core folder"); process.exit(2); }
 const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
 const WEB_PORT = 17395;
 const HOOK = fs.readFileSync(path.join(ROOT, "extension", "console-hook.js"), "utf8");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Same as chrome.scripting.executeScript({ func, args }): the function's source runs in the page.
 const exec = (page, fn, ...args) => page.evaluate(`(${fn.toString()})(...${JSON.stringify(args)})`);
 
-const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
-const fail = (msg) => ({ content: [{ type: "text", text: "Error: " + msg }], isError: true });
+const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
 const notes = (r) => (r.notes?.length ? ` (note: ${r.notes.join("; ")})` : "");
 const MODS = (s) => Object.fromEntries((s || "").toLowerCase().split("+").filter(Boolean).map((k) => [k === "control" ? "ctrl" : k, true]));
+const norm = (ref) => (ref == null ? null : String(ref).replace(/^ref_/, ""));
+function hash(b) { let h = 2166136261; for (let i = 0; i < b.length; i += 7) h = Math.imul(h ^ b[i], 16777619); return `${b.length}:${h >>> 0}`; }
 
 let browser;
 const web = startWeb(WEB_PORT);
 try {
   browser = await webkit.launch();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // 1024 px wide: the default screenshot width, so images aren't scaled here.
+  const context = await browser.newContext({ viewport: { width: 1024, height: 700 } });
   await context.addInitScript(HOOK); // like the MAIN-world content script at document_start
   const pages = new Map();
+  const lastShot = new Map();
   let nextId = 1;
   const pageOf = (id) => { const p = pages.get(id); if (!p) throw new Error(`no tab ${id}`); return p; };
+  const info = async (tabId, active = true) => {
+    const p = pageOf(tabId);
+    return tabLine({ id: tabId, active, title: await p.title(), url: p.url() });
+  };
   const dom = async (page, action, args) => {
     const r = await exec(page, domInput, action, args);
     if (!r?.ok) throw new Error(r?.error || `${action} failed`);
     return r;
   };
+  // Same flow as background.js withChanges: state before, act, let the page settle, state after.
+  const state = (page) => exec(page, snapshotPage, { mode: "state", scope: "page", maxChars: 1e7 }).catch(() => null);
+  async function withChanges(page, changes, run) {
+    if (changes === false) return run();
+    const before = await state(page);
+    const result = await run();
+    await sleep(80);
+    if (before && page.url() !== before.url) await page.waitForLoadState("load").catch(() => {});
+    else await exec(page, settle, 150, 1500).catch(() => {});
+    return result + describeChanges(before, await state(page), []);
+  }
 
-  // Stand-in for background.js handlers, dom driver only, same result text.
+  // Stand-in for background.js handlers (dom driver) and the server's batch, with the same result text.
   const tools = {
-    async tabs_create({ url }) {
-      const page = await context.newPage();
-      const tabId = nextId++;
-      pages.set(tabId, page);
-      await page.goto(url);
-      return text({ tabId, title: await page.title(), url: page.url() });
+    async tabs({ action = "list", tabId, url, query }) {
+      if (action === "create") {
+        const page = await context.newPage();
+        const id = nextId++;
+        pages.set(id, page);
+        await page.goto(url);
+        return text(await info(id));
+      }
+      if (action === "close") { await pageOf(tabId).close(); pages.delete(tabId); return text(`closed tab ${tabId}`); }
+      let lines = [];
+      for (const [id] of pages) lines.push(await info(id, false));
+      if (query) lines = lines.filter((l) => l.toLowerCase().includes(query.toLowerCase()));
+      return text(`${lines.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`);
     },
-    tabs_list: async () => text([...pages].map(([tabId, p]) => ({ tabId, url: p.url() }))),
-    tabs_close: async ({ tabId }) => { await pageOf(tabId).close(); pages.delete(tabId); return text(`closed tab ${tabId}`); },
     async navigate({ tabId, url }) {
       const page = pageOf(tabId);
       if (url === "back") await exec(page, () => history.back()); else await page.goto(url);
       await page.waitForLoadState("load");
-      await page.waitForTimeout(300);
-      return text({ tabId, title: await page.title(), url: page.url() });
+      await sleep(300);
+      return text(await info(tabId));
     },
-    read_page: async ({ tabId, filter = "interactive" }) => text(`tabId: ${tabId}\n` + await exec(pageOf(tabId), snapshotPage, filter, null, 40_000)),
-    find: async ({ tabId, query }) => text(`tabId: ${tabId}\n` + await exec(pageOf(tabId), snapshotPage, "all", query, 20_000)),
-    get_page_text: async ({ tabId }) => text(await exec(pageOf(tabId), pageText, 50_000)),
-    async click({ tabId, ref, x, y, button = "left", clickCount = 1, modifiers }) {
-      const r = await dom(pageOf(tabId), "click", { ref: ref ? String(ref).replace(/^ref_/, "") : null, x, y, button, clickCount, mods: MODS(modifiers) });
-      return text(`clicked ${ref ? "ref " + ref + " " : ""}at (${Math.round(r.x)}, ${Math.round(r.y)}) on ${r.target} in tab ${tabId} via dom${notes(r)}`);
+    read_page: async ({ tabId, filter = "interactive", scope = "viewport", diff = false }) =>
+      text(await exec(pageOf(tabId), snapshotPage, { filter, scope, maxChars: 12000, mode: diff ? "diff" : "text" })),
+    find: async ({ tabId, query }) => text(await exec(pageOf(tabId), snapshotPage, { filter: "all", query, maxChars: 4000, scope: "page" })),
+    get_page_text: async ({ tabId, maxChars = 6000, offset = 0 }) => text(await exec(pageOf(tabId), pageText, maxChars, offset)),
+    async click({ tabId, ref, x, y, button = "left", clickCount = 1, modifiers, changes }) {
+      const page = pageOf(tabId);
+      return text(await withChanges(page, changes, async () => {
+        const r = await dom(page, "click", { ref: norm(ref), x, y, button, clickCount, mods: MODS(modifiers) });
+        return `clicked ${ref != null ? `[${norm(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${notes(r)}`;
+      }));
     },
-    async hover({ tabId, ref, x, y }) {
-      const r = await dom(pageOf(tabId), "hover", { ref: ref ? String(ref).replace(/^ref_/, "") : null, x, y });
-      return text(`hovering at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${notes(r)}`);
+    async hover({ tabId, ref, x, y, changes }) {
+      const page = pageOf(tabId);
+      return text(await withChanges(page, changes, async () => `hovering over ${(await dom(page, "hover", { ref: norm(ref), x, y })).target} via dom`));
     },
-    type: async ({ tabId, text: t }) => text(`typed ${t.length} chars via dom${notes(await dom(pageOf(tabId), "type", { text: t }))}`),
-    key: async ({ tabId, keys, repeat = 1 }) => text(`pressed ${keys} via dom${notes(await dom(pageOf(tabId), "key", { combos: keys.trim().split(/\s+/), repeat }))}`),
+    type: async ({ tabId, text: t, changes }) => {
+      const page = pageOf(tabId);
+      return text(await withChanges(page, changes, async () => `typed ${t.length} chars via dom${notes(await dom(page, "type", { text: t }))}`));
+    },
+    key: async ({ tabId, keys, repeat = 1, changes }) => {
+      const page = pageOf(tabId);
+      return text(await withChanges(page, changes, async () =>
+        `pressed ${keys} via dom${notes(await dom(page, "key", { combos: keys.trim().split(/\s+/), repeat }))}`));
+    },
+    async form_input({ tabId, ref, value, changes }) {
+      const page = pageOf(tabId);
+      return text(await withChanges(page, changes, async () => {
+        const r = await exec(page, setValue, norm(ref), value);
+        if (!r?.ok) throw new Error(r?.error);
+        return `set [${norm(ref)}]`;
+      }));
+    },
     async scroll({ tabId, direction = "down", amount = 3, ref }) {
       const page = pageOf(tabId);
-      if (ref) { await exec(page, scrollRefIntoView, String(ref).replace(/^ref_/, "")); return text("scrolled"); }
+      const where = async () => { const v = await exec(page, viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
+      if (ref != null) { await exec(page, scrollRefIntoView, norm(ref)); return text(`scrolled [${norm(ref)}] into view` + await where()); }
       const d = amount * 100;
       const [dx, dy] = { up: [0, -d], down: [0, d], left: [-d, 0], right: [d, 0] }[direction];
       const vp = await exec(page, viewportInfo);
-      return text(`scrolled via dom${notes(await dom(page, "scroll", { x: vp.w / 2, y: vp.h / 2, dx, dy }))}`);
-    },
-    async form_input({ tabId, ref, value }) {
-      const r = await exec(pageOf(tabId), setValue, String(ref).replace(/^ref_/, ""), value);
-      if (!r?.ok) throw new Error(r?.error);
-      return text(`set ref ${ref}`);
+      const r = await dom(page, "scroll", { x: vp.w / 2, y: vp.h / 2, dx, dy });
+      return text(`scrolled ${direction} ${amount}${await where()} via dom${notes(r)}`);
     },
     async javascript({ tabId, code }) {
       const r = await exec(pageOf(tabId), runUserCode, code);
@@ -94,25 +137,57 @@ try {
     },
     async console_messages({ tabId }) {
       const buf = await exec(pageOf(tabId), readConsole, false);
-      return text(buf?.length ? buf : "No console messages");
+      return text(buf?.length ? buf.map((e) => `[${e.level}] ${e.text}`).join("\n") : "No console messages");
     },
-    async screenshot({ tabId }) {
-      // Playwright's capture, not Safari's tabs.captureVisibleTab: only checks the size bookkeeping.
+    async wait({ tabId, text: t, selector, gone = false, timeout = 10 }) {
+      const start = Date.now();
+      const r = await exec(pageOf(tabId), waitForCondition, { text: t, selector, gone }, timeout * 1000);
+      return text(r >= 0 ? `ok: ${gone ? "gone" : "found"} after ${((Date.now() - start) / 1000).toFixed(1)}s` : `timed out after ${timeout}s`);
+    },
+    async screenshot({ tabId, ref, force = false }) {
+      // Playwright's capture stands in for Safari's tabs.captureVisibleTab: this checks the size,
+      // element-crop and unchanged-image bookkeeping, not Safari's capture itself.
       const page = pageOf(tabId);
-      const data = (await page.screenshot({ type: "jpeg", quality: 70 })).toString("base64");
       const vp = await exec(page, viewportInfo);
-      return { content: [{ type: "image", data, mimeType: "image/jpeg" }, { type: "text", text: `tab ${tabId}: ${vp.w}x${vp.h} CSS px via dom` }] };
+      let clip;
+      if (ref != null) {
+        const r = await exec(page, refRect, norm(ref));
+        const x = Math.max(0, r.x - 8), y = Math.max(0, r.y - 8);
+        clip = { x, y, width: Math.min(vp.w - x, r.width + 16), height: Math.min(vp.h - y, r.height + 16) };
+      }
+      const buf = await page.screenshot({ type: "jpeg", quality: 70, ...(clip ? { clip } : {}) });
+      const key = `${ref ?? "full"}:${hash(buf)}`;
+      if (!force && lastShot.get(tabId) === key) return text(`unchanged since the last screenshot of tab ${tabId} (force: true resends it)`);
+      lastShot.set(tabId, key);
+      const w = Math.round(clip ? clip.width : vp.w), h = Math.round(clip ? clip.height : vp.h);
+      const note = ref != null ? `element [${norm(ref)}] ${w}x${h}; act on it by ref` : `tab ${tabId} ${w}x${h}`;
+      return { content: [{ type: "image", data: buf.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `${note} via dom` }] };
+    },
+    async batch({ steps }) {
+      const content = [];
+      for (let i = 0; i < steps.length; i++) {
+        const { tool, args = {} } = steps[i];
+        const last = i === steps.length - 1;
+        const a = !last && ["click", "hover", "type", "key", "form_input"].includes(tool) && args.changes === undefined ? { ...args, changes: false } : args;
+        const r = await hub.callTool({ name: tool, arguments: a });
+        for (const c of r.content) content.push(c.type === "text" ? { type: "text", text: `${i + 1}. ${c.text}` } : c);
+        if (r.isError) return { content, isError: true };
+      }
+      return { content };
     },
   };
   const hub = {
     async callTool({ name, arguments: args }) {
-      try { return await tools[name](args ?? {}); } catch (e) { return fail(e.message); }
+      try {
+        if (!tools[name]) throw new Error(`unknown tool ${name}`);
+        return await tools[name](args ?? {});
+      } catch (e) { return { content: [{ type: "text", text: "Error: " + e.message }], isError: true }; }
     },
   };
 
   check("WebKit launches", true, `WebKit ${browser.version()}`);
   const ua = await (await context.newPage()).evaluate(() => navigator.userAgent);
-  check("user agent is Safari-like (what platform.js keys on)", /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR)\//.test(ua), ua);
+  check("user agent is Safari-like (what platform.js and theme.js key on)", /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR)\//.test(ua), ua);
   await driveSuite(hub, "dom", WEB_PORT, "webkit");
 } catch (e) {
   results.failures++;
