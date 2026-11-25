@@ -17,6 +17,13 @@ const web = startWeb(WEB_PORT);
 const mcpClient = () => client(PORT);
 
 let opera, swEval, daemon;
+// Kill every Opera process using the temp profile (Opera spawns a process tree).
+// Waits (up to ~10s) until they're all gone, so a relaunch doesn't hit the old profile lock.
+function killOpera() {
+  try {
+    execSync(`powershell -NoProfile -Command "for ($i = 0; $i -lt 20; $i++) { $p = Get-CimInstance Win32_Process -Filter \\"Name='opera.exe'\\" | ? { $_.CommandLine -like '*${path.basename(PROFILE)}*' }; if (-not $p) { break }; $p | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }"`, { stdio: "ignore" });
+  } catch {}
+}
 try {
   // Always-on daemon owns the port; MCP clients relay through it (the real setup).
   daemon = spawn(process.execPath, [SERVER, "--daemon"], {
@@ -30,20 +37,26 @@ try {
   let hub = await mcpClient();
 
   // --- launch Opera GX with the unpacked extension in a temp profile
-  opera = spawn(OPERA, [
-    `--user-data-dir=${PROFILE}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`,
-    `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "about:blank",
-  ], { stdio: "ignore", detached: false });
-
-  // --- find the extension service worker and seed its token/port
+  const launchOpera = () => {
+    opera = spawn(OPERA, [
+      `--user-data-dir=${PROFILE}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`,
+      `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "about:blank",
+    ], { stdio: "ignore", detached: false });
+  };
+  // --- find the extension service worker
   let sw;
-  for (let i = 0; i < 60 && !sw; i++) {
-    await sleep(500);
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-      sw = list.find((t) => t.type === "service_worker" && t.url.endsWith("/background.js"));
-    } catch {}
-  }
+  const findSw = async () => {
+    sw = null;
+    for (let i = 0; i < 60 && !sw; i++) {
+      await sleep(500);
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+        sw = list.find((t) => t.type === "service_worker" && t.url.endsWith("/background.js"));
+      } catch {}
+    }
+  };
+  launchOpera();
+  await findSw();
   check("extension service worker loaded in Opera GX", !!sw, sw?.url);
   if (!sw) throw new Error("extension did not load");
 
@@ -81,6 +94,7 @@ try {
   const expected = { win32: "Set-Clipboard", darwin: "pbcopy", linux: "xclip" }[process.platform];
   const helpCmd = await popupEval("document.getElementById('tokenHelpCmd').textContent");
   check("popup shows the token command for this OS", typeof helpCmd === "string" && helpCmd.includes(expected), helpCmd);
+  check("auto-connect is on by default", (await popupEval("String(document.getElementById('autoConnect').checked)")) === "true");
   check("popup offers Get token while no token is set", (await popupEval("String(document.getElementById('pair').hidden)")) === "false");
 
   await popupEval("document.getElementById('pair').click()");
@@ -196,6 +210,61 @@ try {
     JSON.stringify(moved.hub));
   const stillWorks2 = JSON.parse(textOf(await call(newer, "tabs_list"))).some((t) => t.tabId === tabId);
   check("commands work through the new hub", stillWorks2);
+
+  // --- "Connect automatically when the browser opens", with real browser restarts
+  // Close Opera the way a user does (Browser.close), so it saves settings to disk first.
+  const closeOpera = async () => {
+    try {
+      const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json();
+      await new Promise((resolve) => {
+        const s = new WebSocket(webSocketDebuggerUrl);
+        s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Browser.close" })));
+        s.on("close", resolve);
+        s.on("error", resolve);
+        setTimeout(resolve, 5000);
+      });
+    } catch {}
+    killOpera(); // waits until every process is gone (and stops any that hang)
+  };
+  const restartOpera = async () => {
+    await closeOpera();
+    await sleep(1000);
+    launchOpera();
+    await findSw();
+    if (!sw) throw new Error("extension did not load after restart");
+    for (let i = 0; ; i++) {
+      try { await swEval("chrome.storage.local.get('token').then(() => true)"); break; }
+      catch (e) { if (i >= 20) throw e; await sleep(250); }
+    }
+  };
+  const waitStatus = async (pred, seconds) => {
+    let st;
+    for (let i = 0; i < seconds * 4; i++) {
+      st = JSON.parse(textOf(await call(newer, "status")));
+      if (pred(st)) break;
+      await sleep(250);
+    }
+    return st;
+  };
+  await swEval("chrome.storage.local.set({ enabled: false })"); // Disconnect pressed before closing the browser
+  await waitStatus((st) => !st.extensionConnected, 5);
+  await restartOpera();
+  let st = await waitStatus((s) => s.extensionConnected, 20);
+  check("auto-connect on: connects when the browser opens, even after Disconnect",
+    st.extensionConnected && (await swEval("gxState().status")) === "connected", `popup=${await swEval("gxState().status")}`);
+
+  await swEval("chrome.storage.local.set({ autoConnect: false })");
+  await restartOpera();
+  const kept = await swEval("chrome.storage.local.get('autoConnect').then((c) => String(c.autoConnect))");
+  check("the auto-connect setting survives a browser restart", kept === "false", kept);
+  await sleep(6000);
+  st = JSON.parse(textOf(await call(newer, "status")));
+  const offAfterRestart = await swEval("gxState().status");
+  check("auto-connect off: stays disconnected when the browser opens", !st.extensionConnected && offAfterRestart === "off",
+    `popup=${offAfterRestart}`);
+  await swEval("chrome.storage.local.set({ enabled: true })"); // Connect pressed
+  st = await waitStatus((s) => s.extensionConnected, 10);
+  check("auto-connect off: pressing Connect still connects", st.extensionConnected);
   await newer.close();
 
   await call(hub, "tabs_close", { tabId }).catch(() => {});
@@ -211,12 +280,10 @@ try {
     const dlog = fs.readFileSync(path.join(BRIDGE_DIR, "daemon.log"), "utf8");
     for (const m of dlog.matchAll(/restarting on the new code as pid (\d+)/g)) try { process.kill(Number(m[1])); } catch {}
   } catch {}
-  // Kill every Opera process using the temp profile (Opera spawns a process tree).
-  try {
-    execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='opera.exe'\\" | ? { $_.CommandLine -like '*${path.basename(PROFILE)}*' } | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`, { stdio: "ignore" });
-  } catch {}
+  killOpera();
   await sleep(1000);
-  fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  try { fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
+  catch (e) { console.log(`note: couldn't delete the temp profile ${PROFILE}: ${e.code}`); }
   cleanupKeys();
   console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
   process.exit(results.failures ? 1 : 0);

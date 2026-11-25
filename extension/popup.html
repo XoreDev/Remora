@@ -24,6 +24,8 @@
   #pair:disabled { opacity:.6; cursor:default; }
   select, input { background:#0e0c12; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 8px; font:inherit; }
   #save { background:#2a2433; }
+  label.check { display:flex; align-items:center; gap:8px; cursor:pointer; }
+  label.check input { width:15px; height:15px; margin:0; padding:0; accent-color:var(--accent); flex:none; }
   small { color:var(--muted); }
   code { background:#0e0c12; padding:1px 4px; border-radius:4px; }
 </style>
@@ -35,6 +37,7 @@
   <button id="pair" hidden>Get token</button>
   <button id="grant" hidden>Allow access to all sites</button>
   <button id="toggle"></button>
+  <label class="check"><input id="autoConnect" type="checkbox"> Connect automatically when the browser opens</label>
   <details id="settingsBox">
     <summary>Settings</summary>
     <div class="settings">

@@ -59,8 +59,9 @@ recorded in `~/.opera-bridge/paired.json` and shown by the `status` tool. To res
 `node server/index.mjs --daemon` runs just the hub (no MCP) and logs to `~/.opera-bridge/daemon.log`.
 MCP sessions relay through it, so the browser stays connected while sessions start and stop.
 
-The popup's **Disconnect** button drops the connection, releases any debugger attachments, and stays off (even across
-restarts) until you press **Connect**.
+The popup's **Disconnect** button drops the connection and releases any debugger attachments. It stays off until you
+press **Connect** or, with **Connect automatically when the browser opens** checked (the default), until the browser
+is next opened. Uncheck that option to have the browser always start disconnected.
 
 ## Tools
 

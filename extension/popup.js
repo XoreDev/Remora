@@ -48,7 +48,8 @@ async function renderGrant() {
 }
 
 (async () => {
-  const c = await api.storage.local.get(["token", "port", "enabled", "driver"]);
+  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect"]);
+  $("autoConnect").checked = c.autoConnect !== false;
   $("token").value = c.token || "";
   $("port").value = c.port || 17345;
   $("driver").value = c.driver || "auto";
@@ -79,6 +80,9 @@ $("grant").onclick = async () => {
   await api.permissions.request(ALL_SITES).catch(() => false);
   renderGrant();
 };
+
+// Takes effect the next time the browser opens; saved right away.
+$("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
 
 $("toggle").onclick = async () => {
   enabled = !enabled;

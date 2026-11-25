@@ -109,7 +109,24 @@ async function connect() {
 
 api.alarms.create("gx-bridge-reconnect", { periodInMinutes: 0.5 });
 api.alarms.onAlarm.addListener((a) => a.name === "gx-bridge-reconnect" && connect());
-api.runtime.onStartup.addListener(connect);
+// "Connect automatically when the browser opens" (autoConnect, default on). Applied once per
+// browser session: on, it connects even if Disconnect was pressed last time; off, it starts
+// disconnected until Connect is pressed. storage.session is empty again after every browser start,
+// so it tells a fresh browser session apart from the background script merely waking up.
+let startupApplied = false;
+async function applyStartupPolicy() {
+  if (startupApplied) return;
+  startupApplied = true;
+  if (api.storage.session) {
+    const { started } = await api.storage.session.get("started");
+    if (started) return;
+    await api.storage.session.set({ started: true });
+  }
+  const { autoConnect, enabled } = await api.storage.local.get(["autoConnect", "enabled"]);
+  const want = autoConnect !== false;
+  if ((enabled !== false) !== want) await api.storage.local.set({ enabled: want });
+}
+api.runtime.onStartup.addListener(() => applyStartupPolicy().finally(connect));
 api.runtime.onInstalled.addListener(async ({ reason }) => {
   connect();
   syncConsoleHook();
@@ -175,7 +192,8 @@ async function pair() {
 // Debug hooks (reachable from the background console / e2e test).
 self.gxReconnect = reconnect;
 self.gxState = () => state;
-connect();
+// Without storage.session (older browsers) only onStartup marks a new browser session.
+(api.storage.session ? applyStartupPolicy() : Promise.resolve()).catch(() => {}).finally(connect);
 syncConsoleHook();
 
 // ------------------------------------------------------------------ helpers

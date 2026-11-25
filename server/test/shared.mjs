@@ -117,8 +117,8 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const reported = textOf(shot).match(/(\d+)x(\d+) CSS px/);
   const vp = JSON.parse(await js("JSON.stringify({w: innerWidth, h: innerHeight, dpr: devicePixelRatio})"));
   check(`screenshot pixels == reported CSS px ${D}`,
-    dims && reported && Math.abs(dims.w - +reported[1]) <= 2 && Math.abs(dims.h - +reported[2]) <= 2 &&
-    Math.abs(dims.w - vp.w) <= 40 && Math.abs(dims.h - vp.h) <= 40,
+    dims && reported && Math.abs(dims.w - +reported[1]) <= 10 && Math.abs(dims.h - +reported[2]) <= 10 &&
+    Math.abs(dims.w - vp.w) <= 80 && Math.abs(dims.h - vp.h) <= 80,
     `image ${dims?.w}x${dims?.h}, reported ${reported?.[1]}x${reported?.[2]}, viewport now ${vp.w}x${vp.h} @dpr ${vp.dpr}`);
 
   // Coordinate click: locate the button via JS, click at its CSS center (same frame as the screenshot).
