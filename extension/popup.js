@@ -13,7 +13,7 @@ function render(s) {
   $("dot").className = "dot " + s.status;
   $("status").textContent = LABELS[s.status] || s.status;
   $("detail").textContent = s.detail || "";
-  if (s.status === "no-token" || s.status === "bad-token") $("settingsBox").open = true;
+  $("pair").hidden = !(s.status === "no-token" || s.status === "bad-token");
   if (s.hasDebugger === false) {
     // No debugger in this browser (Firefox, Safari): only page events are available.
     for (const o of $("driver").options) o.disabled = o.value === "cdp";
@@ -27,9 +27,9 @@ function renderToggle() {
 
 // The command that copies the token depends on the OS, not the browser.
 const TOKEN_HELP = {
-  win: ["Copy the token in PowerShell:", "Get-Content ~/.opera-bridge/token | Set-Clipboard"],
-  mac: ["Copy the token in Terminal:", "pbcopy < ~/.opera-bridge/token"],
-  linux: ["Copy the token in a terminal (Wayland: wl-copy instead of xclip):", "xclip -selection clipboard < ~/.opera-bridge/token"],
+  win: ["Or copy it by hand in PowerShell:", "Get-Content ~/.opera-bridge/token | Set-Clipboard"],
+  mac: ["Or copy it by hand in Terminal:", "pbcopy < ~/.opera-bridge/token"],
+  linux: ["Or copy it by hand in a terminal (Wayland: wl-copy instead of xclip):", "xclip -selection clipboard < ~/.opera-bridge/token"],
 };
 async function renderTokenHelp() {
   let os = "";
@@ -59,6 +59,21 @@ async function renderGrant() {
 })();
 
 api.runtime.onMessage.addListener((m) => m?.type === "state" && render(m.state));
+
+// Asks the bridge on this computer for the extension key over localhost and saves it.
+$("pair").onclick = async () => {
+  $("pair").disabled = true;
+  $("pair").textContent = "Getting token…";
+  const r = await api.runtime.sendMessage({ type: "pair" }).catch((e) => ({ ok: false, error: e.message }));
+  $("pair").disabled = false;
+  $("pair").textContent = "Get token";
+  if (r?.ok) {
+    $("token").value = r.token;
+    $("detail").textContent = enabled ? "Token saved. Connecting…" : "Token saved. Press Connect.";
+  } else {
+    $("detail").textContent = r?.error || "Couldn't get the token.";
+  }
+};
 
 $("grant").onclick = async () => {
   await api.permissions.request(ALL_SITES).catch(() => false);

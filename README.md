@@ -20,8 +20,22 @@ pickers (use `form_input` for `<select>`), it can't paste, and `javascript` fail
 `auto` (default) picks `cdp` where it exists. Users can force one in the popup; each tool call can pass `driver`.
 
 - The first MCP session to start becomes the **hub** and binds the port. Other sessions **relay** through it.
-- The connection only listens on localhost and needs a 48-hex-char token (`~/.opera-bridge/token`). Connections that
-  come from a web page are refused.
+
+## Everything stays on your computer
+
+The bridge only listens on `127.0.0.1` (your own machine); nothing is sent to any server, ours included. Two keys,
+both generated on first run and stored only in `~/.opera-bridge/`:
+
+| Key | File | Who uses it | What it allows |
+|---|---|---|---|
+| Full token | `token` | Your AI tools (MCP clients) | Sending commands to the browser |
+| Extension key | `extension-token` | The browser extension | Receiving commands, nothing else |
+
+**Get token** in the extension popup asks the bridge for the extension key over that same localhost connection.
+The bridge only answers browser extensions: browsers attach the extension's identity (its `chrome-extension://` or
+`moz-extension://` origin) to the request, web pages are refused outright, and the answer is the extension key only.
+So even another extension that pressed the same button couldn't drive your browser with it. Every pairing is
+recorded in `~/.opera-bridge/paired.json` and shown by the `status` tool. To reset everything, delete the folder.
 
 ## Build
 
@@ -36,9 +50,9 @@ pickers (use `form_input` for `<select>`), it can't paste, and `javascript` fail
      Then open the popup and press **Allow access to all sites**.
    - Safari: on a Mac, `xcrun safari-web-extension-converter dist/safari --macos-only`, build the app in Xcode,
      then Safari → Settings → Advanced → show Develop menu → Develop → **Allow Unsigned Extensions**.
-3. Copy the token: `Get-Content ~/.opera-bridge/token | Set-Clipboard`
-4. Click the extension's toolbar icon, paste the token, then **Save**.
-5. Register the MCP server with your client (Claude Code: in `~/.claude.json`) and restart it.
+3. Register the MCP server with your client (Claude Code: in `~/.claude.json`) and start it, so the bridge is running.
+4. Click the extension's toolbar icon and press **Get token**. It connects right away (the popup shows **Connected**).
+   No terminal needed. If you'd rather paste it by hand, the popup's Settings shows the copy command for your OS.
 
 ## Always-on mode
 

@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -136,6 +136,7 @@ try {
   } catch {}
   await sleep(1000);
   fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  cleanupKeys();
   console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
   process.exit(results.failures ? 1 : 0);
 }

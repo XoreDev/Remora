@@ -17,29 +17,48 @@ import crypto from "node:crypto";
 
 const PORT = Number(process.env.OPERA_BRIDGE_PORT || 17345);
 const CALL_TIMEOUT_MS = 60_000;
-const DIR = path.join(os.homedir(), ".opera-bridge");
-const TOKEN_FILE = path.join(DIR, "token");
+const DIR = process.env.OPERA_BRIDGE_DIR || path.join(os.homedir(), ".opera-bridge");
+const PAIRED_FILE = path.join(DIR, "paired.json");
+const EXTENSION_ORIGIN = /^(chrome|opera|moz|safari-web)-extension:\/\/[^/]+$/;
 
 const log = (...a) => console.error("[opera-bridge]", ...a);
 
-function loadToken() {
+function loadSecret(name) {
   fs.mkdirSync(DIR, { recursive: true });
-  if (!fs.existsSync(TOKEN_FILE)) {
-    fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  }
-  return fs.readFileSync(TOKEN_FILE, "utf8").trim();
+  const file = path.join(DIR, name);
+  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
+  return fs.readFileSync(file, "utf8").trim();
 }
-const TOKEN = loadToken();
+// Full-control token: for MCP clients (AI tools). Also still accepted from extensions pasted by hand.
+const TOKEN = loadSecret("token");
+// Extension-only key, handed out by the popup's "Get token" button. It can only take the browser role
+// (receive commands), never send commands, so another extension that obtained it couldn't drive the browser.
+const EXT_TOKEN = loadSecret("extension-token");
 
 if (process.argv.includes("--print-token")) {
   process.stdout.write(TOKEN + "\n");
   process.exit(0);
 }
 
-function tokenOk(t) {
+function same(t, secret) {
   if (typeof t !== "string") return false;
-  const a = Buffer.from(t), b = Buffer.from(TOKEN);
+  const a = Buffer.from(t), b = Buffer.from(secret);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const tokenOk = (t) => same(t, TOKEN);
+const extTokenOk = (t) => same(t, EXT_TOKEN) || same(t, TOKEN);
+
+function recordPairing(origin, browser) {
+  let paired = [];
+  try { paired = JSON.parse(fs.readFileSync(PAIRED_FILE, "utf8")); } catch {}
+  const entry = paired.find((p) => p.origin === origin);
+  if (entry) Object.assign(entry, { browser, lastPaired: new Date().toISOString() });
+  else paired.push({ origin, browser, firstPaired: new Date().toISOString(), lastPaired: new Date().toISOString() });
+  fs.writeFileSync(PAIRED_FILE, JSON.stringify(paired, null, 2));
+  return paired;
+}
+function pairedList() {
+  try { return JSON.parse(fs.readFileSync(PAIRED_FILE, "utf8")); } catch { return []; }
 }
 
 // ---------------------------------------------------------------- bridge
@@ -91,27 +110,39 @@ class Bridge {
           maxPayload: 64 * 1024 * 1024,
           // Web pages can reach localhost too: only accept extensions or origin-less (node) clients.
           verifyClient: ({ origin }) => {
-            const ok = !origin || /^(chrome|opera|moz|safari-web)-extension:\/\//.test(origin);
+            const ok = !origin || EXTENSION_ORIGIN.test(origin);
             if (!ok) log(`refused connection from origin ${origin}`);
             return ok;
           },
         });
-        wss.on("connection", (sock) => this.#onConnection(sock));
+        wss.on("connection", (sock, req) => this.#onConnection(sock, req.headers.origin));
         resolve();
       });
     });
   }
 
-  #onConnection(sock) {
+  #onConnection(sock, origin) {
     let role = null;
     const helloTimer = setTimeout(() => sock.close(4000, "hello timeout"), 5000);
     sock.on("message", (raw) => {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
       if (!role) {
-        if (msg.type !== "hello" || !tokenOk(msg.token)) return sock.close(4001, "bad token");
-        clearTimeout(helloTimer);
+        // "Get token" button: only a browser extension can ask (browsers always send the Origin header,
+        // and web pages were already refused above). It gets the extension-only key.
+        if (msg.type === "pair") {
+          clearTimeout(helloTimer);
+          if (!origin || !EXTENSION_ORIGIN.test(origin)) return sock.close(4004, "pairing is only for browser extensions");
+          recordPairing(origin, String(msg.browser || "unknown"));
+          log(`paired extension ${origin} (${msg.browser || "unknown"})`);
+          sock.send(JSON.stringify({ type: "paired", token: EXT_TOKEN }));
+          return sock.close(1000, "paired");
+        }
+        if (msg.type !== "hello") return sock.close(4001, "bad token");
         role = msg.role;
+        const ok = role === "extension" ? extTokenOk(msg.token) : tokenOk(msg.token);
+        if (!ok) return sock.close(4001, "bad token");
+        clearTimeout(helloTimer);
         if (role === "extension") {
           if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
           this.ext = sock;
@@ -172,7 +203,7 @@ class Bridge {
   }
 
   #localStatus() {
-    return { extensionConnected: !!this.ext, extension: this.extInfo, port: PORT };
+    return { extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList() };
   }
 
   #connectHub() {
@@ -234,7 +265,7 @@ class Bridge {
 
 const NOT_CONNECTED =
   "The browser extension is not connected. Make sure 'Agent Bridge' is enabled in your browser's extensions page " +
-  "and that its popup shows 'Connected' (paste the token from ~/.opera-bridge/token if it asks).";
+  "and that its popup shows 'Connected' (if it asks for a token, press 'Get token' in the popup).";
 
 // ---------------------------------------------------------------- daemon mode
 const bridge = new Bridge();

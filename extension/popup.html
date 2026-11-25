@@ -20,6 +20,8 @@
   .settings { display:grid; gap:10px; margin-top:10px; }
   label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
   #grant { background:var(--warn); color:#000; }
+  #pair { background:var(--accent); }
+  #pair:disabled { opacity:.6; cursor:default; }
   select, input { background:#0e0c12; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 8px; font:inherit; }
   #save { background:#2a2433; }
   small { color:var(--muted); }
@@ -30,6 +32,7 @@
 <main>
   <h1><span id="dot" class="dot"></span><span id="status">…</span></h1>
   <div id="detail"></div>
+  <button id="pair" hidden>Get token</button>
   <button id="grant" hidden>Allow access to all sites</button>
   <button id="toggle"></button>
   <details id="settingsBox">
@@ -49,7 +52,8 @@
         </select>
       </label>
       <button id="save">Save settings</button>
-      <small id="tokenHelp"><span id="tokenHelpLabel">Copy the token:</span><br><code id="tokenHelpCmd">cat ~/.opera-bridge/token</code></small>
+      <small>The <b>Get token</b> button fetches it from the bridge on this computer. Nothing leaves your machine.</small>
+      <small id="tokenHelp"><span id="tokenHelpLabel">Or copy it by hand:</span><br><code id="tokenHelpCmd">cat ~/.opera-bridge/token</code></small>
     </div>
   </details>
 </main>

@@ -11,7 +11,14 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, "..", "..");
 export const SERVER = path.join(ROOT, "server", "index.mjs");
-export const TOKEN = fs.readFileSync(path.join(os.homedir(), ".opera-bridge", "token"), "utf8").trim();
+// Tests use their own key folder, so they never touch (or pair against) the real ~/.opera-bridge.
+// Servers spawned by the tests inherit OPERA_BRIDGE_DIR through process.env.
+export const BRIDGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-keys-"));
+process.env.OPERA_BRIDGE_DIR = BRIDGE_DIR;
+export const TOKEN = (await import("node:crypto")).randomBytes(24).toString("hex");
+fs.writeFileSync(path.join(BRIDGE_DIR, "token"), TOKEN);
+export const extToken = () => fs.readFileSync(path.join(BRIDGE_DIR, "extension-token"), "utf8").trim();
+export const cleanupKeys = () => fs.rmSync(BRIDGE_DIR, { recursive: true, force: true });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const results = { failures: 0 };

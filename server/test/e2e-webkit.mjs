@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, results, check, startWeb, textOf, driveSuite } from "./shared.mjs";
+import { ROOT, results, check, startWeb, textOf, driveSuite, cleanupKeys } from "./shared.mjs";
 import { domInput, runUserCode, readConsole, viewportInfo } from "../../extension/dom.js";
 import { snapshotPage, pageText, setValue, scrollRefIntoView } from "../../extension/page.js";
 
@@ -120,6 +120,7 @@ try {
 } finally {
   web.close();
   await browser?.close();
+  cleanupKeys();
   console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
   process.exit(results.failures ? 1 : 0);
 }

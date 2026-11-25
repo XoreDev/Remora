@@ -5,7 +5,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -58,33 +58,62 @@ try {
     });
     s.on("error", reject);
   });
-  // The worker can show up in /json/list a moment before its extension APIs exist: retry.
+  // Only the test port is seeded. The token comes from the popup's Get token button, like a real user.
+  // (The worker can show up in /json/list a moment before its extension APIs exist: retry.)
   for (let i = 0; ; i++) {
-    try { await swEval(`chrome.storage.local.set(${JSON.stringify({ token: TOKEN, port: PORT })})`); break; }
+    try { await swEval(`chrome.storage.local.set(${JSON.stringify({ port: PORT })})`); break; }
     catch (e) { if (i >= 20 || !/chrome is not defined/.test(e.message)) throw e; await sleep(250); }
   }
 
+  const popupUrl = sw.url.replace(/background\.js$/, "popup.html");
+  const extOrigin = popupUrl.replace(/\/popup\.html$/, "");
+  const popupTarget = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}`, { method: "PUT" })).json();
+  await sleep(1000);
+  const popupEval = (expression) => new Promise((resolve, reject) => {
+    const s = new WebSocket(popupTarget.webSocketDebuggerUrl);
+    s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } })));
+    s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) { s.close(); resolve(m.result?.result?.value); } });
+    s.on("error", reject);
+  });
+
+  const expected = { win32: "Set-Clipboard", darwin: "pbcopy", linux: "xclip" }[process.platform];
+  const helpCmd = await popupEval("document.getElementById('tokenHelpCmd').textContent");
+  check("popup shows the token command for this OS", typeof helpCmd === "string" && helpCmd.includes(expected), helpCmd);
+  check("popup offers Get token while no token is set", (await popupEval("String(document.getElementById('pair').hidden)")) === "false");
+
+  await popupEval("document.getElementById('pair').click()");
   let status;
   for (let i = 0; i < 30; i++) {
     status = JSON.parse(textOf(await call(hub, "status")));
     if (status.extensionConnected) break;
     await sleep(500);
   }
-  check("extension connects to bridge", status.extensionConnected, status.extension?.userAgent?.match(/OPR\/[\d.]+/)?.[0]);
-
-  // Popup shows the token-copy command for this OS.
-  const popupUrl = sw.url.replace(/background\.js$/, "popup.html");
-  const popupTarget = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}`, { method: "PUT" })).json();
-  await sleep(1000);
-  const helpCmd = await new Promise((resolve, reject) => {
-    const s = new WebSocket(popupTarget.webSocketDebuggerUrl);
-    s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "document.getElementById('tokenHelpCmd').textContent", returnByValue: true } })));
-    s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) { s.close(); resolve(m.result?.result?.value); } });
-    s.on("error", reject);
-  });
-  const expected = { win32: "Set-Clipboard", darwin: "pbcopy", linux: "xclip" }[process.platform];
-  check("popup shows the token command for this OS", typeof helpCmd === "string" && helpCmd.includes(expected), helpCmd);
+  check("Get token pairs and the extension connects", status.extensionConnected, status.extension?.userAgent?.match(/OPR\/[\d.]+/)?.[0]);
+  const stored = await swEval("chrome.storage.local.get('token').then((c) => c.token)");
+  check("it saved the extension-only key, not the full token", stored === extToken() && stored !== TOKEN);
+  check("status lists the paired extension", status.pairedExtensions?.some((p) => p.origin === extOrigin && p.browser === "chromium"),
+    JSON.stringify(status.pairedExtensions));
+  await sleep(500);
+  check("popup hides Get token once connected", (await popupEval("String(document.getElementById('pair').hidden)")) === "true");
   await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${popupTarget.id}`).catch(() => {});
+
+  // The extension key can't be used to send commands, and only extensions can pair.
+  const asClient = await new Promise((resolve) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    s.on("open", () => s.send(JSON.stringify({ type: "hello", role: "client", token: extToken() })));
+    s.on("close", (code) => resolve(code));
+    s.on("error", () => resolve(-1));
+  });
+  check("extension key is refused for sending commands", asClient === 4001, `close code ${asClient}`);
+  const pairNoOrigin = await new Promise((resolve) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    let got = null;
+    s.on("open", () => s.send(JSON.stringify({ type: "pair" })));
+    s.on("message", (raw) => (got = String(raw)));
+    s.on("close", (code) => resolve(got ? "got token" : code));
+    s.on("error", () => resolve(-1));
+  });
+  check("a non-extension program can't pair", pairNoOrigin === 4004, `result ${pairNoOrigin}`);
 
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
@@ -162,6 +191,7 @@ try {
   } catch {}
   await sleep(1000);
   fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  cleanupKeys();
   console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
   process.exit(results.failures ? 1 : 0);
 }

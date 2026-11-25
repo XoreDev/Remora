@@ -56,7 +56,7 @@ async function connect() {
   const { token, port, enabled } = await getConfig();
   if (gen !== connectGen) return;
   if (!enabled) return setState("off", "Press Connect to let your AI agent control this browser");
-  if (!token) return setState("no-token", "Paste the token from ~/.opera-bridge/token");
+  if (!token) return setState("no-token", "Press Get token to pair with the bridge on this computer");
 
   // While already waiting for the bridge, retries stay silent (no Connecting flicker).
   if (state.status !== "waiting") setState("connecting");
@@ -135,6 +135,10 @@ api.storage.onChanged.addListener((changes) => {
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getState") sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER });
   if (msg?.type === "reconnect") { reconnect(); sendResponse(true); }
+  if (msg?.type === "pair") {
+    pair().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type === "setEnabled") {
     // Persisted: Disconnect survives browser restarts until Connect is pressed.
     if (!msg.enabled) detachAll();
@@ -142,6 +146,32 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 });
+// "Get token" button: ask the local bridge for the extension-only key. The browser sends this
+// extension's origin with the request, which is how the bridge knows it isn't a web page.
+async function pair() {
+  const { port } = await getConfig();
+  const token = await new Promise((resolve, reject) => {
+    let sock;
+    try { sock = new WebSocket(`ws://127.0.0.1:${port}`); } catch (e) { return reject(e); }
+    const timer = setTimeout(() => { sock.close(); reject(new Error("The bridge didn't answer. Is your AI tool (or the bridge) running?")); }, 5000);
+    sock.onopen = () => sock.send(JSON.stringify({ type: "pair", browser: BROWSER }));
+    sock.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "paired" && msg.token) { clearTimeout(timer); resolve(msg.token); sock.close(); }
+    };
+    sock.onclose = (ev) => {
+      clearTimeout(timer);
+      reject(new Error(ev.code === 4004
+        ? "The bridge only gives tokens to browser extensions."
+        : "Couldn't reach the bridge on this computer. Start your AI tool (or the bridge) and try again."));
+    };
+    sock.onerror = () => {};
+  });
+  await api.storage.local.set({ token }); // triggers reconnect() through storage.onChanged
+  return { ok: true, token };
+}
+
 // Debug hooks (reachable from the background console / e2e test).
 self.gxReconnect = reconnect;
 self.gxState = () => state;
