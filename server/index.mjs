@@ -90,7 +90,11 @@ class Bridge {
           server,
           maxPayload: 64 * 1024 * 1024,
           // Web pages can reach localhost too: only accept extensions or origin-less (node) clients.
-          verifyClient: ({ origin }) => !origin || /^(chrome|opera|moz|safari-web)-extension:\/\//.test(origin),
+          verifyClient: ({ origin }) => {
+            const ok = !origin || /^(chrome|opera|moz|safari-web)-extension:\/\//.test(origin);
+            if (!ok) log(`refused connection from origin ${origin}`);
+            return ok;
+          },
         });
         wss.on("connection", (sock) => this.#onConnection(sock));
         resolve();

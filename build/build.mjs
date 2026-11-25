@@ -11,6 +11,9 @@ const src = path.join(root, "extension");
 const base = JSON.parse(fs.readFileSync(path.join(src, "manifest.json"), "utf8"));
 
 const withoutDebugger = (perms) => perms.filter((p) => p !== "debugger");
+// Firefox's default MV3 policy adds upgrade-insecure-requests, which turns ws://127.0.0.1 into
+// wss:// and the connection fails. Keep the default script rule, allow plain ws only to localhost.
+const LOCAL_WS_CSP = { extension_pages: "script-src 'self'; connect-src 'self' ws://127.0.0.1:*" };
 
 const targets = {
   chromium: (m) => m,
@@ -21,6 +24,7 @@ const targets = {
       permissions: withoutDebugger(m.permissions),
       // Firefox MV3 has no extension service workers; it runs background scripts as an event page.
       background: { scripts: ["background.js"], type: "module" },
+      content_security_policy: LOCAL_WS_CSP,
       browser_specific_settings: { gecko: { id: "agent-bridge@xore.dev", strict_min_version: "128.0" } },
     };
   },
@@ -30,6 +34,7 @@ const targets = {
       ...rest,
       permissions: withoutDebugger(m.permissions),
       background: { scripts: ["background.js"], type: "module", persistent: false },
+      content_security_policy: LOCAL_WS_CSP,
     };
   },
 };

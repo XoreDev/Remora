@@ -9,7 +9,7 @@ MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:1734
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
 | Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Arc | `extension/` (or `dist/chromium`) | `cdp` (trusted), `dom` | Tested (Opera GX, both drivers) |
-| Firefox 128+ | `dist/firefox` | `dom` | Built, not yet tested in Firefox |
+| Firefox 128+ | `dist/firefox` | `dom` | Tested (Firefox 161) |
 | Safari (macOS) | `dist/safari` + Xcode wrapper | `dom` | Built, needs a Mac to package and test |
 
 Every tool works with every driver. `cdp` uses `chrome.debugger` for trusted input (`isTrusted === true`) and shows
@@ -65,3 +65,6 @@ double/triple), `hover`, `type`, `key` (`"ctrl+a Backspace"`), `scroll`, `form_i
 
 `cd server; node test/e2e.mjs` starts a throwaway Opera GX profile with the extension loaded, on test port 17399, and
 runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/Safari path).
+
+`FIREFOX_EXE=path	oirefox.exe node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
+`dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, and runs the same suite.

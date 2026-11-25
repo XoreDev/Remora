@@ -1,0 +1,141 @@
+// End-to-end test in Firefox: throwaway profile + dist/firefox as a temporary add-on + real MCP server.
+// Firefox's own WebDriver BiDi (--remote-debugging-port) installs the add-on and seeds its token;
+// everything else goes through the bridge exactly as an agent would use it.
+// Usage (from opera-bridge/server):  FIREFOX_EXE=path\to\firefox.exe node test/e2e-firefox.mjs
+import { WebSocket } from "ws";
+import { spawn, execSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ROOT, SERVER, TOKEN, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite } from "./shared.mjs";
+
+const FIREFOX = process.env.FIREFOX_EXE;
+if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
+const PORT = 17397, WEB_PORT = 17396, BIDI_PORT = 9334;
+const ADDON_ID = "agent-bridge@xore.dev";
+const ADDON_UUID = "3c1d9a52-7e0b-4f39-9a64-2b8e5d0c7f11"; // pinned so the test knows the moz-extension:// host
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-ff-e2e-"));
+const DIST = path.join(ROOT, "dist", "firefox");
+
+execSync(`"${process.execPath}" "${path.join(ROOT, "build", "build.mjs")}" firefox`, { stdio: "inherit" });
+
+fs.writeFileSync(path.join(PROFILE, "user.js"), [
+  `user_pref("extensions.webextensions.uuids", ${JSON.stringify(JSON.stringify({ [ADDON_ID]: ADDON_UUID }))});`,
+  'user_pref("browser.shell.checkDefaultBrowser", false);',
+  'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+  'user_pref("browser.aboutwelcome.enabled", false);',
+  'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
+  'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
+  'user_pref("app.update.disabledForTesting", true);',
+  'user_pref("browser.tabs.warnOnClose", false);',
+].join("\n"));
+
+const web = startWeb(WEB_PORT);
+let ff, daemon, bidi;
+
+// Minimal WebDriver BiDi client.
+function bidiConnect(url) {
+  return new Promise((resolve, reject) => {
+    const s = new WebSocket(url);
+    let id = 0;
+    const pending = new Map();
+    s.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.id == null || !pending.has(m.id)) return;
+      const p = pending.get(m.id); pending.delete(m.id);
+      m.type === "error" ? p.reject(new Error(`${m.error}: ${m.message}`)) : p.resolve(m.result);
+    });
+    s.on("open", () => resolve({
+      send: (method, params = {}) => new Promise((res, rej) => {
+        const n = ++id; pending.set(n, { resolve: res, reject: rej });
+        s.send(JSON.stringify({ id: n, method, params }));
+      }),
+      close: () => s.close(),
+    }));
+    s.on("error", reject);
+  });
+}
+
+try {
+  daemon = spawn(process.execPath, [SERVER, "--daemon"], {
+    env: { ...process.env, OPERA_BRIDGE_PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"],
+  });
+  let daemonLog = "";
+  daemon.stderr.on("data", (d) => (daemonLog += d));
+  for (let i = 0; i < 20 && !daemonLog.includes("daemon hub listening"); i++) await sleep(250);
+  check("daemon starts and owns the port", daemonLog.includes("daemon hub listening"));
+  const hub = await mcpClient(PORT);
+
+  ff = spawn(FIREFOX, ["-profile", PROFILE, "-no-remote", "--remote-debugging-port", String(BIDI_PORT), "about:blank"], {
+    stdio: "ignore",
+    // Test-only: lets BiDi run script in the extension's own setup page to seed the token.
+    env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
+  });
+  for (let i = 0; i < 60 && !bidi; i++) {
+    await sleep(500);
+    try { bidi = await bidiConnect(`ws://127.0.0.1:${BIDI_PORT}/session`); } catch {}
+  }
+  check("Firefox starts with WebDriver BiDi", !!bidi);
+  if (!bidi) throw new Error("Firefox remote agent not reachable");
+  await bidi.send("session.new", { capabilities: {} });
+
+  const inst = await bidi.send("webExtension.install", { extensionData: { type: "path", path: DIST } });
+  check("dist/firefox installs as a temporary add-on", inst.extension === ADDON_ID, inst.extension);
+
+  // The extension opens its setup page on first install; seed token/port there (it has the storage API).
+  let ctx;
+  for (let i = 0; i < 20 && !ctx; i++) {
+    const { contexts } = await bidi.send("browsingContext.getTree", {});
+    ctx = contexts.find((c) => c.url.startsWith(`moz-extension://${ADDON_UUID}/popup.html`))?.context;
+    if (!ctx) await sleep(250);
+  }
+  check("first install opens the setup page", !!ctx);
+  if (!ctx) throw new Error("setup page did not open");
+  const seeded = await bidi.send("script.evaluate", {
+    expression: `browser.storage.local.set(${JSON.stringify({ token: TOKEN, port: PORT })}).then(() => browser.permissions.contains({ origins: ["<all_urls>"] }))`,
+    target: { context: ctx }, awaitPromise: true,
+  });
+  check("token seeded; all-sites access granted", seeded.result?.value === true, `<all_urls> granted: ${seeded.result?.value}`);
+
+  let status;
+  for (let i = 0; i < 40; i++) {
+    status = JSON.parse(textOf(await call(hub, "status")));
+    if (status.extensionConnected) break;
+    await sleep(500);
+  }
+  let bgState = "";
+  if (!status.extensionConnected) {
+    const r = await bidi.send("script.evaluate", {
+      expression: "browser.runtime.sendMessage({ type: 'getState' }).then((s) => JSON.stringify(s), (e) => 'background unreachable: ' + e.message)",
+      target: { context: ctx }, awaitPromise: true,
+    }).catch((e) => ({ result: { value: "evaluate failed: " + e.message } }));
+    bgState = " background state: " + r.result?.value;
+    bgState += "\n  daemon log: " + daemonLog.trim().split("\n").slice(-6).join(" | ");
+  }
+  check("Firefox extension connects to bridge", status.extensionConnected && status.extension?.browser === "firefox",
+    `${status.extension?.browser} ${status.extension?.userAgent?.match(/Firefox\/[\d.]+/)?.[0]} drivers=${status.extension?.drivers}${bgState}`);
+
+  const tabId = await driveSuite(hub, "dom", WEB_PORT, "firefox");
+
+  const cdpErr = await hub.callTool({ name: "click", arguments: { tabId, x: 10, y: 10, driver: "cdp" } });
+  check("asking for cdp in Firefox gives a clear error", cdpErr.isError && /doesn't give extensions/.test(textOf(cdpErr)), textOf(cdpErr));
+
+  await call(hub, "tabs_close", { tabId });
+  await hub.close();
+} catch (e) {
+  results.failures++;
+  console.log("FAIL  exception:", e.message);
+} finally {
+  web.close();
+  daemon?.kill();
+  try { await bidi?.send("browser.close"); } catch {}
+  bidi?.close();
+  await sleep(1500);
+  try {
+    execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='firefox.exe'\\" | ? { $_.CommandLine -like '*${path.basename(PROFILE)}*' } | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`, { stdio: "ignore" });
+  } catch {}
+  await sleep(1000);
+  fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
+  process.exit(results.failures ? 1 : 0);
+}

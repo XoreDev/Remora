@@ -23,7 +23,11 @@
   }
   addEventListener("error", (e) => {
     if (e.target && e.target !== window) push("error", `Failed to load ${e.target.src || e.target.href || e.target.tagName}`);
-    else push("error", e.error?.stack || e.message, e.filename);
+    // Firefox stacks don't repeat the message, Chromium's do: keep both without doubling it.
+    else {
+      const stack = e.error?.stack || "";
+      push("error", stack.includes(e.message.replace(/^Uncaught /, "")) ? stack : `${e.message}\n${stack}`.trim(), e.filename);
+    }
   }, true);
   addEventListener("unhandledrejection", (e) => push("error", "Unhandled rejection: " + fmt(e.reason)));
   Object.defineProperty(window, KEY, {

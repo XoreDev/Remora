@@ -105,7 +105,15 @@ async function connect() {
 api.alarms.create("gx-bridge-reconnect", { periodInMinutes: 0.5 });
 api.alarms.onAlarm.addListener((a) => a.name === "gx-bridge-reconnect" && connect());
 api.runtime.onStartup.addListener(connect);
-api.runtime.onInstalled.addListener(() => { connect(); syncConsoleHook(); });
+api.runtime.onInstalled.addListener(async ({ reason }) => {
+  connect();
+  syncConsoleHook();
+  // First install with no token: open the settings page in a tab so the user has somewhere to paste it
+  // (and, on Firefox/Safari, to grant site access).
+  if (reason === "install" && !(await getConfig()).token) {
+    api.tabs.create({ url: api.runtime.getURL("popup.html?setup=1") }).catch(() => {});
+  }
+});
 function reconnect() {
   const old = ws;
   ws = null; // detach first so the old socket's onclose is ignored
@@ -521,6 +529,7 @@ const handlers = {
       y ??= vv.clientHeight / 2;
     }
     await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: dx, deltaY: dy });
+    await sleep(250); // wheel scrolling is applied asynchronously; return once the page has moved
     return `scrolled ${direction} ${amount} via cdp`;
   },
 
