@@ -47,6 +47,21 @@ const TOKEN = loadSecret("token");
 // (receive commands), never send commands, so another extension that obtained it couldn't drive the browser.
 const EXT_TOKEN = loadSecret("extension-token");
 
+if (process.argv.includes("--reload-extension")) {
+  const { WebSocket: WS } = await import("ws");
+  const sock = new WS(`ws://127.0.0.1:${process.env.OPERA_BRIDGE_PORT || 17345}`);
+  const fail = (m) => { console.error(m); process.exit(1); };
+  setTimeout(() => fail("no answer from the bridge"), 5000);
+  sock.on("error", () => fail("the bridge isn't running"));
+  sock.on("open", () => sock.send(JSON.stringify({ type: "hello", role: "client", token: loadSecret("token") })));
+  sock.on("message", (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === "welcome") return sock.send(JSON.stringify({ id: 1, method: "__reload" }));
+    if (m.id === 1) { console.log(m.error || m.result); process.exit(m.error ? 1 : 0); }
+  });
+  await new Promise(() => {});
+}
+
 if (process.argv.includes("--print-token")) {
   process.stdout.write(TOKEN + "\n");
   process.exit(0);
@@ -371,11 +386,13 @@ class Bridge {
     const target = this.mode === "hub" ? this.ext : this.hubSock;
     if (!target) throw new Error(this.mode === "hub" ? NOT_CONNECTED : "Bridge hub not reachable yet; retry in a few seconds.");
     const id = this.nextId++;
+    const waitS = method === "wait" ? Number(params.timeout ?? params.seconds ?? 10) : method === "type" ? Number(params.waitReply || 0) : 0;
+    const limitMs = CALL_TIMEOUT_MS + Math.min(Math.max(waitS || 0, 0), 600) * 1000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`${method} timed out after ${CALL_TIMEOUT_MS / 1000}s`));
-      }, CALL_TIMEOUT_MS);
+        reject(new Error(`${method} timed out after ${limitMs / 1000}s`));
+      }, limitMs);
       this.pending.set(id, { resolve, reject, timer });
       target.send(JSON.stringify({ id, method, params }));
     });
@@ -411,7 +428,8 @@ const INSTRUCTIONS =
   "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
   "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
   "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events). " +
-  "Fast path, e.g. replying to someone: tabs list query -> find name -> click -> type {ref, text, submit:true} -> wait {change:true} for the answer.";
+  "Fewest calls: a chat reply is find name -> click -> find the message box -> type {ref, text, submit:true, waitReply:60}, " +
+  "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s.";
 
 const T = {
   tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },
@@ -434,8 +452,8 @@ const TOOLS = [
   ["click", 'Click a ref or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str })],
   ["hover", "Move the mouse over a ref or x/y.", obj({ ...at })],
-  ["type", "Type text: into ref (focused first) or the focused element; clear empties it first; submit presses Enter.",
-    obj({ text: T.str, ref: T.ref, clear: T.bool, submit: T.bool, tabId: T.tab }, ["text"])],
+  ["type", "Type text: into ref (focused first) or the focused element; clear empties it first; submit presses Enter; waitReply (s) also returns the next new text (a reply).",
+    obj({ text: T.str, ref: T.ref, clear: T.bool, submit: T.bool, waitReply: T.num, tabId: T.tab }, ["text"])],
   ["key", 'Keys, space-separated: "Enter", "ctrl+a Backspace", "shift+Tab".',
     obj({ keys: T.str, repeat: T.num, tabId: T.tab }, ["keys"])],
   ["scroll", "Wheel-scroll (direction, amount, at x/y), or bring a ref into view.",

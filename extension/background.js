@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, waitForNewText } from "./page.js";
+import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
 import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
@@ -234,23 +234,50 @@ const tabInfo = (t) => t && ({ tabId: t.id, windowId: t.windowId, active: t.acti
 
 // The step a command is on, so a command that hangs can say where (see handle()).
 let stage = "";
-async function inject(tabId, func, args = [], world) {
+// Every page call is bounded: a background tab the browser froze (or a page stuck in a dialog)
+// never answers, and that must not hang the command.
+async function inject(tabId, func, args = [], world, limitMs = 10_000) {
   stage = `page script ${func.name}`;
-  const [r] = await api.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) });
-  return r?.result;
+  let timer;
+  try {
+    const [r] = await Promise.race([
+      api.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) }),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error(`the page didn't respond within ${limitMs / 1000}s (the browser may have frozen this background tab; bringing it to the front wakes it)`)), limitMs);
+      }),
+    ]);
+    return r?.result;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const normRef = (r) => String(r).replace(/^ref_/, "");
 
-async function pickDriver(requested) {
+// auto: the debugger for the tab the user is looking at; page events for background tabs and
+// minimized windows, where debugger input waits on rendering that doesn't happen (seconds, or a hang).
+async function pickDriver(requested, tab) {
   let want = requested;
   if (!want || want === "auto") want = (await api.storage.local.get("driver")).driver || "auto";
   if (want === "cdp") {
     if (!HAS_DEBUGGER) throw new Error(`The cdp driver needs a debugger API, which ${BROWSER} doesn't give extensions. Use driver "dom".`);
     return "cdp";
   }
-  if (want === "dom") return "dom";
-  return HAS_DEBUGGER ? "cdp" : "dom";
+  if (want === "dom" || !HAS_DEBUGGER) return "dom";
+  if (tab) {
+    if (!tab.active) return "dom";
+    const w = await api.windows.get(tab.windowId).catch(() => null);
+    if (w?.state === "minimized") return "dom";
+  }
+  return "cdp";
+}
+
+// The tab plus the driver for it (attached to the debugger when that's the one).
+async function driverTab(tabId, driver) {
+  const tab = await scriptableTab(tabId);
+  const d = await pickDriver(driver, tab);
+  if (d === "cdp") await attach(tab.id);
+  return { d, tab };
 }
 
 const MOD_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
@@ -310,6 +337,16 @@ async function attach(tabId) {
   }
   attached.add(tabId);
   await cdp(tabId, "Runtime.enable").catch(() => {});
+  // Attaching shows the browser's "debugging this browser" bar, which shifts the page a moment later.
+  // Positions taken before it settles miss (the click lands on the row below), so wait it out.
+  const height = async () => (await cdp(tabId, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true }).catch(() => null))?.result?.value;
+  let h = await height();
+  for (let i = 0; i < 8; i++) {
+    await sleep(100);
+    const now = await height();
+    if (now === h && i >= 2) break;
+    h = now;
+  }
 }
 
 function detachAll() {
@@ -317,9 +354,28 @@ function detachAll() {
   for (const tabId of [...attached]) api.debugger.detach({ tabId }).catch(() => {});
 }
 
-function cdp(tabId, method, params = {}) {
+// Debugger commands slower than 400 ms, with the tab's state at the time (for diagnosing slow input).
+const slowLog = [];
+async function cdp(tabId, method, params = {}) {
   stage = `debugger ${method}`;
-  return api.debugger.sendCommand({ tabId }, method, params);
+  const t0 = Date.now();
+  let timer;
+  try {
+    // Bounded like page calls: under heavy load or in a tab that isn't rendering, input can stall.
+    return await Promise.race([
+      api.debugger.sendCommand({ tabId }, method, params),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`debugger ${method} didn't finish within 10s (the tab may be in the background or the computer very busy); driver "dom" avoids this`)), 10_000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    const ms = Date.now() - t0;
+    if (ms > 400) {
+      const t = await api.tabs.get(tabId).catch(() => null);
+      const w = t && await api.windows.get(t.windowId).catch(() => null);
+      slowLog.push({ method, ms, active: t?.active, window: w?.state, focused: w?.focused, at: new Date().toISOString() });
+      if (slowLog.length > 50) slowLog.shift();
+    }
+  }
 }
 
 api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); });
@@ -425,11 +481,12 @@ function toBase64(buf) {
 // toasts and errors, navigation, new tabs, focus), so the agent rarely needs a screenshot to check.
 // Bounded: a page blocked by an alert() or busy script must not hang the action itself.
 const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("page didn't answer")), ms))]);
-const pageState = (tabId) => timeout(inject(tabId, snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7 }]), 4000);
+// within: a ref whose pane (e.g. the chat around a message box) the report is limited to.
+const pageState = (tabId, within) => timeout(inject(tabId, snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7, within }]), 4000);
 
-async function withChanges(tab, changes, run) {
+async function withChanges(tab, changes, run, within = null) {
   if (changes === false) return run();
-  const before = await pageState(tab.id).catch(() => null);
+  const before = await pageState(tab.id, within).catch(() => null);
   const created = [];
   const onCreated = (t) => created.push(t);
   api.tabs.onCreated.addListener(onCreated);
@@ -443,8 +500,47 @@ async function withChanges(tab, changes, run) {
   } finally {
     api.tabs.onCreated.removeListener(onCreated);
   }
-  const after = await pageState(tab.id).catch(() => null);
-  return result + describeChanges(before, after, created);
+  const after = await pageState(tab.id, within).catch(() => null);
+  const report = describeChanges(before, after, created);
+  // The agent now knows these elements as reported: remember that for the ref check.
+  const shown = [...report.matchAll(/^[+~] \[(\d+)\] (\S+) "(.*?)"(?: |$)/gm)].map((m) => [m[1], `${m[2]}|${m[3]}`]);
+  if (shown.length) await timeout(inject(tab.id, rememberSigs, [shown]), 2000).catch(() => {});
+  return result + report;
+}
+
+// ------------------------------------------------------------------ waiting for replies
+// The loop runs here, not in the page: background tabs throttle page timers (down to once a minute),
+// while script injection and MutationObserver keep working. Waits past "typing…" and lets a burst of
+// messages finish (up to 8 s) before returning.
+async function awaitNewText(tabId, limitMs, exclude = "") {
+  const start = Date.now();
+  let firstAt = 0, last = null;
+  const mine = (t) => exclude && (exclude.includes(t) || t.includes(exclude));
+  for (;;) {
+    stage = "waiting for new text";
+    const r = await timeout(inject(tabId, watchCollect), 3000).catch(() => ({ lost: true }));
+    if (r.lost) await timeout(inject(tabId, watchStart), 3000).catch(() => {}); // page reloaded or navigated
+    else {
+      const real = r.real.filter((t) => !mine(t));
+      if (real.length) {
+        last = real;
+        if (!firstAt) firstAt = Date.now();
+        const quiet = Date.now() - firstAt >= 700 && !r.typing && !r.pending.length;
+        if (quiet || Date.now() - firstAt >= 8000) break;
+      }
+    }
+    if (Date.now() - start >= limitMs) break;
+    await sleep(300);
+  }
+  inject(tabId, watchStop).catch(() => {});
+  return { added: last || [], ms: Date.now() - start };
+}
+
+function newTextReport(r, limitMs, what) {
+  if (!r.added.length) return `no ${what} in ${Math.round(limitMs / 1000)}s`;
+  let out = "", budget = 900;
+  for (const t of r.added) { if (budget <= 0) break; out += `\n+ "${clip(t, Math.min(400, budget))}"`; budget -= t.length; }
+  return `${what} after ${(r.ms / 1000).toFixed(1)}s:${out}`;
 }
 
 // ------------------------------------------------------------------ screenshots
@@ -474,6 +570,12 @@ api.tabs.onRemoved.addListener((id) => { shotScale.delete(id); lastShot.delete(i
 
 // ------------------------------------------------------------------ commands
 const handlers = {
+  __diag: async () => ({ slowDebuggerCommands: slowLog }),
+  async __reload() {
+    setTimeout(() => api.runtime.reload(), 200);
+    return "extension reloading";
+  },
+
   async tabs({ action = "list", tabId, url, query, active = true }) {
     if (action === "list") {
       let all = await api.tabs.query({});
@@ -602,20 +704,34 @@ const handlers = {
   },
 
   async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes }) {
-    const d = await pickDriver(driver);
-    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    const { d, tab } = await driverTab(tabId, driver);
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
     let note = "";
-    if (ref != null) ({ ref, note } = await checkRef(tab, ref));
     return withChanges(tab, changes, async () => {
+      // Checked right before the click: in a list that recycles rows, the row under a ref can change
+      // between any two steps, so nothing may run between this check and the input events.
+      if (ref != null) ({ ref, note } = await checkRef(tab, ref));
       if (d === "dom") {
         const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
         return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}`;
       }
-      const p = ref != null ? await point(tab, { ref }) : p0;
       const mods = parseMods(modifiers);
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
+      let p = p0;
+      if (ref != null) {
+        // Debugger clicks go to screen positions, and a moving list can put another row there between
+        // measuring and pressing. Check what's under the pointer right before pressing; re-measure if needed.
+        for (let attempt = 1; ; attempt++) {
+          p = await point(tab, { ref });
+          await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
+          const hit = await inject(tab.id, hitCheck, [normRef(ref), p.x, p.y]);
+          if (hit?.ok) break;
+          if (attempt === 2) throw new Error(`[${normRef(ref)}] keeps moving under the pointer (${hit?.why || "unknown"}); try again or use driver "dom"`);
+          ({ ref, note } = await checkRef(tab, ref));
+        }
+      } else {
+        await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
+      }
       for (let i = 1; i <= clickCount; i++) {
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
@@ -625,8 +741,7 @@ const handlers = {
   },
 
   async hover({ tabId, ref, x, y, coords, driver, changes }) {
-    const d = await pickDriver(driver);
-    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    const { d, tab } = await driverTab(tabId, driver);
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
     if (ref != null) ({ ref } = await checkRef(tab, ref));
@@ -642,9 +757,15 @@ const handlers = {
   },
 
   // One call for the usual sequence: focus a field (ref), clear it, type, press Enter (submit).
-  async type({ text, ref, clear = false, submit = false, tabId, driver, changes }) {
-    const d = await pickDriver(driver);
-    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+  async type({ text, ref, clear = false, submit = false, waitReply = 0, tabId, driver, changes }) {
+    const { d, tab } = await driverTab(tabId, driver);
+    if (waitReply > 0) {
+      // Watch from before sending; our own message is excluded by its text.
+      await timeout(inject(tab.id, watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
+      const sent = await handlers.type({ text, ref, clear, submit, tabId: tab.id, driver: d, changes });
+      const limit = Math.min(waitReply, 600) * 1000;
+      return `${sent}\n${newTextReport(await awaitNewText(tab.id, limit, text), limit, "reply")}`;
+    }
     return withChanges(tab, changes, async () => {
       const parts = [];
       if (ref != null) {
@@ -664,13 +785,12 @@ const handlers = {
         parts.push("pressed Enter");
       }
       return parts.join(", ");
-    });
+    }, ref != null ? normRef(ref) : null);
   },
 
   async key({ keys, repeat = 1, tabId, driver, changes }) {
-    const d = await pickDriver(driver);
+    const { d, tab } = await driverTab(tabId, driver);
     const combos = keys.trim().split(/\s+/);
-    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
     return withChanges(tab, changes, async () => {
       if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}`;
       for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
@@ -688,7 +808,7 @@ const handlers = {
     }
     const dist = amount * 100;
     const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
-    const d = await pickDriver(driver);
+    const d = await pickDriver(driver, tab0);
     let p = toCss(tab0, x, y, coords);
     if (!p) { const vp = await inject(tab0.id, viewportInfo); p = { x: vp.w / 2, y: vp.h / 2 }; }
     if (d === "dom") {
@@ -754,13 +874,9 @@ const handlers = {
     if (change) {
       // New text in the viewport (a reply, a result, an error), returned as it appears.
       const tab = await scriptableTab(tabId);
-      const limit = Math.min(Math.max(timeout, 0.5), 55) * 1000;
-      const r = await inject(tab.id, waitForNewText, [limit, 500]).catch((e) => ({ added: [], ms: 0, error: e.message }));
-      if (r.error) return `the page changed while waiting (${clip(r.error, 80)}); read_page to see it`;
-      if (!r.added.length) return `no new text in ${limit / 1000}s`;
-      let out = "", budget = 700;
-      for (const t of r.added) { if (budget <= 0) break; out += `\n+ "${clip(t, Math.min(300, budget))}"`; budget -= t.length; }
-      return `${r.timedOut ? "still in progress" : "new"} after ${(r.ms / 1000).toFixed(1)}s:${out}`;
+      const limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
+      await inject(tab.id, watchStart, [], undefined, 3000); // (`timeout` is a parameter here)
+      return newTextReport(await awaitNewText(tab.id, limit), limit, "new text");
     }
     if (text == null && selector == null && url == null) {
       const s = Math.min(Math.max(seconds ?? 1, 0), 30);
@@ -768,15 +884,14 @@ const handlers = {
       return `waited ${s}s`;
     }
     const tab = await scriptableTab(tabId);
-    const start = Date.now(), limit = Math.min(Math.max(timeout, 0.5), 60) * 1000;
+    const start = Date.now(), limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
     const what = [text != null && `text "${clip(text, 40)}"`, selector && `selector ${selector}`, url && `url ~ ${url}`].filter(Boolean).join(", ");
     while (Date.now() - start < limit) {
       const t = await api.tabs.get(tab.id);
       const urlOk = url == null || ((t.url || "").includes(url) !== gone);
       let pageOk = true;
       if (urlOk && (text != null || selector != null)) {
-        const left = Math.max(200, Math.min(limit - (Date.now() - start), 5000));
-        const r = await inject(tab.id, waitForCondition, [{ text, selector, gone }, left]).catch(() => -2); // -2: page navigating
+        const r = await inject(tab.id, waitForCondition, [{ text, selector, gone }, 0], undefined, 3000).catch(() => -2); // -2: page navigating
         pageOk = r >= 0;
       }
       if (urlOk && pageOk) return `ok: ${gone ? "gone" : "found"} ${what} after ${((Date.now() - start) / 1000).toFixed(1)}s`;
@@ -796,7 +911,9 @@ async function handle(method, params) {
   if (!h) throw new Error(`Unknown method ${method}`);
   stage = "start";
   let timer;
-  const limit = method === "wait" ? 58_000 : 45_000;
+  const waitS = method === "wait" ? (params.change || params.text != null || params.selector != null || params.url != null ? params.timeout ?? 10 : params.seconds ?? 1)
+    : method === "type" ? params.waitReply || 0 : 0;
+  const limit = 45_000 + Math.min(Math.max(Number(waitS) || 0, 0), 600) * 1000;
   try {
     return await Promise.race([
       h(params),

@@ -17,7 +17,9 @@ the browser's "started debugging this browser" bar. `dom` sends page events and 
 (focus, caret moves, typing, Enter submits, Tab moves focus, scrolling), so it works in any browser and shows no bar.
 Its limits: events have `isTrusted === false` (a few sites ignore them), it can't open native dropdown lists or file
 pickers (use `form_input` for `<select>`), it can't paste, and `javascript` fails on pages whose CSP blocks `eval`.
-`auto` (default) picks `cdp` where it exists. Users can force one in the popup; each tool call can pass `driver`.
+`auto` (default) picks `cdp` for the tab you're looking at and `dom` for background tabs and minimized windows, where
+debugger input waits on rendering that doesn't happen. Users can force one in the popup; each tool call can pass
+`driver`.
 
 - The first MCP session to start becomes the **hub** and binds the port. Other sessions **relay** through it.
 
@@ -66,6 +68,7 @@ recorded in `~/.opera-bridge/paired.json` and shown by the `status` tool. To res
 
 `node server/index.mjs --daemon` runs just the hub (no MCP) and logs to `~/.opera-bridge/daemon.log`.
 MCP sessions relay through it, so the browser stays connected while sessions start and stop.
+`node server/index.mjs --reload-extension` reloads the browser extension through the bridge after an update.
 
 The popup's **Disconnect** button drops the connection and releases any debugger attachments. It stays off until you
 press **Connect** or, with **Connect automatically when the browser opens** checked (the default), until the browser
@@ -77,12 +80,15 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 (`[N]` refs; viewport by default, `scope:"page"` for everything, `diff:true` for changes only), `find`,
 `get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
 default, `ref` for one element), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
-call), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`, `console_messages`, `wait` (seconds;
-until text / selector / URL; or `change:true`: until new text appears, such as a reply, and return it), `batch`
-(several steps in one call).
+call; `waitReply` also returns the answer), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
+`console_messages`, `wait` (seconds; until text / selector / URL; or `change:true`: until new text appears, such as
+a reply, and return it; up to 10 minutes in one call), `batch` (several steps in one call).
 
 Refs survive sites that recycle elements (chat lists, feeds): an action checks the ref still shows what it did when
-it was found, follows it if it moved, and refuses rather than clicking the wrong thing.
+it was found, follows it if it moved, checks what's under the pointer right before a debugger click, and refuses
+rather than clicking the wrong thing. Waiting for replies runs in the extension, so it keeps working in background
+tabs (where page timers are throttled), and every page or debugger call is time-limited, so a frozen tab can't hang a
+command.
 
 ## Built to be light on tokens
 
@@ -107,10 +113,11 @@ Everything a tool returns ends up in the AI's context, so the bridge is designed
 | Click, then check the result | 1,817 (needs a screenshot) | 39 |
 | **Whole session, incl. definitions** | **51,078** | **23,672** |
 
-`node test/scenario.mjs` times a real task, "go to Mayusi and reply", in a messenger that recycles its list like
-Snapchat's and shows "typing…" before answering: find the tab, find the person, open the chat, send, wait for the
-reply, answer again. **8 calls, about 0.5 s of tool time** (plus the 2 s the other side takes to answer) and
-**about 190 tokens** of results, with either input method.
+`node test/scenario.mjs` runs a whole conversation, "go to Mayusi and keep replying", in a messenger that rebuilds
+its list from copied rows (like Snapchat's), shows "typing…", answers in bursts, then goes quiet, with the chat in a
+background tab: find the tab, find the person, open the chat, then one call per message that sends and returns the
+answer (or "no reply in Ns" to stop). **7 agent turns and about 215 tokens** for three exchanges. Each turn is a full
+model round trip, so fewer calls is what cuts the agent's thinking time between messages.
 
 ## Limits
 

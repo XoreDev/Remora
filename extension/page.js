@@ -7,7 +7,21 @@
 // opts: { filter: "interactive"|"all", query, maxChars, scope: "viewport"|"page", mode: "text"|"state"|"diff" }
 // mode "state" returns data for change reports; "diff" returns only lines changed since the last read_page.
 export function snapshotPage(opts) {
-  const { filter = "interactive", query = null, maxChars = 12000, scope = "viewport", mode = "text" } = opts || {};
+  const { filter = "interactive", query = null, maxChars = 12000, scope = "viewport", mode = "text", within = null } = opts || {};
+  // The panel around an element (the chat pane around a message box): the highest ancestor that is
+  // still narrower than most of the window. Replies to what's typed there show up inside it.
+  const paneOf = (ref) => {
+    const el = ref != null && document.querySelector(`[data-gx-ref="${ref}"]`);
+    if (!el) return document.body || document.documentElement;
+    let pane = null;
+    for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+      const r = e.getBoundingClientRect();
+      if (r.width < innerWidth * 0.85 && r.height > innerHeight * 0.4) pane = e;
+      else if (pane) break;
+    }
+    return pane || document.body || document.documentElement;
+  };
+  const region = paneOf(within);
   const INTERACTIVE =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
     '[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],' +
@@ -56,13 +70,15 @@ export function snapshotPage(opts) {
 
   let next = window.__gxNextRef || 1;
   const inter = new Set(document.querySelectorAll(INTERACTIVE));
-  const nodes = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
+  const all = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
+  const nodes = within != null ? [...all].filter((el) => region.contains(el)) : all;
   const q = query ? query.toLowerCase() : null;
   const lines = [], seenLines = new Set(), offscreen = [];
   let size = 0, truncated = false, outside = 0, moreMatches = 0;
   // What each ref looked like when the agent last saw it, so an action can tell if a site reused the
   // element for something else (virtualized lists do) and follow the original instead.
   const sigs = window.__gxSigs || (window.__gxSigs = {});
+  const usedRefs = new Set();
 
   for (const el of nodes) {
     if (!visible(el)) continue;
@@ -70,9 +86,13 @@ export function snapshotPage(opts) {
     if (scope === "viewport" && !q && !inView(el)) { if (inter.has(el)) outside++; continue; }
     let line;
     if (inter.has(el)) {
-      if (!el.dataset.gxRef) el.dataset.gxRef = String(next++);
+      // Sites that clone elements copy our attribute too; each element must have its own ref.
+      if (!el.dataset.gxRef || usedRefs.has(el.dataset.gxRef)) el.dataset.gxRef = String(next++);
+      usedRefs.add(el.dataset.gxRef);
       const role = roleOf(el), name = nameOf(el);
-      sigs[el.dataset.gxRef] = role + "|" + name;
+      // A ref remembers what the agent was shown. State snapshots (for change reports) aren't shown, so
+      // they only fill in refs that have no memory yet; the report itself records what it mentions.
+      if (mode !== "state" || !sigs[el.dataset.gxRef]) sigs[el.dataset.gxRef] = role + "|" + name;
       line = `[${el.dataset.gxRef}] ${role} "${name}"`;
       if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
       if (["textbox", "combobox", "searchbox"].includes(role) && el.value) line += ` ="${String(el.value).slice(0, 60)}"`;
@@ -100,7 +120,7 @@ export function snapshotPage(opts) {
   if (mode === "state") {
     // Visible text near the elements (toasts, errors, new list items) for change reports.
     const texts = new Set();
-    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n && texts.size < 400; n = walker.nextNode()) {
       const t = clean(n.nodeValue);
       if (t.length < 2 || !n.parentElement || n.parentElement.closest("script,style,noscript")) continue;
@@ -310,7 +330,9 @@ export function resolveRef(ref) {
   if (!best || bestScore < 0.5) {
     return { ok: false, error: `ref ${ref} changed: it was ${wantRole} "${wantName.slice(0, 40)}" and ${now}. Call find again.` };
   }
-  if (!best.dataset.gxRef) {
+  // Give it a ref of its own: it may carry a copied one (even this very ref), and acting on a shared
+  // ref would hit whichever element comes first.
+  if (!best.dataset.gxRef || document.querySelectorAll(`[data-gx-ref="${best.dataset.gxRef}"]`).length > 1) {
     const n = window.__gxNextRef || 1;
     best.dataset.gxRef = String(n);
     window.__gxNextRef = n + 1;
@@ -319,66 +341,120 @@ export function resolveRef(ref) {
   return { ok: true, ref: best.dataset.gxRef, note: `[${ref}] ${now}; used [${best.dataset.gxRef}] "${nameOf(best).slice(0, 40)}"` };
 }
 
-// Waits until new text shows up in the viewport (a chat reply, a result, an error) and returns it.
-// Clock-like text (47s, 2m, 11:34 PM) doesn't count, and "typing…" indicators are waited past.
-export function waitForNewText(timeoutMs, settleMs) {
+// Watching for new text (a chat reply, a result, an error) in two quick calls, so the timing loop runs
+// in the extension: page timers are throttled in background tabs (to once a minute after a while), and
+// MutationObserver callbacks and script injection are not.
+// watchStart records what's visible now and starts noting elements that get new content.
+export function watchStart(within) {
+  // The panel around an element (the chat pane around a message box): the highest ancestor that is
+  // still narrower than most of the window. Replies to what's typed there show up inside it.
+  const paneOf = (ref) => {
+    const el = ref != null && document.querySelector(`[data-gx-ref="${ref}"]`);
+    if (!el) return document.body || document.documentElement;
+    let pane = null;
+    for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+      const r = e.getBoundingClientRect();
+      if (r.width < innerWidth * 0.85 && r.height > innerHeight * 0.4) pane = e;
+      else if (pane) break;
+    }
+    return pane || document.body || document.documentElement;
+  };
+  const region = paneOf(within);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
-  const vw = innerWidth, vh = innerHeight;
-  const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|·)$/i;
-  // "omar · New Chat · 50s" and "... · 51s" are the same text: compare with ticking parts masked.
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
-  const key = (t) => t.replace(TICK, "#");
+  const old = window.__gxWatch;
+  if (old) old.mo.disconnect();
   // Replies and results arrive as new elements, or as text in an element that was empty. Recycled
   // list rows (an existing element whose text is swapped for another person's) don't count.
-  const freshEls = new Set();
+  const fresh = new Set();
   const mo = new MutationObserver((muts) => {
     for (const m of muts) {
       if (m.type === "characterData") {
-        if (!(m.oldValue || "").trim() && m.target.parentElement) freshEls.add(m.target.parentElement);
+        if (!(m.oldValue || "").trim() && m.target.parentElement) fresh.add(m.target.parentElement);
         continue;
       }
       const had = [...m.removedNodes].map((r) => r.textContent || "").join("").trim();
       for (const n of m.addedNodes) {
-        if (n.nodeType === 1) freshEls.add(n);
-        else if (n.nodeType === 3 && !had) freshEls.add(m.target);
+        if (n.nodeType === 1) fresh.add(n);
+        else if (n.nodeType === 3 && !had) fresh.add(m.target);
       }
     }
   });
-  mo.observe(document.body || document.documentElement, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
-  const isFresh = (el) => { for (let e = el, i = 0; e && i < 8; e = e.parentElement, i++) if (freshEls.has(e)) return true; return false; };
-  const collect = (onlyFresh) => {
-    const out = new Set();
-    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n && out.size < 3000; n = walker.nextNode()) {
-      const t = clean(n.nodeValue);
+  mo.observe(region, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  const before = new Set();
+  const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n && before.size < 5000; n = walker.nextNode()) {
+    const t = clean(n.nodeValue);
+    if (t.length >= 2) before.add(t.slice(0, 300).replace(TICK, "#"));
+  }
+  window.__gxWatch = { mo, fresh, before, region };
+  return true;
+}
+
+// New text since watchStart, from new or previously empty elements only. Clock text (47s, 11:34 PM)
+// is ignored; "typing…" indicators are returned separately so the caller can keep waiting past them.
+export function watchCollect() {
+  const w = window.__gxWatch;
+  if (!w) return { lost: true };
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
+  const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|·|sending\.*|delivered|received|seen|opened)$/i;
+  const isFresh = (el) => { for (let e = el, i = 0; e && i < 8; e = e.parentElement, i++) if (w.fresh.has(e)) return true; return false; };
+  const real = [], pending = [];
+  if (w.fresh.size) {
+    const seen = new Set();
+    const walker = document.createTreeWalker(w.region.isConnected ? w.region : document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const p = n.parentElement;
-      if (t.length < 2 || !p || p.closest("script,style,noscript")) continue;
-      if (onlyFresh && !isFresh(p)) continue;
+      if (!p || !isFresh(p) || p.closest("script,style,noscript")) continue;
+      const t = clean(n.nodeValue).slice(0, 300);
+      if (t.length < 2 || CLOCK.test(t) || seen.has(t) || w.before.has(t.replace(TICK, "#"))) continue;
       const r = p.getBoundingClientRect();
-      if (!r.width || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-      out.add(t.slice(0, 300));
+      if (!r.width && !r.height) continue;
+      seen.add(t);
+      (/typing|is writing|…$/i.test(t) ? pending : real).push(t);
     }
-    return out;
-  };
-  const before = new Set([...collect(false)].map(key));
-  const fresh = () => (freshEls.size ? [...collect(true)] : []).filter((t) => !before.has(key(t)) && !CLOCK.test(t));
-  const final = (t) => !/typing|is writing|…$/i.test(t);
-  return new Promise((resolve) => {
-    const start = Date.now();
-    let seenAt = 0;
-    const tick = () => {
-      const added = fresh();
-      const real = added.filter(final);
-      if (real.length) {
-        if (!seenAt) seenAt = Date.now();
-        if (Date.now() - seenAt >= settleMs) { mo.disconnect(); return resolve({ added: real, ms: Date.now() - start }); }
-      } else seenAt = 0;
-      if (Date.now() - start >= timeoutMs) {
-        mo.disconnect();
-        return resolve({ added: real.length ? real : added, ms: Date.now() - start, timedOut: !real.length });
-      }
-      setTimeout(tick, 200);
-    };
-    tick();
-  });
+  }
+  return { real, pending, typing: /typing/i.test(document.title) };
+}
+
+export function watchStop() {
+  window.__gxWatch?.mo.disconnect();
+  window.__gxWatch = null;
+  return true;
+}
+
+// Records what refs looked like in a change report the agent was shown ([[ref, "role|name"], ...]).
+export function rememberSigs(pairs) {
+  const sigs = window.__gxSigs || (window.__gxSigs = {});
+  for (const [ref, sig] of pairs) sigs[ref] = sig;
+  return true;
+}
+
+// Is the element under (x, y) still the ref, still showing what the agent saw? Run right before a
+// debugger click presses, so a list that moved can't turn the click into a click on someone else.
+export function hitCheck(ref, x, y) {
+  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  if (!el) return { ok: false, why: "gone" };
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+  let inside = false;
+  for (let n = hit; n; n = n.parentNode || n.host) if (n === el) { inside = true; break; }
+  if (!inside) return { ok: false, why: "something else is under the pointer" };
+  // Also what it shows: a list can swap the row's content between the ref check and the press, and
+  // a click on the wrong person is worse than a refused one.
+  const want = (window.__gxSigs || {})[ref];
+  if (!want) return { ok: true };
+  const first = (s) => (s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w))[0] || "");
+  const wantName = want.split("|").slice(1).join("|");
+  // Same naming rules as snapshotPage, so labels (checkboxes), alt text and placeholders compare equal.
+  const nowName = (
+    el.getAttribute("aria-label") ||
+    (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby"))?.innerText) ||
+    (el.labels && el.labels[0] && el.labels[0].innerText) ||
+    el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
+    (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
+    el.innerText || ""
+  ).replace(/\s+/g, " ").trim().slice(0, 100);
+  return first(wantName) === first(nowName) ? { ok: true } : { ok: false, why: `it now shows "${nowName.slice(0, 40)}"` };
 }
