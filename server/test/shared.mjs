@@ -105,9 +105,14 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const jpg = Buffer.from(shot.content.find((c) => c.type === "image").data, "base64");
   check(`screenshot returns JPEG ${D}`, jpg.subarray(0, 2).toString("hex") === "ffd8", textOf(shot));
   const dims = jpegSize(jpg);
+  // The image must match the CSS size the tool reports (what click coordinates rely on). The window can
+  // change a little afterwards as browser bars appear, so the live viewport only has to be close.
+  const reported = textOf(shot).match(/(\d+)x(\d+) CSS px/);
   const vp = JSON.parse(await js("JSON.stringify({w: innerWidth, h: innerHeight, dpr: devicePixelRatio})"));
-  check(`screenshot pixels == CSS viewport px ${D}`, dims && Math.abs(dims.w - vp.w) <= 20 && Math.abs(dims.h - vp.h) <= 20,
-    `image ${dims?.w}x${dims?.h}, viewport ${vp.w}x${vp.h} @dpr ${vp.dpr}`);
+  check(`screenshot pixels == reported CSS px ${D}`,
+    dims && reported && Math.abs(dims.w - +reported[1]) <= 2 && Math.abs(dims.h - +reported[2]) <= 2 &&
+    Math.abs(dims.w - vp.w) <= 40 && Math.abs(dims.h - vp.h) <= 40,
+    `image ${dims?.w}x${dims?.h}, reported ${reported?.[1]}x${reported?.[2]}, viewport now ${vp.w}x${vp.h} @dpr ${vp.dpr}`);
 
   // Coordinate click: locate the button via JS, click at its CSS center (same frame as the screenshot).
   await js("document.getElementById('b').textContent='Press me'");

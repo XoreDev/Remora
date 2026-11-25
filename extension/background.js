@@ -20,6 +20,7 @@ let ws = null;
 let state = { status: "disconnected", detail: "", since: Date.now() };
 let reconnectTimer = null;
 let pingTimer = null;
+let connectGen = 0;
 
 async function getConfig() {
   const c = await api.storage.local.get(CONFIG_KEYS);
@@ -49,7 +50,11 @@ function scheduleReconnect(ms = 3000) {
 async function connect() {
   clearTimeout(reconnectTimer);
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+  // Several connect() calls can overlap while getConfig() is pending (e.g. Reconnect pressed
+  // repeatedly). Only the newest may open a socket, or a stale one can replace it on the server.
+  const gen = ++connectGen;
   const { token, port, enabled } = await getConfig();
+  if (gen !== connectGen) return;
   if (!enabled) return setState("off", "Press Connect to let your AI agent control this browser");
   if (!token) return setState("no-token", "Paste the token from ~/.opera-bridge/token");
 

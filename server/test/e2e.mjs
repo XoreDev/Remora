@@ -72,6 +72,20 @@ try {
   }
   check("extension connects to bridge", status.extensionConnected, status.extension?.userAgent?.match(/OPR\/[\d.]+/)?.[0]);
 
+  // Popup shows the token-copy command for this OS.
+  const popupUrl = sw.url.replace(/background\.js$/, "popup.html");
+  const popupTarget = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}`, { method: "PUT" })).json();
+  await sleep(1000);
+  const helpCmd = await new Promise((resolve, reject) => {
+    const s = new WebSocket(popupTarget.webSocketDebuggerUrl);
+    s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "document.getElementById('tokenHelpCmd').textContent", returnByValue: true } })));
+    s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) { s.close(); resolve(m.result?.result?.value); } });
+    s.on("error", reject);
+  });
+  const expected = { win32: "Set-Clipboard", darwin: "pbcopy", linux: "xclip" }[process.platform];
+  check("popup shows the token command for this OS", typeof helpCmd === "string" && helpCmd.includes(expected), helpCmd);
+  await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${popupTarget.id}`).catch(() => {});
+
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);

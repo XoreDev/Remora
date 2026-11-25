@@ -25,6 +25,22 @@ function renderToggle() {
   $("toggle").className = enabled ? "disconnect" : "connect";
 }
 
+// The command that copies the token depends on the OS, not the browser.
+const TOKEN_HELP = {
+  win: ["Copy the token in PowerShell:", "Get-Content ~/.opera-bridge/token | Set-Clipboard"],
+  mac: ["Copy the token in Terminal:", "pbcopy < ~/.opera-bridge/token"],
+  linux: ["Copy the token in a terminal (Wayland: wl-copy instead of xclip):", "xclip -selection clipboard < ~/.opera-bridge/token"],
+};
+async function renderTokenHelp() {
+  let os = "";
+  try { os = (await api.runtime.getPlatformInfo()).os; } catch {}
+  if (!TOKEN_HELP[os]) os = /Mac/.test(navigator.platform) ? "mac" : /Win/.test(navigator.platform) ? "win" : "linux";
+  const [label, cmd] = TOKEN_HELP[os];
+  $("tokenHelpLabel").textContent = label;
+  $("tokenHelpCmd").textContent = cmd;
+}
+renderTokenHelp();
+
 // Firefox (and Safari) treat host permissions as opt-in, so ask for them once.
 async function renderGrant() {
   const has = await api.permissions.contains(ALL_SITES).catch(() => true);
