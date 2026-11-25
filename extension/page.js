@@ -58,8 +58,11 @@ export function snapshotPage(opts) {
   const inter = new Set(document.querySelectorAll(INTERACTIVE));
   const nodes = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
   const q = query ? query.toLowerCase() : null;
-  const lines = [];
-  let size = 0, truncated = false, outside = 0;
+  const lines = [], seenLines = new Set(), offscreen = [];
+  let size = 0, truncated = false, outside = 0, moreMatches = 0;
+  // What each ref looked like when the agent last saw it, so an action can tell if a site reused the
+  // element for something else (virtualized lists do) and follow the original instead.
+  const sigs = window.__gxSigs || (window.__gxSigs = {});
 
   for (const el of nodes) {
     if (!visible(el)) continue;
@@ -68,8 +71,9 @@ export function snapshotPage(opts) {
     let line;
     if (inter.has(el)) {
       if (!el.dataset.gxRef) el.dataset.gxRef = String(next++);
-      const role = roleOf(el);
-      line = `[${el.dataset.gxRef}] ${role} "${nameOf(el)}"`;
+      const role = roleOf(el), name = nameOf(el);
+      sigs[el.dataset.gxRef] = role + "|" + name;
+      line = `[${el.dataset.gxRef}] ${role} "${name}"`;
       if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
       if (["textbox", "combobox", "searchbox"].includes(role) && el.value) line += ` ="${String(el.value).slice(0, 60)}"`;
       if (el.type === "checkbox" || el.type === "radio") line += el.checked ? " [x]" : " [ ]";
@@ -80,8 +84,14 @@ export function snapshotPage(opts) {
       line = `${roleOf(el)}: ${text.slice(0, 160)}`;
     }
     if (q && !line.toLowerCase().includes(q)) continue;
-    if (scope !== "viewport" && !inView(el)) line += " (offscreen)";
+    if (scope !== "viewport" && !inView(el)) {
+      if (mode === "state") { if (inter.has(el)) offscreen.push(el.dataset.gxRef); }
+      else line += " (offscreen)";
+    }
+    if (seenLines.has(line)) continue; // nested elements often repeat the same text
+    if (q && lines.length >= 25) { moreMatches++; continue; }
     if (size + line.length > maxChars) { truncated = true; break; }
+    seenLines.add(line);
     lines.push(line);
     size += line.length + 1;
   }
@@ -104,7 +114,7 @@ export function snapshotPage(opts) {
       ? `${a.dataset?.gxRef ? `[${a.dataset.gxRef}] ` : ""}${roleOf(a)} "${nameOf(a)}"` : "";
     const dialogs = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog]')]
       .filter(visible).map((d) => `dialog "${nameOf(d).slice(0, 60)}"`);
-    return { url: location.href, title: document.title, lines, texts: [...texts], focus, dialogs,
+    return { url: location.href, title: document.title, lines, offscreen, texts: [...texts], focus, dialogs,
       scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight, total: inter.size };
   }
 
@@ -121,6 +131,7 @@ export function snapshotPage(opts) {
   window.__gxLastSnap = lines;
   const tail = [
     truncated ? "…truncated; narrow it with find" : "",
+    moreMatches ? `+${moreMatches} more matches; use a more specific query` : "",
     outside ? `${outside} more interactive elements outside the viewport (scroll, or scope "page" to list all)` : "",
   ].filter(Boolean).join("\n");
   return `${head}\n` + (lines.join("\n") || (q ? `No elements match "${query}".` : "No visible elements.")) + (tail ? "\n" + tail : "");
@@ -145,7 +156,7 @@ export function refRect(ref) {
 
 // Main content as text, in pages of maxChars. Without <main>/<article>, page chrome (nav, header,
 // footer, aside) is left out.
-export function pageText(maxChars, offset) {
+export function pageText(maxChars, offset, fromEnd) {
   const root = document.querySelector("article") || document.querySelector("main") || document.querySelector("[role=main]");
   let text;
   if (root) text = root.innerText || "";
@@ -154,6 +165,11 @@ export function pageText(maxChars, offset) {
     text = [...(document.body?.children || [])].filter((c) => !c.matches(skip)).map((c) => c.innerText || "").join("\n");
   }
   text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  // The newest part of chats and feeds is at the end.
+  if (fromEnd) {
+    const part = text.slice(-maxChars);
+    return `${document.title} | ${location.href}\n` + (part.length < text.length ? `…[last ${part.length} of ${text.length} chars]\n` : "\n") + part;
+  }
   const start = Math.max(0, offset || 0);
   const part = text.slice(start, start + maxChars);
   const end = start + part.length;
@@ -225,6 +241,143 @@ export function waitForCondition(cond, timeoutMs) {
       if (check()) return resolve(Date.now() - start);
       if (Date.now() - start >= timeoutMs) return resolve(-1);
       setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+
+// Checks that a ref still shows what the agent last saw. Sites with virtualized lists (chat apps,
+// feeds) reuse elements, so [15] can turn from "Mayusi" into someone else between find and click.
+// If it changed, the element that now shows the remembered content is used instead (and reported),
+// or the action is refused with what changed.
+export function resolveRef(ref) {
+  const INTERACTIVE =
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
+    '[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],' +
+    '[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const roleOf = (el) => {
+    const r = el.getAttribute("role");
+    if (r) return r;
+    const t = el.tagName;
+    if (t === "INPUT") {
+      const ty = (el.type || "text").toLowerCase();
+      if (["submit", "reset", "button", "image"].includes(ty)) return "button";
+      if (["checkbox", "radio", "range", "file", "color", "date"].includes(ty)) return ty;
+      return "textbox";
+    }
+    return { A: "link", BUTTON: "button", SELECT: "combobox", TEXTAREA: "textbox", SUMMARY: "button", IMG: "img" }[t] ||
+      (/^H[1-6]$/.test(t) ? "heading" : t.toLowerCase());
+  };
+  const nameOf = (el) => clean(
+    el.getAttribute("aria-label") ||
+    (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby"))?.innerText) ||
+    (el.labels && el.labels[0] && el.labels[0].innerText) ||
+    el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
+    (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
+    el.innerText || ""
+  ).slice(0, 100);
+  // Words that tick (12s, 3m) never identify anything.
+  const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w));
+  const want = (window.__gxSigs || {})[ref];
+  const el = document.querySelector(`[data-gx-ref="${ref}"]`);
+  if (!want) return el ? { ok: true, ref } : { ok: false, error: `ref ${ref} not found; call read_page or find again` };
+  const [wantRole, ...rest] = want.split("|");
+  const wantName = rest.join("|");
+  // Words most elements of this role share ("New Chat", "View") say nothing about which one it is.
+  const peers = [...document.querySelectorAll(INTERACTIVE)].filter((c) => roleOf(c) === wantRole);
+  const freq = new Map();
+  for (const c of peers) for (const w of new Set(words(nameOf(c)))) freq.set(w, (freq.get(w) || 0) + 1);
+  const common = (w) => peers.length >= 4 && (freq.get(w) || 0) > peers.length * 0.3;
+  // Distinctive words in common, led by the first one (list rows lead with the name).
+  const score = (a, b) => {
+    if (a === b) return 1;
+    const A = words(a).filter((w) => !common(w)), B = words(b).filter((w) => !common(w));
+    if (!A.length || !B.length) return 0;
+    if (A[0] === B[0]) return 0.9;
+    const setB = new Set(B);
+    return A.filter((w) => setB.has(w)).length / Math.max(A.length, B.length);
+  };
+  if (el && roleOf(el) === wantRole && score(wantName, nameOf(el)) >= 0.5) return { ok: true, ref };
+  let best = null, bestScore = 0;
+  for (const c of peers) {
+    const r = c.getBoundingClientRect();
+    if (!r.width && !r.height) continue;
+    const s = score(wantName, nameOf(c));
+    if (s > bestScore) { best = c; bestScore = s; }
+  }
+  const now = el ? `now shows ${roleOf(el)} "${nameOf(el).slice(0, 40)}"` : "is gone";
+  if (!best || bestScore < 0.5) {
+    return { ok: false, error: `ref ${ref} changed: it was ${wantRole} "${wantName.slice(0, 40)}" and ${now}. Call find again.` };
+  }
+  if (!best.dataset.gxRef) {
+    const n = window.__gxNextRef || 1;
+    best.dataset.gxRef = String(n);
+    window.__gxNextRef = n + 1;
+  }
+  window.__gxSigs[best.dataset.gxRef] = wantRole + "|" + nameOf(best);
+  return { ok: true, ref: best.dataset.gxRef, note: `[${ref}] ${now}; used [${best.dataset.gxRef}] "${nameOf(best).slice(0, 40)}"` };
+}
+
+// Waits until new text shows up in the viewport (a chat reply, a result, an error) and returns it.
+// Clock-like text (47s, 2m, 11:34 PM) doesn't count, and "typing…" indicators are waited past.
+export function waitForNewText(timeoutMs, settleMs) {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const vw = innerWidth, vh = innerHeight;
+  const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|·)$/i;
+  // "omar · New Chat · 50s" and "... · 51s" are the same text: compare with ticking parts masked.
+  const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
+  const key = (t) => t.replace(TICK, "#");
+  // Replies and results arrive as new elements, or as text in an element that was empty. Recycled
+  // list rows (an existing element whose text is swapped for another person's) don't count.
+  const freshEls = new Set();
+  const mo = new MutationObserver((muts) => {
+    for (const m of muts) {
+      if (m.type === "characterData") {
+        if (!(m.oldValue || "").trim() && m.target.parentElement) freshEls.add(m.target.parentElement);
+        continue;
+      }
+      const had = [...m.removedNodes].map((r) => r.textContent || "").join("").trim();
+      for (const n of m.addedNodes) {
+        if (n.nodeType === 1) freshEls.add(n);
+        else if (n.nodeType === 3 && !had) freshEls.add(m.target);
+      }
+    }
+  });
+  mo.observe(document.body || document.documentElement, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  const isFresh = (el) => { for (let e = el, i = 0; e && i < 8; e = e.parentElement, i++) if (freshEls.has(e)) return true; return false; };
+  const collect = (onlyFresh) => {
+    const out = new Set();
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n && out.size < 3000; n = walker.nextNode()) {
+      const t = clean(n.nodeValue);
+      const p = n.parentElement;
+      if (t.length < 2 || !p || p.closest("script,style,noscript")) continue;
+      if (onlyFresh && !isFresh(p)) continue;
+      const r = p.getBoundingClientRect();
+      if (!r.width || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+      out.add(t.slice(0, 300));
+    }
+    return out;
+  };
+  const before = new Set([...collect(false)].map(key));
+  const fresh = () => (freshEls.size ? [...collect(true)] : []).filter((t) => !before.has(key(t)) && !CLOCK.test(t));
+  const final = (t) => !/typing|is writing|…$/i.test(t);
+  return new Promise((resolve) => {
+    const start = Date.now();
+    let seenAt = 0;
+    const tick = () => {
+      const added = fresh();
+      const real = added.filter(final);
+      if (real.length) {
+        if (!seenAt) seenAt = Date.now();
+        if (Date.now() - seenAt >= settleMs) { mo.disconnect(); return resolve({ added: real, ms: Date.now() - start }); }
+      } else seenAt = 0;
+      if (Date.now() - start >= timeoutMs) {
+        mo.disconnect();
+        return resolve({ added: real.length ? real : added, ms: Date.now() - start, timedOut: !real.length });
+      }
+      setTimeout(tick, 200);
     };
     tick();
   });

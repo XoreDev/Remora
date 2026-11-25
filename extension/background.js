@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "./page.js";
+import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, waitForNewText } from "./page.js";
 import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
@@ -232,7 +232,10 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
 
 const tabInfo = (t) => t && ({ tabId: t.id, windowId: t.windowId, active: t.active, title: t.title, url: t.url, status: t.status });
 
+// The step a command is on, so a command that hangs can say where (see handle()).
+let stage = "";
 async function inject(tabId, func, args = [], world) {
+  stage = `page script ${func.name}`;
   const [r] = await api.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) });
   return r?.result;
 }
@@ -315,6 +318,7 @@ function detachAll() {
 }
 
 function cdp(tabId, method, params = {}) {
+  stage = `debugger ${method}`;
   return api.debugger.sendCommand({ tabId }, method, params);
 }
 
@@ -435,7 +439,7 @@ async function withChanges(tab, changes, run) {
     await sleep(80);
     const t = await api.tabs.get(tab.id).catch(() => null);
     if (t && (t.status === "loading" || (before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
-    else await timeout(inject(tab.id, settle, [150, 1500]), 3000).catch(() => {});
+    else await timeout(inject(tab.id, settle, [120, 700]), 2000).catch(() => {});
   } finally {
     api.tabs.onCreated.removeListener(onCreated);
   }
@@ -454,6 +458,13 @@ function hash(s) {
   for (let i = 0; i < s.length; i += 7) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return `${s.length}:${h >>> 0}`;
 }
+// Makes sure a ref still points at what the agent saw (see resolveRef in page.js).
+async function checkRef(tab, ref) {
+  const r = await inject(tab.id, resolveRef, [normRef(ref)]);
+  if (!r?.ok) throw new Error(r?.error || `ref ${ref} not found`);
+  return { ref: r.ref, note: r.note ? ` (note: ${r.note})` : "" };
+}
+
 function toCss(tab, x, y, coords) {
   if (x == null || y == null) return null;
   const s = coords === "css" ? 1 : (shotScale.get(tab.id) || 1);
@@ -513,9 +524,9 @@ const handlers = {
     return tabLine(await waitForLoad(tab.id));
   },
 
-  async get_page_text({ tabId, maxChars = 6000, offset = 0 }) {
+  async get_page_text({ tabId, maxChars = 6000, offset = 0, from = "start" }) {
     const tab = await scriptableTab(tabId);
-    return inject(tab.id, pageText, [maxChars, offset]);
+    return inject(tab.id, pageText, [maxChars, offset, from === "end"]);
   },
 
   async read_page({ tabId, filter = "interactive", scope = "viewport", diff = false, maxChars = 12_000 }) {
@@ -537,6 +548,7 @@ const handlers = {
     }
     let rect = null;
     if (ref != null) {
+      ({ ref } = await checkRef(tab, ref));
       rect = await inject(tab.id, refRect, [normRef(ref)]);
       if (!rect) throw new Error(`ref ${ref} not found on the page; call read_page or find again`);
     }
@@ -594,10 +606,12 @@ const handlers = {
     const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
+    let note = "";
+    if (ref != null) ({ ref, note } = await checkRef(tab, ref));
     return withChanges(tab, changes, async () => {
       if (d === "dom") {
         const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
-        return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}`;
+        return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}`;
       }
       const p = ref != null ? await point(tab, { ref }) : p0;
       const mods = parseMods(modifiers);
@@ -606,7 +620,7 @@ const handlers = {
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
       }
-      return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
+      return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp${note}`;
     });
   },
 
@@ -615,6 +629,7 @@ const handlers = {
     const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
+    if (ref != null) ({ ref } = await checkRef(tab, ref));
     return withChanges(tab, changes, async () => {
       if (d === "dom") {
         const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y });
@@ -626,13 +641,29 @@ const handlers = {
     });
   },
 
-  async type({ text, tabId, driver, changes }) {
+  // One call for the usual sequence: focus a field (ref), clear it, type, press Enter (submit).
+  async type({ text, ref, clear = false, submit = false, tabId, driver, changes }) {
     const d = await pickDriver(driver);
     const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
     return withChanges(tab, changes, async () => {
-      if (d === "dom") return `typed ${text.length} chars via dom${noteText(await dom(tab, "type", { text }))}`;
-      await cdp(tab.id, "Input.insertText", { text });
-      return `typed ${text.length} chars via cdp`;
+      const parts = [];
+      if (ref != null) {
+        const r = await handlers.click({ tabId: tab.id, ref, driver: d, changes: false });
+        parts.push(`focused [${r.match(/\[(\d+)\]/)?.[1] ?? normRef(ref)}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
+      }
+      if (clear) await handlers.key({ tabId: tab.id, keys: "ctrl+a Backspace", driver: d, changes: false });
+      if (d === "dom") {
+        const r = await dom(tab, "type", { text });
+        parts.push(`typed ${text.length} chars via dom${noteText(r)}`);
+      } else {
+        await cdp(tab.id, "Input.insertText", { text });
+        parts.push(`typed ${text.length} chars via cdp`);
+      }
+      if (submit) {
+        await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false });
+        parts.push("pressed Enter");
+      }
+      return parts.join(", ");
     });
   },
 
@@ -651,6 +682,7 @@ const handlers = {
     const tab0 = await scriptableTab(tabId);
     const where = async () => { const v = await inject(tab0.id, viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
     if (ref != null) {
+      ({ ref } = await checkRef(tab0, ref));
       if (!await inject(tab0.id, scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${ref} not found`);
       return `scrolled [${normRef(ref)}] into view` + await where();
     }
@@ -671,6 +703,7 @@ const handlers = {
 
   async form_input({ ref, value, tabId, changes }) {
     const tab = await scriptableTab(tabId);
+    ({ ref } = await checkRef(tab, ref));
     return withChanges(tab, changes, async () => {
       const r = await inject(tab.id, setValue, [normRef(ref), value]);
       if (!r?.ok) throw new Error(r?.error || "form_input failed");
@@ -717,7 +750,18 @@ const handlers = {
   },
 
   // Seconds, or until text/selector appears (or is gone with gone: true), or the URL contains `url`.
-  async wait({ tabId, seconds, text, selector, url, gone = false, timeout = 10 }) {
+  async wait({ tabId, seconds, text, selector, url, gone = false, change = false, timeout = 10 }) {
+    if (change) {
+      // New text in the viewport (a reply, a result, an error), returned as it appears.
+      const tab = await scriptableTab(tabId);
+      const limit = Math.min(Math.max(timeout, 0.5), 55) * 1000;
+      const r = await inject(tab.id, waitForNewText, [limit, 500]).catch((e) => ({ added: [], ms: 0, error: e.message }));
+      if (r.error) return `the page changed while waiting (${clip(r.error, 80)}); read_page to see it`;
+      if (!r.added.length) return `no new text in ${limit / 1000}s`;
+      let out = "", budget = 700;
+      for (const t of r.added) { if (budget <= 0) break; out += `\n+ "${clip(t, Math.min(300, budget))}"`; budget -= t.length; }
+      return `${r.timedOut ? "still in progress" : "new"} after ${(r.ms / 1000).toFixed(1)}s:${out}`;
+    }
     if (text == null && selector == null && url == null) {
       const s = Math.min(Math.max(seconds ?? 1, 0), 30);
       await sleep(s * 1000);
@@ -746,8 +790,19 @@ function fixUrl(url) {
   return /^[a-z][a-z\d+.-]*:/i.test(url) ? url : "https://" + url;
 }
 
+// No command may hang silently: after 45s (the bridge gives up at 60s) report where it stopped.
 async function handle(method, params) {
   const h = handlers[method];
   if (!h) throw new Error(`Unknown method ${method}`);
-  return h(params);
+  stage = "start";
+  let timer;
+  const limit = method === "wait" ? 58_000 : 45_000;
+  try {
+    return await Promise.race([
+      h(params),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${method} took over ${limit / 1000}s; stuck at: ${stage}`)), limit); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

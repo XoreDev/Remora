@@ -75,9 +75,14 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 
 `status`, `tabs` (list with a filter, create, close, select), `navigate` (url / back / forward), `read_page`
 (`[N]` refs; viewport by default, `scope:"page"` for everything, `diff:true` for changes only), `find`,
-`get_page_text` (paged with `offset`), `screenshot` (1024 px wide by default, `ref` for one element), `click`,
-`hover`, `type`, `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`, `console_messages`,
-`wait` (seconds, or until text / selector / URL), `batch` (several steps in one call).
+`get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
+default, `ref` for one element), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
+call), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`, `console_messages`, `wait` (seconds;
+until text / selector / URL; or `change:true`: until new text appears, such as a reply, and return it), `batch`
+(several steps in one call).
+
+Refs survive sites that recycle elements (chat lists, feeds): an action checks the ref still shows what it did when
+it was found, follows it if it moved, and refuses rather than clicking the wrong thing.
 
 ## Built to be light on tokens
 
@@ -100,7 +105,12 @@ Everything a tool returns ends up in the AI's context, so the bridge is designed
 | `get_page_text` (first page) | 2,455 | 1,527 |
 | Screenshot | 1,905 | 852 |
 | Click, then check the result | 1,817 (needs a screenshot) | 39 |
-| **Whole session, incl. definitions** | **51,078** | **22,187** |
+| **Whole session, incl. definitions** | **51,078** | **23,672** |
+
+`node test/scenario.mjs` times a real task, "go to Mayusi and reply", in a messenger that recycles its list like
+Snapchat's and shows "typing…" before answering: find the tab, find the person, open the chat, send, wait for the
+reply, answer again. **8 calls, about 0.5 s of tool time** (plus the 2 s the other side takes to answer) and
+**about 190 tokens** of results, with either input method.
 
 ## Limits
 

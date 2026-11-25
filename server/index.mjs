@@ -410,7 +410,8 @@ const INSTRUCTIONS =
   "Drives the user's real browser. tabId defaults to the active tab. Elements are [N] refs from read_page/find. " +
   "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
   "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
-  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events).";
+  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events). " +
+  "Fast path, e.g. replying to someone: tabs list query -> find name -> click -> type {ref, text, submit:true} -> wait {change:true} for the answer.";
 
 const T = {
   tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },
@@ -426,13 +427,15 @@ const TOOLS = [
   ["read_page", 'Interactive elements in the viewport as [N] refs. scope "page": whole page; filter "all": add text; diff: only changes since last read.',
     obj({ tabId: T.tab, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num })],
   ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, tabId: T.tab }, ["query"])],
-  ["get_page_text", "Main text of the page, 6000 chars at a time (offset continues).", obj({ tabId: T.tab, offset: T.num, maxChars: T.num })],
+  ["get_page_text", 'Main text, 6000 chars at a time (offset continues; from "end" for the newest part of a chat or feed).',
+    obj({ tabId: T.tab, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } })],
   ["screenshot", "Viewport image, 1024px wide (maxWidth 0: full size). ref: just that element. Identical images aren't resent unless force.",
     obj({ tabId: T.tab, ref: T.ref, maxWidth: T.num, quality: T.num, force: T.bool })],
   ["click", 'Click a ref or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str })],
   ["hover", "Move the mouse over a ref or x/y.", obj({ ...at })],
-  ["type", "Type text into the focused element.", obj({ text: T.str, tabId: T.tab }, ["text"])],
+  ["type", "Type text: into ref (focused first) or the focused element; clear empties it first; submit presses Enter.",
+    obj({ text: T.str, ref: T.ref, clear: T.bool, submit: T.bool, tabId: T.tab }, ["text"])],
   ["key", 'Keys, space-separated: "Enter", "ctrl+a Backspace", "shift+Tab".',
     obj({ keys: T.str, repeat: T.num, tabId: T.tab }, ["keys"])],
   ["scroll", "Wheel-scroll (direction, amount, at x/y), or bring a ref into view.",
@@ -442,8 +445,8 @@ const TOOLS = [
   ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, tabId: T.tab }, ["code"])],
   ["console_messages", "Recent console output and errors.",
     obj({ tabId: T.tab, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool })],
-  ["wait", "Wait seconds, or until text/selector appears (gone: disappears) or the URL contains url; timeout in s.",
-    obj({ tabId: T.tab, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, timeout: T.num })],
+  ["wait", "Wait seconds; until text/selector appears (gone: disappears) or the URL contains url; or change: until new text appears, returning it. timeout in s.",
+    obj({ tabId: T.tab, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, timeout: T.num })],
   ["batch", 'Several calls in order, e.g. [{"tool":"click","args":{"ref":3}},{"tool":"type","args":{"text":"hi"}}]. Only the last reports changes; stops at the first error.',
     obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"])],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
