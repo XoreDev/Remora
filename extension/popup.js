@@ -1,9 +1,11 @@
+const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 const LABELS = {
   connected: "Connected", connecting: "Connecting…", waiting: "Waiting for bridge",
   disconnected: "Not connected", off: "Disconnected", "bad-token": "Wrong token",
   "no-token": "Token needed", replaced: "Taken over elsewhere",
 };
+const ALL_SITES = { origins: ["<all_urls>"] };
 let enabled = true;
 
 function render(s) {
@@ -12,6 +14,10 @@ function render(s) {
   $("status").textContent = LABELS[s.status] || s.status;
   $("detail").textContent = s.detail || "";
   if (s.status === "no-token" || s.status === "bad-token") $("settingsBox").open = true;
+  if (s.hasDebugger === false) {
+    // No debugger in this browser (Firefox, Safari): only page events are available.
+    for (const o of $("driver").options) o.disabled = o.value === "cdp";
+  }
 }
 
 function renderToggle() {
@@ -19,27 +25,41 @@ function renderToggle() {
   $("toggle").className = enabled ? "disconnect" : "connect";
 }
 
+// Firefox (and Safari) treat host permissions as opt-in, so ask for them once.
+async function renderGrant() {
+  const has = await api.permissions.contains(ALL_SITES).catch(() => true);
+  $("grant").hidden = has;
+}
+
 (async () => {
-  const c = await chrome.storage.local.get(["token", "port", "enabled"]);
+  const c = await api.storage.local.get(["token", "port", "enabled", "driver"]);
   $("token").value = c.token || "";
   $("port").value = c.port || 17345;
+  $("driver").value = c.driver || "auto";
   enabled = c.enabled !== false;
   renderToggle();
-  render(await chrome.runtime.sendMessage({ type: "getState" }));
+  renderGrant();
+  render(await api.runtime.sendMessage({ type: "getState" }));
 })();
 
-chrome.runtime.onMessage.addListener((m) => m?.type === "state" && render(m.state));
+api.runtime.onMessage.addListener((m) => m?.type === "state" && render(m.state));
+
+$("grant").onclick = async () => {
+  await api.permissions.request(ALL_SITES).catch(() => false);
+  renderGrant();
+};
 
 $("toggle").onclick = async () => {
   enabled = !enabled;
   renderToggle();
-  await chrome.runtime.sendMessage({ type: "setEnabled", enabled });
+  await api.runtime.sendMessage({ type: "setEnabled", enabled });
 };
 
 $("save").onclick = async () => {
-  await chrome.storage.local.set({
+  await api.storage.local.set({
     token: $("token").value.trim(),
     port: Number($("port").value) || 17345,
+    driver: $("driver").value,
   });
   $("save").textContent = "Saved";
   setTimeout(() => ($("save").textContent = "Save settings"), 1200);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// GX Agent Bridge — MCP server (stdio) <-> Opera GX extension (localhost WebSocket).
+// Agent Bridge — MCP server (stdio) <-> browser extension (localhost WebSocket).
 //
 // The first instance binds 127.0.0.1:PORT and becomes the "hub" the extension connects to.
 // Later instances (other Claude sessions) find the port taken and relay through the hub.
@@ -90,7 +90,7 @@ class Bridge {
           server,
           maxPayload: 64 * 1024 * 1024,
           // Web pages can reach localhost too: only accept extensions or origin-less (node) clients.
-          verifyClient: ({ origin }) => !origin || /^(chrome|opera)-extension:\/\//.test(origin),
+          verifyClient: ({ origin }) => !origin || /^(chrome|opera|moz|safari-web)-extension:\/\//.test(origin),
         });
         wss.on("connection", (sock) => this.#onConnection(sock));
         resolve();
@@ -111,7 +111,10 @@ class Bridge {
         if (role === "extension") {
           if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
           this.ext = sock;
-          this.extInfo = { version: msg.version, userAgent: msg.userAgent, connectedAt: new Date().toISOString() };
+          this.extInfo = {
+            version: msg.version, browser: msg.browser || "chromium", drivers: msg.drivers || ["cdp", "dom"],
+            userAgent: msg.userAgent, connectedAt: new Date().toISOString(),
+          };
           log("extension connected", msg.version || "");
         } else if (role !== "client") return sock.close(4003, "unknown role");
         sock.send(JSON.stringify({ type: "welcome", mode: "hub" }));
@@ -128,7 +131,7 @@ class Bridge {
         log("extension disconnected");
         for (const [id, p] of this.pending) {
           this.pending.delete(id);
-          this.#settle(p, { error: "Opera GX extension disconnected mid-call" });
+          this.#settle(p, { error: "Browser extension disconnected mid-call" });
         }
       }
     });
@@ -226,7 +229,7 @@ class Bridge {
 }
 
 const NOT_CONNECTED =
-  "Opera GX extension is not connected. In Opera GX: make sure 'GX Agent Bridge' is enabled at opera://extensions, " +
+  "The browser extension is not connected. Make sure 'Agent Bridge' is enabled in your browser's extensions page " +
   "and that its popup shows 'Connected' (paste the token from ~/.opera-bridge/token if it asks).";
 
 // ---------------------------------------------------------------- daemon mode
@@ -247,7 +250,7 @@ if (process.argv.includes("--daemon")) {
 }
 
 // ---------------------------------------------------------------- MCP tools
-const mcp = new McpServer({ name: "opera-gx", version: "0.1.0" });
+const mcp = new McpServer({ name: "agent-bridge", version: "0.2.0" });
 
 const asText = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
 
@@ -264,10 +267,12 @@ const forward = (method) => async (args) => asText(await bridge.call(method, arg
 
 const tabId = z.number().int().optional().describe("Tab id from tabs_list. Omit for the active tab of the focused window.");
 const ref = z.string().describe('Element ref from read_page/find, e.g. "ref_12".');
+const driver = z.enum(["auto", "cdp", "dom"]).optional().describe(
+  'Input method. "cdp" = trusted input via the debugger (Chromium only), "dom" = page events (every browser). Default: the extension setting, normally auto.');
 
-tool("status", "Check whether the Opera GX extension is connected to this bridge.", {}, forward("__status"));
+tool("status", "Check whether the browser extension is connected, which browser it is, and which input drivers it has.", {}, forward("__status"));
 
-tool("tabs_list", "List open Opera GX tabs (id, title, url, active, windowId).", {}, forward("tabs_list"));
+tool("tabs_list", "List open browser tabs (id, title, url, active, windowId).", {}, forward("tabs_list"));
 
 tool("tabs_create", "Open a new tab, optionally at a URL. Waits for load.", {
   url: z.string().optional(),
@@ -301,19 +306,21 @@ tool("find", "Find elements whose role/name/text contains the query (case-insens
 
 tool("screenshot", "Screenshot the visible viewport. Image pixels equal CSS pixels, so its coordinates can be passed to click/scroll. Brings the tab to front.", {
   tabId,
+  driver,
   quality: z.number().int().min(10).max(100).optional().describe("JPEG quality, default 70."),
 }, async (args) => {
   const r = await bridge.call("screenshot", args);
   return {
     content: [
       { type: "image", data: r.data, mimeType: "image/jpeg" },
-      { type: "text", text: `tab ${r.tabId}: ${r.width}x${r.height} CSS px, url ${r.url}` },
+      { type: "text", text: `tab ${r.tabId}: ${r.width}x${r.height} CSS px, url ${r.url}, via ${r.driver}` },
     ],
   };
 });
 
 tool("click", "Click an element by ref, or at viewport coordinates (CSS px, as in screenshot).", {
   tabId,
+  driver,
   ref: ref.optional(),
   x: z.number().optional(),
   y: z.number().optional(),
@@ -324,6 +331,7 @@ tool("click", "Click an element by ref, or at viewport coordinates (CSS px, as i
 
 tool("hover", "Move the mouse over an element (ref) or coordinates.", {
   tabId,
+  driver,
   ref: ref.optional(),
   x: z.number().optional(),
   y: z.number().optional(),
@@ -332,16 +340,19 @@ tool("hover", "Move the mouse over an element (ref) or coordinates.", {
 tool("type", "Type text into the focused element (click it first).", {
   text: z.string(),
   tabId,
+  driver,
 }, forward("type"));
 
 tool("key", 'Press keys. Space-separated combos, e.g. "Enter", "ctrl+a Backspace", "shift+Tab".', {
   keys: z.string(),
   repeat: z.number().int().min(1).max(100).optional(),
   tabId,
+  driver,
 }, forward("key"));
 
 tool("scroll", "Scroll with the mouse wheel at a point (default: viewport center), or scroll an element ref into view.", {
   tabId,
+  driver,
   direction: z.enum(["up", "down", "left", "right"]).optional(),
   amount: z.number().int().min(1).max(20).optional().describe("Wheel ticks, default 3."),
   x: z.number().optional(),
@@ -358,10 +369,12 @@ tool("form_input", "Set the value of an input/textarea/select/checkbox/contented
 tool("javascript", "Evaluate JavaScript in the page (main world, REPL semantics, top-level await). Returns the last expression as JSON. For inspection/debugging.", {
   code: z.string(),
   tabId,
+  driver,
 }, forward("javascript"));
 
 tool("console_messages", "Console output and uncaught errors captured since the bridge attached to the tab.", {
   tabId,
+  driver,
   onlyErrors: z.boolean().optional(),
   pattern: z.string().optional(),
   limit: z.number().int().optional().describe("Default 50."),

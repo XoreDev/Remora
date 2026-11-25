@@ -19,7 +19,8 @@
   summary { cursor:pointer; color:var(--muted); font-size:12px; }
   .settings { display:grid; gap:10px; margin-top:10px; }
   label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
-  input { background:#0e0c12; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 8px; font:inherit; }
+  #grant { background:var(--warn); color:#000; }
+  select, input { background:#0e0c12; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 8px; font:inherit; }
   #save { background:#2a2433; }
   small { color:var(--muted); }
   code { background:#0e0c12; padding:1px 4px; border-radius:4px; }
@@ -29,6 +30,7 @@
 <main>
   <h1><span id="dot" class="dot"></span><span id="status">…</span></h1>
   <div id="detail"></div>
+  <button id="grant" hidden>Allow access to all sites</button>
   <button id="toggle"></button>
   <details id="settingsBox">
     <summary>Settings</summary>
@@ -38,6 +40,13 @@
       </label>
       <label>Port
         <input id="port" type="number" min="1024" max="65535">
+      </label>
+      <label>Input method
+        <select id="driver">
+          <option value="auto">Auto (best available)</option>
+          <option value="cdp">Debugger: trusted clicks (Chromium)</option>
+          <option value="dom">Page events: no debugging bar</option>
+        </select>
       </label>
       <button id="save">Save settings</button>
       <small>Copy the token in PowerShell:<br><code>Get-Content ~/.opera-bridge/token | Set-Clipboard</code></small>

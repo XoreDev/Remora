@@ -1,10 +1,19 @@
-// GX Agent Bridge — service worker.
+// Agent Bridge — background script (service worker on Chromium, event page on Firefox/Safari).
 // Connects to the local MCP hub (ws://127.0.0.1:PORT), authenticates with a token,
 // and executes browser commands it receives.
+//
+// Input goes through one of two drivers:
+//   cdp — chrome.debugger, trusted input (Chromium only)
+//   dom — page events + default actions (every browser)
+// "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
+import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
 import { snapshotPage, refCenter, pageText, setValue, scrollRefIntoView } from "./page.js";
+import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
 
 const DEFAULT_PORT = 17345;
+const CONFIG_KEYS = ["token", "port", "enabled"];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ connection
 let ws = null;
@@ -13,7 +22,7 @@ let reconnectTimer = null;
 let pingTimer = null;
 
 async function getConfig() {
-  const c = await chrome.storage.local.get(["token", "port", "enabled"]);
+  const c = await api.storage.local.get(CONFIG_KEYS);
   return { token: c.token || "", port: Number(c.port) || DEFAULT_PORT, enabled: c.enabled !== false };
 }
 
@@ -27,9 +36,9 @@ function setState(status, detail = "") {
     connected: ["ON", "#1a7f37"], waiting: ["…", "#9a6700"],
     "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"],
   }[status];
-  chrome.action.setBadgeText({ text: badge ? badge[0] : "" });
-  if (badge) chrome.action.setBadgeBackgroundColor({ color: badge[1] });
-  chrome.runtime.sendMessage({ type: "state", state }).catch(() => {});
+  api.action.setBadgeText({ text: badge ? badge[0] : "" });
+  if (badge) api.action.setBadgeBackgroundColor({ color: badge[1] });
+  api.runtime.sendMessage({ type: "state", state }).catch(() => {});
 }
 
 function scheduleReconnect(ms = 3000) {
@@ -41,7 +50,7 @@ async function connect() {
   clearTimeout(reconnectTimer);
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
   const { token, port, enabled } = await getConfig();
-  if (!enabled) return setState("off", "Press Connect to let Claude control this browser");
+  if (!enabled) return setState("off", "Press Connect to let your AI agent control this browser");
   if (!token) return setState("no-token", "Paste the token from ~/.opera-bridge/token");
 
   // While already waiting for the bridge, retries stay silent (no Connecting flicker).
@@ -51,11 +60,16 @@ async function connect() {
   sock.onopen = () => {
     sock.send(JSON.stringify({
       type: "hello", role: "extension", token,
-      version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
+      version: api.runtime.getManifest().version, userAgent: navigator.userAgent,
+      browser: BROWSER, drivers: HAS_DEBUGGER ? ["cdp", "dom"] : ["dom"],
     }));
     clearInterval(pingTimer);
-    // Traffic every 20s keeps the MV3 service worker alive while connected.
-    pingTimer = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('{"type":"ping"}'), 20_000);
+    // Traffic every 20s keeps the background alive while connected. The API call also
+    // resets the idle timer of Firefox/Safari event pages.
+    pingTimer = setInterval(() => {
+      if (sock.readyState === WebSocket.OPEN) sock.send('{"type":"ping"}');
+      api.runtime.getPlatformInfo?.().catch?.(() => {});
+    }, 20_000);
   };
   sock.onmessage = async (ev) => {
     let msg;
@@ -80,7 +94,7 @@ async function connect() {
     clearInterval(pingTimer);
     ws = null;
     if (ev.code === 4001) return setState("bad-token", "Token rejected by the bridge server");
-    if (ev.code === 4002) return setState("replaced", "Another Opera window/profile took over the bridge");
+    if (ev.code === 4002) return setState("replaced", "Another browser window/profile took over the bridge");
     setState("waiting", "Bridge not running yet. Retrying automatically.");
     scheduleReconnect(retryDelay);
     retryDelay = Math.min(retryDelay * 2, MAX_RETRY);
@@ -88,10 +102,10 @@ async function connect() {
   sock.onerror = () => {};
 }
 
-chrome.alarms.create("gx-bridge-reconnect", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((a) => a.name === "gx-bridge-reconnect" && connect());
-chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+api.alarms.create("gx-bridge-reconnect", { periodInMinutes: 0.5 });
+api.alarms.onAlarm.addListener((a) => a.name === "gx-bridge-reconnect" && connect());
+api.runtime.onStartup.addListener(connect);
+api.runtime.onInstalled.addListener(() => { connect(); syncConsoleHook(); });
 function reconnect() {
   const old = ws;
   ws = null; // detach first so the old socket's onclose is ignored
@@ -101,37 +115,40 @@ function reconnect() {
   old?.close(1000, "client disconnect");
   connect();
 }
-chrome.storage.onChanged.addListener(reconnect);
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "getState") sendResponse(state);
+api.storage.onChanged.addListener((changes) => {
+  if (CONFIG_KEYS.some((k) => k in changes)) reconnect();
+  if ("driver" in changes) syncConsoleHook();
+});
+api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === "getState") sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER });
   if (msg?.type === "reconnect") { reconnect(); sendResponse(true); }
   if (msg?.type === "setEnabled") {
-    // Persisted: Disconnect survives Opera restarts until Connect is pressed.
-    if (!msg.enabled) for (const tabId of [...attached]) chrome.debugger.detach({ tabId }).catch(() => {});
-    chrome.storage.local.set({ enabled: !!msg.enabled }).then(() => sendResponse(true));
+    // Persisted: Disconnect survives browser restarts until Connect is pressed.
+    if (!msg.enabled) detachAll();
+    api.storage.local.set({ enabled: !!msg.enabled }).then(() => sendResponse(true));
     return true;
   }
 });
-// Debug hooks (reachable from the service worker console / e2e test).
+// Debug hooks (reachable from the background console / e2e test).
 self.gxReconnect = reconnect;
 self.gxState = () => state;
 connect();
+syncConsoleHook();
 
 // ------------------------------------------------------------------ helpers
 async function resolveTab(tabId) {
-  if (tabId != null) return chrome.tabs.get(tabId);
-  const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (tabId != null) return api.tabs.get(tabId);
+  const [t] = await api.tabs.query({ active: true, lastFocusedWindow: true });
   if (t) return t;
-  const [any] = await chrome.tabs.query({ active: true });
+  const [any] = await api.tabs.query({ active: true });
   if (!any) throw new Error("No active tab found");
   return any;
 }
 
-function assertScriptable(tab) {
-  if (/^(chrome|opera|edge|about|devtools|chrome-extension|opera-extension):/.test(tab.url || "") ||
-      /^https:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com|addons\.opera\.com)/.test(tab.url || "")) {
-    throw new Error(`Cannot control browser-internal page ${tab.url}. Navigate to a normal web page first.`);
-  }
+async function scriptableTab(tabId) {
+  const tab = await resolveTab(tabId);
+  assertScriptable(tab);
+  return tab;
 }
 
 function waitForLoad(tabId, timeoutMs = 30_000) {
@@ -140,72 +157,130 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
     const finish = async () => {
       if (done) return;
       done = true;
-      chrome.tabs.onUpdated.removeListener(listener);
+      api.tabs.onUpdated.removeListener(listener);
       clearTimeout(timer);
-      resolve(await chrome.tabs.get(tabId).catch(() => null));
+      resolve(await api.tabs.get(tabId).catch(() => null));
     };
     const listener = (id, info) => id === tabId && info.status === "complete" && finish();
     const timer = setTimeout(finish, timeoutMs);
-    chrome.tabs.onUpdated.addListener(listener);
-    chrome.tabs.get(tabId).then((t) => t.status === "complete" && !t.pendingUrl && setTimeout(finish, 300)).catch(finish);
+    api.tabs.onUpdated.addListener(listener);
+    api.tabs.get(tabId).then((t) => t.status === "complete" && !t.pendingUrl && setTimeout(finish, 300)).catch(finish);
   });
 }
 
 const tabInfo = (t) => t && ({ tabId: t.id, windowId: t.windowId, active: t.active, title: t.title, url: t.url, status: t.status });
 
-async function inject(tabId, func, args = []) {
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+async function inject(tabId, func, args = [], world) {
+  const [r] = await api.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) });
   return r?.result;
 }
 
 const normRef = (r) => String(r).replace(/^ref_/, "");
 
-// ------------------------------------------------------------------ debugger (CDP)
+async function pickDriver(requested) {
+  let want = requested;
+  if (!want || want === "auto") want = (await api.storage.local.get("driver")).driver || "auto";
+  if (want === "cdp") {
+    if (!HAS_DEBUGGER) throw new Error(`The cdp driver needs a debugger API, which ${BROWSER} doesn't give extensions. Use driver "dom".`);
+    return "cdp";
+  }
+  if (want === "dom") return "dom";
+  return HAS_DEBUGGER ? "cdp" : "dom";
+}
+
+const MOD_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
+function parseMods(s) {
+  return (s || "").toLowerCase().split("+").filter(Boolean).reduce((m, k) => {
+    if (!(k in MOD_BITS)) throw new Error(`Unknown modifier "${k}"`);
+    return m | MOD_BITS[k];
+  }, 0);
+}
+const modsObj = (s) => {
+  const b = parseMods(s);
+  return { alt: !!(b & 1), ctrl: !!(b & 2), meta: !!(b & 4), shift: !!(b & 8) };
+};
+
+async function dom(tab, action, args) {
+  const r = await inject(tab.id, domInput, [action, args]);
+  if (!r?.ok) throw new Error(r?.error || `${action} failed`);
+  return r;
+}
+const noteText = (r) => (r.notes?.length ? ` (note: ${r.notes.join("; ")})` : "");
+
+// ------------------------------------------------------------------ console capture (dom driver)
+// The page-world hook is only registered while the dom driver can be in use, so it doesn't sit in
+// every page of a Chromium browser that uses the debugger.
+async function syncConsoleHook() {
+  if (!api.scripting.registerContentScripts) return;
+  const { driver } = await api.storage.local.get("driver");
+  const need = !HAS_DEBUGGER || driver === "dom";
+  try {
+    const existing = await api.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] });
+    if (need && !existing.length) {
+      await api.scripting.registerContentScripts([{
+        id: "agent-bridge-console", js: ["console-hook.js"], matches: ["<all_urls>"],
+        runAt: "document_start", world: "MAIN", allFrames: false, persistAcrossSessions: true,
+      }]);
+    } else if (!need && existing.length) {
+      await api.scripting.unregisterContentScripts({ ids: ["agent-bridge-console"] });
+    }
+  } catch (e) {
+    console.warn("console hook registration failed:", e?.message || e);
+  }
+}
+
+// ------------------------------------------------------------------ debugger (CDP, Chromium only)
 const attached = new Set();
 const consoleBuf = new Map(); // tabId -> [{level, text, ts, url}]
 
 async function attach(tabId) {
   if (attached.has(tabId)) return;
   try {
-    await chrome.debugger.attach({ tabId }, "1.3");
+    await api.debugger.attach({ tabId }, "1.3");
   } catch (e) {
     // After a service-worker restart we may still be attached from before.
-    const targets = await chrome.debugger.getTargets();
-    const ours = targets.find((t) => t.tabId === tabId && t.attached && t.extensionId === chrome.runtime.id);
+    const targets = await api.debugger.getTargets();
+    const ours = targets.find((t) => t.tabId === tabId && t.attached && t.extensionId === api.runtime.id);
     if (!ours) throw new Error(`Could not attach to tab ${tabId}: ${e.message}`);
   }
   attached.add(tabId);
   await cdp(tabId, "Runtime.enable").catch(() => {});
 }
 
-function cdp(tabId, method, params = {}) {
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+function detachAll() {
+  if (!HAS_DEBUGGER) return;
+  for (const tabId of [...attached]) api.debugger.detach({ tabId }).catch(() => {});
 }
 
-chrome.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
-chrome.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); });
-chrome.debugger.onEvent.addListener((src, method, p) => {
-  let entry;
-  if (method === "Runtime.consoleAPICalled") {
-    entry = {
-      level: p.type,
-      text: p.args.map((a) => a.value !== undefined ? (typeof a.value === "string" ? a.value : JSON.stringify(a.value)) : (a.description || a.type)).join(" "),
-      url: p.stackTrace?.callFrames?.[0]?.url,
-    };
-  } else if (method === "Runtime.exceptionThrown") {
-    const d = p.exceptionDetails;
-    entry = { level: "error", text: d.exception?.description || d.text, url: d.url };
-  } else return;
-  entry.ts = new Date().toISOString();
-  const buf = consoleBuf.get(src.tabId) || [];
-  buf.push(entry);
-  if (buf.length > 500) buf.shift();
-  consoleBuf.set(src.tabId, buf);
-});
+function cdp(tabId, method, params = {}) {
+  return api.debugger.sendCommand({ tabId }, method, params);
+}
+
+api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); });
+if (HAS_DEBUGGER) {
+  api.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
+  api.debugger.onEvent.addListener((src, method, p) => {
+    let entry;
+    if (method === "Runtime.consoleAPICalled") {
+      entry = {
+        level: p.type,
+        text: p.args.map((a) => a.value !== undefined ? (typeof a.value === "string" ? a.value : JSON.stringify(a.value)) : (a.description || a.type)).join(" "),
+        url: p.stackTrace?.callFrames?.[0]?.url,
+      };
+    } else if (method === "Runtime.exceptionThrown") {
+      const d = p.exceptionDetails;
+      entry = { level: "error", text: d.exception?.description || d.text, url: d.url };
+    } else return;
+    entry.ts = new Date().toISOString();
+    const buf = consoleBuf.get(src.tabId) || [];
+    buf.push(entry);
+    if (buf.length > 500) buf.shift();
+    consoleBuf.set(src.tabId, buf);
+  });
+}
 
 async function controlledTab(tabId) {
-  const tab = await resolveTab(tabId);
-  assertScriptable(tab);
+  const tab = await scriptableTab(tabId);
   await attach(tab.id);
   return tab;
 }
@@ -218,14 +293,6 @@ async function point(tab, { ref, x, y }) {
   }
   if (x == null || y == null) throw new Error("Pass either ref or both x and y");
   return { x, y };
-}
-
-const MOD_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
-function parseMods(s) {
-  return (s || "").toLowerCase().split("+").filter(Boolean).reduce((m, k) => {
-    if (!(k in MOD_BITS)) throw new Error(`Unknown modifier "${k}"`);
-    return m | MOD_BITS[k];
-  }, 0);
 }
 
 const KEYS = {
@@ -279,75 +346,108 @@ async function pressCombo(tabId, combo) {
   await cdp(tabId, "Input.dispatchKeyEvent", { ...base, type: "keyUp" });
 }
 
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 // ------------------------------------------------------------------ commands
 const handlers = {
   async tabs_list() {
-    const tabs = await chrome.tabs.query({});
+    const tabs = await api.tabs.query({});
     return tabs.map(tabInfo);
   },
 
   async tabs_create({ url, active = true }) {
-    const t = await chrome.tabs.create({ url: url ? fixUrl(url) : undefined, active });
+    const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
     return tabInfo(url ? await waitForLoad(t.id) : t);
   },
 
   async tabs_close({ tabId }) {
-    await chrome.tabs.remove(tabId);
+    await api.tabs.remove(tabId);
     return `closed tab ${tabId}`;
   },
 
   async tabs_select({ tabId }) {
-    const t = await chrome.tabs.update(tabId, { active: true });
-    await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+    const t = await api.tabs.update(tabId, { active: true });
+    await api.windows.update(t.windowId, { focused: true }).catch(() => {});
     return tabInfo(t);
   },
 
   async navigate({ url, tabId }) {
     const tab = await resolveTab(tabId);
-    if (url === "back") await chrome.tabs.goBack(tab.id);
-    else if (url === "forward") await chrome.tabs.goForward(tab.id);
-    else await chrome.tabs.update(tab.id, { url: fixUrl(url) });
-    await new Promise((r) => setTimeout(r, 150));
+    if (url === "back" || url === "forward") {
+      const native = url === "back" ? api.tabs.goBack : api.tabs.goForward;
+      const viaPage = () => inject(tab.id, (dir) => (dir === "back" ? history.back() : history.forward()), [url]);
+      // Chromium's back button skips entries a page left without user activation, which is
+      // every page driven only by page events. The page's own history.back() doesn't skip them.
+      if (native) await native.call(api.tabs, tab.id).catch(viaPage);
+      else await viaPage();
+    } else await api.tabs.update(tab.id, { url: fixUrl(url) });
+    await sleep(150);
     return tabInfo(await waitForLoad(tab.id));
   },
 
   async get_page_text({ tabId, maxChars = 50_000 }) {
-    const tab = await resolveTab(tabId);
-    assertScriptable(tab);
+    const tab = await scriptableTab(tabId);
     return inject(tab.id, pageText, [maxChars]);
   },
 
   async read_page({ tabId, filter = "interactive", maxChars = 40_000 }) {
-    const tab = await resolveTab(tabId);
-    assertScriptable(tab);
+    const tab = await scriptableTab(tabId);
     return `tabId: ${tab.id}\n` + await inject(tab.id, snapshotPage, [filter, null, maxChars]);
   },
 
   async find({ query, tabId }) {
-    const tab = await resolveTab(tabId);
-    assertScriptable(tab);
+    const tab = await scriptableTab(tabId);
     return `tabId: ${tab.id}\n` + await inject(tab.id, snapshotPage, ["all", query, 20_000]);
   },
 
-  async screenshot({ tabId, quality = 70 }) {
-    const tab = await controlledTab(tabId);
+  async screenshot({ tabId, quality = 70, driver }) {
+    const d = await pickDriver(driver);
+    let tab = await scriptableTab(tabId);
     if (!tab.active) {
-      await chrome.tabs.update(tab.id, { active: true });
-      await new Promise((r) => setTimeout(r, 300));
+      tab = await api.tabs.update(tab.id, { active: true });
+      await sleep(300);
     }
-    const m = await cdp(tab.id, "Page.getLayoutMetrics");
-    const vv = m.cssVisualViewport;
-    const { result } = await cdp(tab.id, "Runtime.evaluate", { expression: "devicePixelRatio", returnByValue: true });
-    const dpr = result.value || 1;
-    const shot = await cdp(tab.id, "Page.captureScreenshot", {
-      format: "jpeg", quality,
-      // scale 1/dpr => one image pixel per CSS pixel, so screenshot coords == click coords.
-      clip: { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale: 1 / dpr },
-    });
-    return { tabId: tab.id, url: tab.url, data: shot.data, width: Math.round(vv.clientWidth), height: Math.round(vv.clientHeight) };
+    if (d === "cdp") {
+      await attach(tab.id);
+      const m = await cdp(tab.id, "Page.getLayoutMetrics");
+      const vv = m.cssVisualViewport;
+      const { result } = await cdp(tab.id, "Runtime.evaluate", { expression: "devicePixelRatio", returnByValue: true });
+      const dpr = result.value || 1;
+      const shot = await cdp(tab.id, "Page.captureScreenshot", {
+        format: "jpeg", quality,
+        // scale 1/dpr => one image pixel per CSS pixel, so screenshot coords == click coords.
+        clip: { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale: 1 / dpr },
+      });
+      return { tabId: tab.id, url: tab.url, data: shot.data, width: Math.round(vv.clientWidth), height: Math.round(vv.clientHeight), driver: d };
+    }
+    // Every browser: capture the visible tab, then scale to CSS pixels so coords match clicks.
+    const vp = await inject(tab.id, viewportInfo);
+    const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality });
+    let data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    const w = Math.round(vp.w), h = Math.round(vp.h);
+    if (Math.abs(vp.dpr - 1) > 0.01 && typeof OffscreenCanvas !== "undefined") {
+      const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+      const canvas = new OffscreenCanvas(w, h);
+      canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+      const out = await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 });
+      data = toBase64(await out.arrayBuffer());
+    }
+    return { tabId: tab.id, url: tab.url, data, width: w, height: h, driver: d };
   },
 
-  async click({ tabId, ref, x, y, button = "left", clickCount = 1, modifiers }) {
+  async click({ tabId, ref, x, y, button = "left", clickCount = 1, modifiers, driver }) {
+    const d = await pickDriver(driver);
+    const label = ref ? "ref " + ref + " " : "";
+    if (d === "dom") {
+      const tab = await scriptableTab(tabId);
+      const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x, y, button, clickCount, mods: modsObj(modifiers) });
+      return `clicked ${label}at (${Math.round(r.x)}, ${Math.round(r.y)}) on ${r.target} in tab ${tab.id} via dom${noteText(r)}`;
+    }
     const tab = await controlledTab(tabId);
     const p = await point(tab, { ref, x, y });
     const mods = parseMods(modifiers);
@@ -356,35 +456,63 @@ const handlers = {
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
     }
-    return `clicked ${ref ? "ref " + ref : ""} at (${Math.round(p.x)}, ${Math.round(p.y)}) in tab ${tab.id}`;
+    return `clicked ${label}at (${Math.round(p.x)}, ${Math.round(p.y)}) in tab ${tab.id} via cdp`;
   },
 
-  async hover({ tabId, ref, x, y }) {
+  async hover({ tabId, ref, x, y, driver }) {
+    const d = await pickDriver(driver);
+    if (d === "dom") {
+      const tab = await scriptableTab(tabId);
+      const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x, y });
+      return `hovering at (${Math.round(r.x)}, ${Math.round(r.y)}) over ${r.target} via dom${noteText(r)}`;
+    }
     const tab = await controlledTab(tabId);
     const p = await point(tab, { ref, x, y });
     await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
-    return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)})`;
+    return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
   },
 
-  async type({ text, tabId }) {
+  async type({ text, tabId, driver }) {
+    const d = await pickDriver(driver);
+    if (d === "dom") {
+      const r = await dom(await scriptableTab(tabId), "type", { text });
+      return `typed ${text.length} chars via dom${noteText(r)}`;
+    }
     const tab = await controlledTab(tabId);
     await cdp(tab.id, "Input.insertText", { text });
-    return `typed ${text.length} chars`;
+    return `typed ${text.length} chars via cdp`;
   },
 
-  async key({ keys, repeat = 1, tabId }) {
-    const tab = await controlledTab(tabId);
+  async key({ keys, repeat = 1, tabId, driver }) {
+    const d = await pickDriver(driver);
     const combos = keys.trim().split(/\s+/);
+    if (d === "dom") {
+      const r = await dom(await scriptableTab(tabId), "key", { combos, repeat });
+      return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(r)}`;
+    }
+    const tab = await controlledTab(tabId);
     for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
-    return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""}`;
+    return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via cdp`;
   },
 
-  async scroll({ tabId, direction = "down", amount = 3, x, y, ref }) {
+  async scroll({ tabId, direction = "down", amount = 3, x, y, ref, driver }) {
     if (ref != null) {
-      const tab = await resolveTab(tabId);
-      assertScriptable(tab);
+      const tab = await scriptableTab(tabId);
       if (!await inject(tab.id, scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${ref} not found`);
       return `scrolled ref ${ref} into view`;
+    }
+    const dist = amount * 100;
+    const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
+    const d = await pickDriver(driver);
+    if (d === "dom") {
+      const tab = await scriptableTab(tabId);
+      if (x == null || y == null) {
+        const vp = await inject(tab.id, viewportInfo);
+        x ??= vp.w / 2;
+        y ??= vp.h / 2;
+      }
+      const r = await dom(tab, "scroll", { x, y, dx, dy });
+      return `scrolled ${direction} ${amount} via dom${noteText(r)}`;
     }
     const tab = await controlledTab(tabId);
     if (x == null || y == null) {
@@ -392,21 +520,25 @@ const handlers = {
       x ??= vv.clientWidth / 2;
       y ??= vv.clientHeight / 2;
     }
-    const d = amount * 100;
-    const delta = { up: [0, -d], down: [0, d], left: [-d, 0], right: [d, 0] }[direction];
-    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: delta[0], deltaY: delta[1] });
-    return `scrolled ${direction} ${amount}`;
+    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: dx, deltaY: dy });
+    return `scrolled ${direction} ${amount} via cdp`;
   },
 
   async form_input({ ref, value, tabId }) {
-    const tab = await resolveTab(tabId);
-    assertScriptable(tab);
+    const tab = await scriptableTab(tabId);
     const r = await inject(tab.id, setValue, [normRef(ref), value]);
     if (!r?.ok) throw new Error(r?.error || "form_input failed");
     return `set ref ${ref}`;
   },
 
-  async javascript({ code, tabId }) {
+  async javascript({ code, tabId, driver }) {
+    const d = await pickDriver(driver);
+    if (d === "dom") {
+      const tab = await scriptableTab(tabId);
+      const r = await inject(tab.id, runUserCode, [code], "MAIN");
+      if (!r?.ok) throw new Error(r?.error || "javascript failed");
+      return r.undef ? "undefined" : r.value;
+    }
     const tab = await controlledTab(tabId);
     const r = await cdp(tab.id, "Runtime.evaluate", {
       expression: code, awaitPromise: true, returnByValue: true, replMode: true, userGesture: true, timeout: 30_000,
@@ -417,13 +549,21 @@ const handlers = {
     return r.result.value !== undefined ? r.result.value : (r.result.description ?? r.result.type);
   },
 
-  async console_messages({ tabId, onlyErrors, pattern, limit = 50, clear }) {
-    const tab = await controlledTab(tabId);
-    let buf = consoleBuf.get(tab.id) || [];
+  async console_messages({ tabId, onlyErrors, pattern, limit = 50, clear, driver }) {
+    const d = await pickDriver(driver);
+    let buf;
+    if (d === "dom") {
+      const tab = await scriptableTab(tabId);
+      buf = await inject(tab.id, readConsole, [!!clear], "MAIN");
+      if (buf == null) return "No console capture on this page yet. It starts with the next page load (reload the tab to start it now).";
+    } else {
+      const tab = await controlledTab(tabId);
+      buf = consoleBuf.get(tab.id) || [];
+      if (clear) consoleBuf.set(tab.id, []);
+    }
     if (onlyErrors) buf = buf.filter((e) => e.level === "error");
     if (pattern) buf = buf.filter((e) => e.text.includes(pattern));
     const out = buf.slice(-limit);
-    if (clear) consoleBuf.set(tab.id, []);
     return out.length ? out : "No console messages captured yet (capture starts when the bridge first attaches to the tab).";
   },
 };

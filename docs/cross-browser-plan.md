@@ -1,6 +1,7 @@
 # Cross-browser plan: Chromium, Firefox, Safari (full control, not read-only)
 
-Status: draft, 2026-11-25. Nothing below is built yet.
+Status, 2026-11-25: step 1 and the `dom` driver (step 2) are built; e2e passes on Opera GX with `cdp` and `dom`.
+`dist/firefox` and `dist/safari` build but haven't been loaded in those browsers. `bidi` and `os` drivers not started.
 
 ## The problem
 
