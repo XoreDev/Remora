@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg:#16131c; --fg:#ece8f4; --muted:#9a93a8; --line:#2e2838; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --accent:#fa1e4e; }
+  body { margin:0; width:300px; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  main { padding:14px; display:grid; gap:12px; }
+  h1 { font-size:14px; margin:0; display:flex; align-items:center; gap:8px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); flex:none; }
+  .dot.connected { background:var(--ok); }
+  .dot.bad-token, .dot.no-token { background:var(--bad); }
+  .dot.connecting, .dot.waiting { background:var(--warn); }
+  #detail { color:var(--muted); font-size:12px; min-height:16px; }
+  button { width:100%; border:0; border-radius:6px; padding:9px; font:inherit; font-weight:600; cursor:pointer; color:#fff; }
+  #toggle.connect { background:var(--accent); }
+  #toggle.disconnect { background:#2a2433; outline:1px solid var(--line); }
+  details { border-top:1px solid var(--line); padding-top:10px; }
+  summary { cursor:pointer; color:var(--muted); font-size:12px; }
+  .settings { display:grid; gap:10px; margin-top:10px; }
+  label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+  input { background:#0e0c12; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 8px; font:inherit; }
+  #save { background:#2a2433; }
+  small { color:var(--muted); }
+  code { background:#0e0c12; padding:1px 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span id="dot" class="dot"></span><span id="status">…</span></h1>
+  <div id="detail"></div>
+  <button id="toggle"></button>
+  <details id="settingsBox">
+    <summary>Settings</summary>
+    <div class="settings">
+      <label>Bridge token
+        <input id="token" type="password" placeholder="contents of ~/.opera-bridge/token" autocomplete="off">
+      </label>
+      <label>Port
+        <input id="port" type="number" min="1024" max="65535">
+      </label>
+      <button id="save">Save settings</button>
+      <small>Copy the token in PowerShell:<br><code>Get-Content ~/.opera-bridge/token | Set-Clipboard</code></small>
+    </div>
+  </details>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

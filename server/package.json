@@ -1,0 +1,23 @@
+{
+  "name": "opera-bridge-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that lets Claude Code drive Opera GX through the GX Agent Bridge extension.",
+  "main": "index.mjs",
+  "bin": {
+    "opera-bridge": "index.mjs"
+  },
+  "scripts": {
+    "start": "node index.mjs",
+    "token": "node index.mjs --print-token"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.0",
+    "zod": "^3.25.76"
+  }
+}
