@@ -7,10 +7,10 @@
 // hub over, and on equal code the always-on daemon does. An outdated daemon restarts itself.
 // All logging goes to stderr: stdout is the MCP channel.
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebSocketServer, WebSocket } from "ws";
-import { z } from "zod";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -404,142 +404,97 @@ if (process.argv.includes("--daemon")) {
 }
 
 // ---------------------------------------------------------------- MCP tools
-const mcp = new McpServer({ name: "agent-bridge", version: "0.2.0" });
+// Tool definitions are re-sent to the model with every message, so they're hand-written JSON Schema
+// (no generator boilerplate) with one short line each; shared conventions are stated once below.
+const INSTRUCTIONS =
+  "Drives the user's real browser. tabId defaults to the active tab. Elements are [N] refs from read_page/find. " +
+  "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
+  "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
+  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events).";
 
-const asText = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
+const T = {
+  tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },
+  bool: { type: "boolean" }, driver: { enum: ["auto", "cdp", "dom"] }, coords: { enum: ["screenshot", "css"] },
+};
+const obj = (properties, required) => ({ type: "object", properties, ...(required ? { required } : {}) });
+const at = { tabId: T.tab, ref: T.ref, x: T.num, y: T.num };
+const TOOLS = [
+  ["status", "Connection, browser and bridge state.", obj({})],
+  ["tabs", "list (query filters), create (url), close or select (tabId).",
+    obj({ action: { enum: ["list", "create", "close", "select"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool })],
+  ["navigate", 'Open a URL in a tab, or "back"/"forward". Waits for load.', obj({ url: T.str, tabId: T.tab }, ["url"])],
+  ["read_page", 'Interactive elements in the viewport as [N] refs. scope "page": whole page; filter "all": add text; diff: only changes since last read.',
+    obj({ tabId: T.tab, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num })],
+  ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, tabId: T.tab }, ["query"])],
+  ["get_page_text", "Main text of the page, 6000 chars at a time (offset continues).", obj({ tabId: T.tab, offset: T.num, maxChars: T.num })],
+  ["screenshot", "Viewport image, 1024px wide (maxWidth 0: full size). ref: just that element. Identical images aren't resent unless force.",
+    obj({ tabId: T.tab, ref: T.ref, maxWidth: T.num, quality: T.num, force: T.bool })],
+  ["click", 'Click a ref or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
+    obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str })],
+  ["hover", "Move the mouse over a ref or x/y.", obj({ ...at })],
+  ["type", "Type text into the focused element.", obj({ text: T.str, tabId: T.tab }, ["text"])],
+  ["key", 'Keys, space-separated: "Enter", "ctrl+a Backspace", "shift+Tab".',
+    obj({ keys: T.str, repeat: T.num, tabId: T.tab }, ["keys"])],
+  ["scroll", "Wheel-scroll (direction, amount, at x/y), or bring a ref into view.",
+    obj({ ...at, direction: { enum: ["up", "down", "left", "right"] }, amount: T.num })],
+  ["form_input", "Set an input, select, checkbox or textarea by ref.",
+    obj({ ref: T.ref, value: { type: ["string", "number", "boolean"] }, tabId: T.tab }, ["ref", "value"])],
+  ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, tabId: T.tab }, ["code"])],
+  ["console_messages", "Recent console output and errors.",
+    obj({ tabId: T.tab, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool })],
+  ["wait", "Wait seconds, or until text/selector appears (gone: disappears) or the URL contains url; timeout in s.",
+    obj({ tabId: T.tab, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, timeout: T.num })],
+  ["batch", 'Several calls in order, e.g. [{"tool":"click","args":{"ref":3}},{"tool":"type","args":{"text":"hi"}}]. Only the last reports changes; stops at the first error.',
+    obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"])],
+].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
+const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input"]);
 
-function tool(name, description, shape, handler) {
-  mcp.registerTool(name, { description, inputSchema: shape }, async (args) => {
-    try {
-      return await handler(args ?? {});
-    } catch (e) {
-      return { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true };
-    }
-  });
+const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
+
+async function runTool(name, args) {
+  if (!TOOL_NAMES.has(name)) throw new Error(`Unknown tool ${name}`);
+  if (name === "status") return text(await bridge.call("__status"));
+  if (name === "batch") return runBatch(args.steps);
+  if (name === "screenshot") {
+    const r = await bridge.call("screenshot", args);
+    if (r.unchanged) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);
+    const note = r.element
+      ? `element [${r.element}] ${r.width}x${r.height}; act on it by ref`
+      : `tab ${r.tabId} ${r.width}x${r.height}` + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "");
+    return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${note} via ${r.driver}` }] };
+  }
+  return text(await bridge.call(name, args));
 }
-const forward = (method) => async (args) => asText(await bridge.call(method, args));
 
-const tabId = z.number().int().optional().describe("Tab id from tabs_list. Omit for the active tab of the focused window.");
-const ref = z.string().describe('Element ref from read_page/find, e.g. "ref_12".');
-const driver = z.enum(["auto", "cdp", "dom"]).optional().describe(
-  'Input method. "cdp" = trusted input via the debugger (Chromium only), "dom" = page events (every browser). Default: the extension setting, normally auto.');
+async function runBatch(steps) {
+  if (!Array.isArray(steps) || !steps.length) throw new Error("batch needs steps: [{tool, args}]");
+  if (steps.length > 25) throw new Error("batch takes at most 25 steps");
+  const content = [];
+  for (let i = 0; i < steps.length; i++) {
+    const { tool: name, args = {} } = steps[i] || {};
+    const last = i === steps.length - 1;
+    const stepArgs = !last && CHANGE_TOOLS.has(name) && args.changes === undefined ? { ...args, changes: false } : args;
+    try {
+      if (name === "batch") throw new Error("batch can't contain batch");
+      const r = await runTool(name, stepArgs);
+      for (const c of r.content) content.push(c.type === "text" ? { type: "text", text: `${i + 1}. ${c.text}` } : c);
+    } catch (e) {
+      content.push({ type: "text", text: `${i + 1}. ${name} failed: ${e.message}${last ? "" : ` (steps ${i + 2}-${steps.length} not run)`}` });
+      return { content, isError: true };
+    }
+  }
+  return { content };
+}
 
-tool("status", "Check whether the browser extension is connected, which browser it is, and which input drivers it has.", {}, forward("__status"));
-
-tool("tabs_list", "List open browser tabs (id, title, url, active, windowId).", {}, forward("tabs_list"));
-
-tool("tabs_create", "Open a new tab, optionally at a URL. Waits for load.", {
-  url: z.string().optional(),
-  active: z.boolean().optional().describe("Bring the tab to front (default true)."),
-}, forward("tabs_create"));
-
-tool("tabs_close", "Close a tab.", { tabId: z.number().int() }, forward("tabs_close"));
-
-tool("tabs_select", "Bring a tab to the front.", { tabId: z.number().int() }, forward("tabs_select"));
-
-tool("navigate", 'Navigate a tab to a URL, or "back"/"forward". Waits for the page to finish loading.', {
-  url: z.string(),
-  tabId,
-}, forward("navigate"));
-
-tool("get_page_text", "Visible text of the page (main/article first, else body).", {
-  tabId,
-  maxChars: z.number().int().optional().describe("Default 50000."),
-}, forward("get_page_text"));
-
-tool("read_page", "Page structure as lines tagged [ref_N] for interactive elements, usable with click/form_input. Top frame only.", {
-  tabId,
-  filter: z.enum(["interactive", "all"]).optional().describe("'interactive' (default) or 'all' (adds headings, text, images)."),
-  maxChars: z.number().int().optional().describe("Default 40000."),
-}, forward("read_page"));
-
-tool("find", "Find elements whose role/name/text contains the query (case-insensitive). Returns [ref_N] lines.", {
-  query: z.string(),
-  tabId,
-}, forward("find"));
-
-tool("screenshot", "Screenshot the visible viewport. Image pixels equal CSS pixels, so its coordinates can be passed to click/scroll. Brings the tab to front.", {
-  tabId,
-  driver,
-  quality: z.number().int().min(10).max(100).optional().describe("JPEG quality, default 70."),
-}, async (args) => {
-  const r = await bridge.call("screenshot", args);
-  return {
-    content: [
-      { type: "image", data: r.data, mimeType: "image/jpeg" },
-      { type: "text", text: `tab ${r.tabId}: ${r.width}x${r.height} CSS px, url ${r.url}, via ${r.driver}` },
-    ],
-  };
-});
-
-tool("click", "Click an element by ref, or at viewport coordinates (CSS px, as in screenshot).", {
-  tabId,
-  driver,
-  ref: ref.optional(),
-  x: z.number().optional(),
-  y: z.number().optional(),
-  button: z.enum(["left", "right", "middle"]).optional(),
-  clickCount: z.number().int().min(1).max(3).optional().describe("2 = double click, 3 = triple click."),
-  modifiers: z.string().optional().describe('e.g. "ctrl", "shift", "ctrl+shift".'),
-}, forward("click"));
-
-tool("hover", "Move the mouse over an element (ref) or coordinates.", {
-  tabId,
-  driver,
-  ref: ref.optional(),
-  x: z.number().optional(),
-  y: z.number().optional(),
-}, forward("hover"));
-
-tool("type", "Type text into the focused element (click it first).", {
-  text: z.string(),
-  tabId,
-  driver,
-}, forward("type"));
-
-tool("key", 'Press keys. Space-separated combos, e.g. "Enter", "ctrl+a Backspace", "shift+Tab".', {
-  keys: z.string(),
-  repeat: z.number().int().min(1).max(100).optional(),
-  tabId,
-  driver,
-}, forward("key"));
-
-tool("scroll", "Scroll with the mouse wheel at a point (default: viewport center), or scroll an element ref into view.", {
-  tabId,
-  driver,
-  direction: z.enum(["up", "down", "left", "right"]).optional(),
-  amount: z.number().int().min(1).max(20).optional().describe("Wheel ticks, default 3."),
-  x: z.number().optional(),
-  y: z.number().optional(),
-  ref: ref.optional().describe("If given, scrolls this element into view instead."),
-}, forward("scroll"));
-
-tool("form_input", "Set the value of an input/textarea/select/checkbox/contenteditable by ref, firing input+change events.", {
-  ref,
-  value: z.union([z.string(), z.number(), z.boolean()]),
-  tabId,
-}, forward("form_input"));
-
-tool("javascript", "Evaluate JavaScript in the page (main world, REPL semantics, top-level await). Returns the last expression as JSON. For inspection/debugging.", {
-  code: z.string(),
-  tabId,
-  driver,
-}, forward("javascript"));
-
-tool("console_messages", "Console output and uncaught errors captured since the bridge attached to the tab.", {
-  tabId,
-  driver,
-  onlyErrors: z.boolean().optional(),
-  pattern: z.string().optional(),
-  limit: z.number().int().optional().describe("Default 50."),
-  clear: z.boolean().optional(),
-}, forward("console_messages"));
-
-tool("wait", "Wait a number of seconds (max 10).", {
-  seconds: z.number().min(0).max(10),
-}, async ({ seconds }) => {
-  await new Promise((r) => setTimeout(r, seconds * 1000));
-  return asText(`waited ${seconds}s`);
+const mcp = new Server({ name: "agent-bridge", version: "0.3.0" }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
+  try {
+    return await runTool(req.params.name, req.params.arguments ?? {});
+  } catch (e) {
+    return { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true };
+  }
 });
 
 // ---------------------------------------------------------------- main

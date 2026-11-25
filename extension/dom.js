@@ -442,5 +442,5 @@ export function readConsole(clear) {
 }
 
 export function viewportInfo() {
-  return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 };
+  return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1, scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight };
 }

@@ -37,7 +37,9 @@ const PAGE = `<!doctype html><title>GX bridge test</title>
 <label><input type="checkbox" id="cb"> Agree</label>
 <div id="hov" onmouseenter="this.textContent='hovered'" style="padding:10px">Hover target</div>
 <p id="out"></p>
+<button id="later" onclick="setTimeout(() => document.getElementById('out').textContent = 'Loaded later', 600)">Load later</button>
 <div style="height:3000px">tall spacer</div>
+<a href="/bottom">Bottom link</a>
 <script>console.warn('page-loaded'); setTimeout(() => { throw new Error('boom-test') }, 50);</script>`;
 
 export function startWeb(port) {
@@ -72,91 +74,144 @@ function jpegSize(jpg) {
   return null;
 }
 
+// Parses a tab line ("*123 Title | host/path").
+export const tabOf = (r) => {
+  const m = textOf(r).match(/^[* ](\d+) (.*?) \| (.*)$/m);
+  return m ? { tabId: Number(m[1]), title: m[2], url: m[3] } : {};
+};
+
 // Drives the test page through every tool. `d` is the driver expected to be in use; `label` tags the output.
 export async function driveSuite(hub, d, webPort, label = d) {
   const D = `[${label}]`;
-  const created = JSON.parse(textOf(await call(hub, "tabs_create", { url: `http://127.0.0.1:${webPort}/` })));
+  const created = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/` }));
   const tabId = created.tabId;
-  check(`tabs_create + wait for load ${D}`, created.title === "GX bridge test", created.title);
+  check(`tabs create + wait for load ${D}`, created.title === "GX bridge test", created.title);
   const js = async (code) => textOf(await call(hub, "javascript", { tabId, code }));
 
-  const tabs = JSON.parse(textOf(await call(hub, "tabs_list")));
-  check(`tabs_list includes new tab ${D}`, tabs.some((t) => t.tabId === tabId));
+  const list = textOf(await call(hub, "tabs", { action: "list" }));
+  check(`tabs list includes new tab ${D}`, new RegExp(`^[* ]${tabId} `, "m").test(list));
+  const filtered = textOf(await call(hub, "tabs", { action: "list", query: "GX bridge" }));
+  check(`tabs list query filters ${D}`, /^\d+ tabs matching/.test(filtered) && filtered.includes(String(tabId)), filtered.split("\n")[0]);
 
   const snap = textOf(await call(hub, "read_page", { tabId }));
-  const btnRef = snap.match(/\[(ref_\d+)\] button "Press me"/)?.[1];
-  const inRef = snap.match(/\[(ref_\d+)\] textbox "Your name"/)?.[1];
-  const selRef = snap.match(/\[(ref_\d+)\] combobox/)?.[1];
-  const qRef = snap.match(/\[(ref_\d+)\] textbox "Search box"/)?.[1];
-  const cbRef = snap.match(/\[(ref_\d+)\] checkbox "Agree"/)?.[1];
-  check(`read_page lists refs ${D}`, btnRef && inRef && selRef && qRef && cbRef, `${btnRef} ${inRef} ${selRef} ${qRef} ${cbRef}`);
+  const refOf = (re) => snap.match(re)?.[1];
+  const btnRef = refOf(/\[(\d+)\] button "Press me"/), inRef = refOf(/\[(\d+)\] textbox "Your name"/),
+    selRef = refOf(/\[(\d+)\] combobox/), qRef = refOf(/\[(\d+)\] textbox "Search box"/),
+    cbRef = refOf(/\[(\d+)\] checkbox "Agree"/), laterRef = refOf(/\[(\d+)\] button "Load later"/),
+    twoRef = refOf(/\[(\d+)\] link "Go to page two"/);
+  check(`read_page lists refs ${D}`, btnRef && inRef && selRef && qRef && cbRef && laterRef && twoRef,
+    `${btnRef} ${inRef} ${selRef} ${qRef} ${cbRef} ${laterRef} ${twoRef}`);
+  check(`read_page leaves out-of-view elements to scope "page" ${D}`,
+    /more interactive elements outside the viewport/.test(snap) && !snap.includes("Bottom link"), snap.split("\n").pop());
+  check(`read_page scope "page" includes them ${D}`, textOf(await call(hub, "read_page", { tabId, scope: "page" })).includes("Bottom link"));
 
   const found = textOf(await call(hub, "find", { tabId, query: "page two" }));
-  check(`find ${D}`, /link "Go to page two"/.test(found));
+  check(`find ${D}`, /link "Go to page two" \/two/.test(found), found);
 
   const clickMsg = textOf(await call(hub, "click", { tabId, ref: btnRef }));
-  check(`click reports driver ${D}`, clickMsg.includes(`via ${d}`), clickMsg);
+  check(`click reports driver ${D}`, clickMsg.includes(`via ${d}`), clickMsg.split("\n")[0]);
   check(`click by ref ${D}`, (await js("document.getElementById('b').textContent")).includes("clicked!"));
+  check(`click reports the changed element ${D}`, clickMsg.includes(`~ [${btnRef}] button "clicked!"`), clickMsg);
 
   await call(hub, "click", { tabId, ref: inRef });
-  await call(hub, "type", { tabId, text: "Xore" });
+  const typed = textOf(await call(hub, "type", { tabId, text: "Xore" }));
+  check(`type reports the new value ${D}`, typed.includes(`~ [${inRef}] textbox "Your name" ="Xore"`), typed);
   await call(hub, "key", { tabId, keys: "End shift+Home" });
-  await call(hub, "type", { tabId, text: "GX" });
+  await call(hub, "type", { tabId, text: "GX", changes: false });
   const val = await js("document.getElementById('name').value");
   check(`type + key combos (shift+Home selection replaced by typing) ${D}`, val.includes("GX") && !val.includes("Xore"), val);
 
   await call(hub, "form_input", { tabId, ref: selRef, value: "beta" });
   check(`form_input select ${D}`, (await js("document.getElementById('pick').value")).includes("beta"));
 
+  // Screenshots: 1024 px wide by default, coordinates map back, identical images aren't resent.
+  // (A blinking text cursor changes the pixels between shots, so take focus off the field first.)
+  await js("document.activeElement.blur(); 0");
+  await new Promise((r) => setTimeout(r, 300));
   const shot = await call(hub, "screenshot", { tabId });
   const jpg = Buffer.from(shot.content.find((c) => c.type === "image").data, "base64");
   check(`screenshot returns JPEG ${D}`, jpg.subarray(0, 2).toString("hex") === "ffd8", textOf(shot));
   const dims = jpegSize(jpg);
-  // The image must match the CSS size the tool reports (what click coordinates rely on). The window can
-  // change a little afterwards as browser bars appear, so the live viewport only has to be close.
-  const reported = textOf(shot).match(/(\d+)x(\d+) CSS px/);
-  const vp = JSON.parse(await js("JSON.stringify({w: innerWidth, h: innerHeight, dpr: devicePixelRatio})"));
-  check(`screenshot pixels == reported CSS px ${D}`,
-    dims && reported && Math.abs(dims.w - +reported[1]) <= 10 && Math.abs(dims.h - +reported[2]) <= 10 &&
-    Math.abs(dims.w - vp.w) <= 80 && Math.abs(dims.h - vp.h) <= 80,
-    `image ${dims?.w}x${dims?.h}, reported ${reported?.[1]}x${reported?.[2]}, viewport now ${vp.w}x${vp.h} @dpr ${vp.dpr}`);
+  const reported = textOf(shot).match(/ (\d+)x(\d+)/);
+  check(`screenshot is at most 1024 px wide and matches what it reports ${D}`,
+    dims && reported && dims.w <= 1024 && Math.abs(dims.w - +reported[1]) <= 2 && Math.abs(dims.h - +reported[2]) <= 2,
+    `image ${dims?.w}x${dims?.h}, ${textOf(shot)}`);
+  const again = await call(hub, "screenshot", { tabId });
+  check(`an identical screenshot isn't resent ${D}`, !again.content.some((c) => c.type === "image") && /unchanged/.test(textOf(again)), textOf(again));
+  const el = await call(hub, "screenshot", { tabId, ref: btnRef });
+  const elDims = jpegSize(Buffer.from(el.content.find((c) => c.type === "image").data, "base64"));
+  check(`element screenshot crops to the element ${D}`, elDims && elDims.w < 300 && elDims.h < 100, `${elDims?.w}x${elDims?.h}`);
 
-  // Coordinate click: locate the button via JS, click at its CSS center (same frame as the screenshot).
+  // Coordinate click in screenshot pixels: the button's CSS center times the screenshot scale.
+  const full = await call(hub, "screenshot", { tabId, force: true });
+  const fullDims = jpegSize(Buffer.from(full.content.find((c) => c.type === "image").data, "base64"));
+  const cssW = Number(textOf(full).match(/viewport (\d+)x/)?.[1]) || fullDims.w;
+  const scale = fullDims.w / cssW;
   await js("document.getElementById('b').textContent='Press me'");
   const rect = JSON.parse(await js("(() => { const r = document.getElementById('b').getBoundingClientRect(); return JSON.stringify({x: r.x + r.width/2, y: r.y + r.height/2}); })()"));
-  await call(hub, "click", { tabId, x: rect.x, y: rect.y });
-  check(`click by coordinates ${D}`, (await js("document.getElementById('b').textContent")).includes("clicked!"));
+  await call(hub, "click", { tabId, x: rect.x * scale, y: rect.y * scale });
+  check(`click at screenshot coordinates ${D}`, (await js("document.getElementById('b').textContent")).includes("clicked!"), `scale ${scale.toFixed(3)}`);
+  await js("document.getElementById('b').textContent='Press me'");
+  await call(hub, "click", { tabId, x: rect.x, y: rect.y, coords: "css" });
+  check(`click at CSS coordinates ${D}`, (await js("document.getElementById('b').textContent")).includes("clicked!"));
 
   await call(hub, "click", { tabId, ref: qRef });
   await call(hub, "type", { tabId, text: "cats" });
-  await call(hub, "key", { tabId, keys: "Enter" });
+  const enter = textOf(await call(hub, "key", { tabId, keys: "Enter" }));
   check(`Enter submits the form ${D}`, (await js("document.getElementById('out').textContent")).includes("submitted:cats"));
+  check(`key reports new text on the page ${D}`, enter.includes('+ "submitted:cats"'), enter);
   await call(hub, "key", { tabId, keys: "Tab" });
   check(`Tab moves focus to the next control ${D}`, (await js("document.activeElement.tagName")).includes("BUTTON"),
     await js("document.activeElement.outerHTML"));
   await call(hub, "click", { tabId, ref: cbRef });
   check(`click toggles a checkbox ${D}`, (await js("String(document.getElementById('cb').checked)")).includes("true"));
   const hr = JSON.parse(await js("(() => { const r = document.getElementById('hov').getBoundingClientRect(); return JSON.stringify({x: r.x + 20, y: r.y + r.height/2}); })()"));
-  await call(hub, "hover", { tabId, x: hr.x, y: hr.y });
+  await call(hub, "hover", { tabId, x: hr.x, y: hr.y, coords: "css" });
   check(`hover fires mouseenter ${D}`, (await js("document.getElementById('hov').textContent")).includes("hovered"));
   await call(hub, "click", { tabId, ref: inRef, clickCount: 3 });
   await call(hub, "key", { tabId, keys: "Backspace" });
   check(`triple-click + Backspace clears a field ${D}`, (await js("JSON.stringify(document.getElementById('name').value)")) === '""',
     await js("document.getElementById('name').value"));
 
+  // wait: for text that appears later, and a timeout that reports itself.
+  await call(hub, "click", { tabId, ref: laterRef, changes: false });
+  const waited = textOf(await call(hub, "wait", { tabId, text: "Loaded later", timeout: 5 }));
+  check(`wait for text that appears later ${D}`, /^ok: found/.test(waited), waited);
+  const timedOut = textOf(await call(hub, "wait", { tabId, text: "never appears", timeout: 1 }));
+  check(`wait reports a timeout ${D}`, /^timed out/.test(timedOut), timedOut);
+
+  // batch: several steps in one call; only the last reports changes.
+  await js("document.getElementById('name').value = ''");
+  const batch = textOf(await call(hub, "batch", { steps: [
+    { tool: "click", args: { tabId, ref: inRef } },
+    { tool: "type", args: { tabId, text: "batched" } },
+    { tool: "key", args: { tabId, keys: "Tab" } },
+  ] }));
+  check(`batch runs every step ${D}`, (await js("document.getElementById('name').value")) === "batched" && /^3\. pressed Tab/m.test(batch), batch);
+  check(`batch reports changes only for the last step ${D}`, !/^[12]\. [^\n]*\n[+~-] /m.test(batch) && /focus: /.test(batch), batch);
+
+  const diff = textOf(await call(hub, "read_page", { tabId, diff: true }));
+  check(`read_page diff shows only what changed ${D}`, /since the last read_page|no change since/.test(diff) && !diff.includes('"Go to page two"'), diff);
+
   const logs = textOf(await call(hub, "console_messages", { tabId }));
   check(`console_messages captures console.log ${D}`, logs.includes("button-clicked"));
   check(`console_messages captures uncaught errors with message ${D}`, logs.includes("boom-test"));
 
   check(`get_page_text ${D}`, textOf(await call(hub, "get_page_text", { tabId })).includes("Bridge test page"));
+  const page1 = textOf(await call(hub, "get_page_text", { tabId, maxChars: 20 }));
+  const nextAt = Number(page1.match(/offset (\d+)/)?.[1]);
+  const page2 = textOf(await call(hub, "get_page_text", { tabId, maxChars: 20, offset: nextAt }));
+  check(`get_page_text pages with offset ${D}`, nextAt === 20 && page2 !== page1, page1.split("\n").pop());
 
   await js("scrollTo(0, 0)");
-  await call(hub, "scroll", { tabId, direction: "down" });
+  const scrolled = textOf(await call(hub, "scroll", { tabId, direction: "down" }));
   const y = Number(await js("String(Math.round(scrollY))"));
-  check(`scroll moves the page ${D}`, y > 0, `scrollY ${y}`);
+  check(`scroll moves the page and reports where ${D}`, y > 0 && scrolled.includes(`→ ${y}/`), `${scrolled} (scrollY ${y})`);
 
-  await call(hub, "navigate", { tabId, url: `http://127.0.0.1:${webPort}/two` });
-  const back = JSON.parse(textOf(await call(hub, "navigate", { tabId, url: "back" })));
+  await js("scrollTo(0, 0)");
+  const nav = textOf(await call(hub, "click", { tabId, ref: twoRef }));
+  check(`a click that navigates reports the new page ${D}`, /now at: Two \|/.test(nav), nav);
+  const back = tabOf(await call(hub, "navigate", { tabId, url: "back" }));
   check(`navigate + back ${D}`, back.title === "GX bridge test", back.title);
   return tabId;
 }

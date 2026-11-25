@@ -120,7 +120,7 @@ try {
   const cdpErr = await hub.callTool({ name: "click", arguments: { tabId, x: 10, y: 10, driver: "cdp" } });
   check("asking for cdp in Firefox gives a clear error", cdpErr.isError && /doesn't give extensions/.test(textOf(cdpErr)), textOf(cdpErr));
 
-  await call(hub, "tabs_close", { tabId });
+  await call(hub, "tabs", { action: "close", tabId });
   await hub.close();
 } catch (e) {
   results.failures++;

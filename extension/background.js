@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, refCenter, pageText, setValue, scrollRefIntoView } from "./page.js";
+import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "./page.js";
 import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
 
 const DEFAULT_PORT = 17345;
@@ -414,28 +414,137 @@ function toBase64(buf) {
   return btoa(s);
 }
 
+
+// ------------------------------------------------------------------ compact output
+// Everything returned here lands in an AI agent's context, so it's kept short: one line per tab,
+// hosts and paths instead of full URLs, and only what changed after an action.
+const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+function shortUrl(u) {
+  try {
+    const x = new URL(u);
+    if (!/^https?:$/.test(x.protocol)) return clip(u, 80);
+    let s = x.host + x.pathname;
+    if (x.search) s += x.search.length <= 24 ? x.search : "?…";
+    return clip(s, 90);
+  } catch { return clip(u, 80); }
+}
+const tabLine = (t) => `${t.active ? "*" : " "}${t.id} ${clip(t.title || "(untitled)", 50)} | ${shortUrl(t.url || t.pendingUrl || "")}` +
+  (t.status === "loading" ? " (loading)" : "");
+
+// ------------------------------------------------------------------ change reports
+// Actions return what they changed on the page (new or changed elements with refs, new text such as
+// toasts and errors, navigation, new tabs, focus), so the agent rarely needs a screenshot to check.
+// Bounded: a page blocked by an alert() or busy script must not hang the action itself.
+const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("page didn't answer")), ms))]);
+const pageState = (tabId) => timeout(inject(tabId, snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7 }]), 4000);
+
+function describeChanges(before, after, newTabs) {
+  const out = newTabs.map((t) => `opened new tab ${t.id} ${shortUrl(t.pendingUrl || t.url || "")}`);
+  if (!after) return out.length ? "\n" + out.join("\n") : "";
+  if (!before || after.url !== before.url) {
+    out.push(`now at: ${clip(after.title, 60)} | ${shortUrl(after.url)} (${after.total} interactive elements; read_page to list)`);
+    return "\n" + out.join("\n");
+  }
+  const refOf = (l) => l.match(/^\[(\d+)\]/)?.[1];
+  const prev = new Map(before.lines.map((l) => [refOf(l), l]));
+  const now = new Map(after.lines.map((l) => [refOf(l), l]));
+  const added = [], changed = [], removed = [];
+  for (const [r, l] of now) { const p = prev.get(r); if (p === undefined) added.push(l); else if (p !== l) changed.push(l); }
+  for (const [r, l] of prev) if (!now.has(r)) removed.push(l);
+  if (after.title !== before.title) out.push(`title: ${clip(after.title, 80)}`);
+  for (const d of after.dialogs) if (!before.dialogs.includes(d)) out.push(`+ ${d}`);
+  out.push(...added.slice(0, 8).map((l) => "+ " + l));
+  if (added.length > 8) out.push(`+ ${added.length - 8} more elements (read_page to list)`);
+  out.push(...changed.slice(0, 6).map((l) => "~ " + l));
+  if (changed.length > 6) out.push(`~ ${changed.length - 6} more changed`);
+  if (removed.length) out.push(removed.length <= 3 ? removed.map((l) => "- " + l).join("\n") : `- ${removed.length} elements gone`);
+  const seen = new Set(before.texts), inLines = [...added, ...changed].join("\n");
+  let budget = 400;
+  for (const t of after.texts) {
+    if (seen.has(t) || inLines.includes(t) || budget <= 0) continue;
+    out.push(`+ "${clip(t, Math.min(140, budget))}"`);
+    budget -= t.length;
+  }
+  if (after.focus && after.focus !== before.focus) out.push(`focus: ${after.focus}`);
+  if (Math.abs(after.scrollY - before.scrollY) > 4) out.push(`scrolled to ${after.scrollY}/${after.height}`);
+  return "\n" + (out.length ? out.join("\n") : "no visible change");
+}
+
+async function withChanges(tab, changes, run) {
+  if (changes === false) return run();
+  const before = await pageState(tab.id).catch(() => null);
+  const created = [];
+  const onCreated = (t) => created.push(t);
+  api.tabs.onCreated.addListener(onCreated);
+  let result;
+  try {
+    result = await run();
+    await sleep(80);
+    const t = await api.tabs.get(tab.id).catch(() => null);
+    if (t && (t.status === "loading" || (before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
+    else await timeout(inject(tab.id, settle, [150, 1500]), 3000).catch(() => {});
+  } finally {
+    api.tabs.onCreated.removeListener(onCreated);
+  }
+  const after = await pageState(tab.id).catch(() => null);
+  return result + describeChanges(before, after, created);
+}
+
+// ------------------------------------------------------------------ screenshots
+// Default 1024 px wide: ~700 image tokens instead of ~1,900 for a full-HD viewport. Coordinates the
+// agent reads off the image are converted back to CSS pixels, so clicking at them still works.
+const shotScale = new Map(); // tabId -> image px per CSS px of the last full screenshot
+const lastShot = new Map();  // tabId -> hash of the last image sent
+let lastCaptureAt = 0;
+function hash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 7) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return `${s.length}:${h >>> 0}`;
+}
+function toCss(tab, x, y, coords) {
+  if (x == null || y == null) return null;
+  const s = coords === "css" ? 1 : (shotScale.get(tab.id) || 1);
+  return { x: x / s, y: y / s };
+}
+api.tabs.onRemoved.addListener((id) => { shotScale.delete(id); lastShot.delete(id); });
+
 // ------------------------------------------------------------------ commands
 const handlers = {
-  async tabs_list() {
-    const tabs = await api.tabs.query({});
-    return tabs.map(tabInfo);
+  async tabs({ action = "list", tabId, url, query, active = true }) {
+    if (action === "list") {
+      let all = await api.tabs.query({});
+      if (query) {
+        const q = query.toLowerCase();
+        all = all.filter((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
+      }
+      all.sort((a, b) => a.windowId - b.windowId || a.index - b.index);
+      const lines = [];
+      let win = null;
+      const windows = new Set(all.map((t) => t.windowId)).size;
+      for (const t of all) {
+        if (windows > 1 && t.windowId !== win) { win = t.windowId; lines.push(`window ${win}:`); }
+        lines.push(tabLine(t));
+      }
+      return `${all.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
+    }
+    if (action === "create") {
+      const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
+      return tabLine(url ? await waitForLoad(t.id) : t);
+    }
+    if (tabId == null) throw new Error(`tabs ${action} needs tabId`);
+    if (action === "close") { await api.tabs.remove(tabId); return `closed tab ${tabId}`; }
+    if (action === "select") {
+      const t = await api.tabs.update(tabId, { active: true });
+      await api.windows.update(t.windowId, { focused: true }).catch(() => {});
+      return tabLine({ ...t, active: true });
+    }
+    throw new Error(`Unknown tabs action "${action}" (list, create, close, select)`);
   },
-
-  async tabs_create({ url, active = true }) {
-    const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
-    return tabInfo(url ? await waitForLoad(t.id) : t);
-  },
-
-  async tabs_close({ tabId }) {
-    await api.tabs.remove(tabId);
-    return `closed tab ${tabId}`;
-  },
-
-  async tabs_select({ tabId }) {
-    const t = await api.tabs.update(tabId, { active: true });
-    await api.windows.update(t.windowId, { focused: true }).catch(() => {});
-    return tabInfo(t);
-  },
+  // Names used by bridge copies from before the tabs tool existed.
+  tabs_list: (p) => handlers.tabs({ ...p, action: "list" }),
+  tabs_create: (p) => handlers.tabs({ ...p, action: "create" }),
+  tabs_close: (p) => handlers.tabs({ ...p, action: "close" }),
+  tabs_select: (p) => handlers.tabs({ ...p, action: "select" }),
 
   async navigate({ url, tabId }) {
     const tab = await resolveTab(tabId);
@@ -448,149 +557,172 @@ const handlers = {
       else await viaPage();
     } else await api.tabs.update(tab.id, { url: fixUrl(url) });
     await sleep(150);
-    return tabInfo(await waitForLoad(tab.id));
+    return tabLine(await waitForLoad(tab.id));
   },
 
-  async get_page_text({ tabId, maxChars = 50_000 }) {
+  async get_page_text({ tabId, maxChars = 6000, offset = 0 }) {
     const tab = await scriptableTab(tabId);
-    return inject(tab.id, pageText, [maxChars]);
+    return inject(tab.id, pageText, [maxChars, offset]);
   },
 
-  async read_page({ tabId, filter = "interactive", maxChars = 40_000 }) {
+  async read_page({ tabId, filter = "interactive", scope = "viewport", diff = false, maxChars = 12_000 }) {
     const tab = await scriptableTab(tabId);
-    return `tabId: ${tab.id}\n` + await inject(tab.id, snapshotPage, [filter, null, maxChars]);
+    return inject(tab.id, snapshotPage, [{ filter, scope, maxChars, mode: diff ? "diff" : "text" }]);
   },
 
   async find({ query, tabId }) {
     const tab = await scriptableTab(tabId);
-    return `tabId: ${tab.id}\n` + await inject(tab.id, snapshotPage, ["all", query, 20_000]);
+    return inject(tab.id, snapshotPage, [{ filter: "all", query, maxChars: 4000, scope: "page" }]);
   },
 
-  async screenshot({ tabId, quality = 70, driver }) {
+  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, force = false, driver }) {
     const d = await pickDriver(driver);
     let tab = await scriptableTab(tabId);
     if (!tab.active) {
       tab = await api.tabs.update(tab.id, { active: true });
       await sleep(300);
     }
+    let rect = null;
+    if (ref != null) {
+      rect = await inject(tab.id, refRect, [normRef(ref)]);
+      if (!rect) throw new Error(`ref ${ref} not found on the page; call read_page or find again`);
+    }
+    const vp = await inject(tab.id, viewportInfo);
+    // Region in viewport CSS px (an element plus a little margin, or the whole viewport).
+    const region = rect
+      ? (() => {
+          const x = Math.max(0, rect.x - 8), y = Math.max(0, rect.y - 8);
+          return { x, y, width: Math.min(vp.w - x, rect.width + 16), height: Math.min(vp.h - y, rect.height + 16) };
+        })()
+      : { x: 0, y: 0, width: vp.w, height: vp.h };
+    let data, cssW = region.width, cssH = region.height;
     if (d === "cdp") {
       await attach(tab.id);
-      const m = await cdp(tab.id, "Page.getLayoutMetrics");
-      const vv = m.cssVisualViewport;
-      const { result } = await cdp(tab.id, "Runtime.evaluate", { expression: "devicePixelRatio", returnByValue: true });
-      const dpr = result.value || 1;
+      const vv = (await cdp(tab.id, "Page.getLayoutMetrics")).cssVisualViewport;
+      if (!rect) { cssW = vv.clientWidth; cssH = vv.clientHeight; } // excludes scrollbars
+      const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
       const shot = await cdp(tab.id, "Page.captureScreenshot", {
         format: "jpeg", quality,
-        // scale 1/dpr => one image pixel per CSS pixel, so screenshot coords == click coords.
-        clip: { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale: 1 / dpr },
+        // scale s/dpr => s image pixels per CSS pixel.
+        clip: { x: vv.pageX + region.x, y: vv.pageY + region.y, width: cssW, height: cssH, scale: s / vp.dpr },
       });
-      return { tabId: tab.id, url: tab.url, data: shot.data, width: Math.round(vv.clientWidth), height: Math.round(vv.clientHeight), driver: d };
+      data = shot.data;
+    } else {
+      // Every browser: capture the visible tab, then crop/scale on a canvas. Chromium allows about two
+      // captures per second, so space them out instead of failing.
+      const wait = lastCaptureAt + 550 - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastCaptureAt = Date.now();
+      const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality });
+      const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
+      if (!rect && s === 1 && Math.abs(vp.dpr - 1) < 0.01) data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      else if (typeof OffscreenCanvas !== "undefined") {
+        const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+        const k = bmp.width / vp.w; // image px per CSS px in the capture
+        const canvas = new OffscreenCanvas(Math.round(cssW * s), Math.round(cssH * s));
+        canvas.getContext("2d").drawImage(bmp, region.x * k, region.y * k, cssW * k, cssH * k, 0, 0, canvas.width, canvas.height);
+        data = toBase64(await (await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 })).arrayBuffer());
+      } else data = dataUrl.slice(dataUrl.indexOf(",") + 1);
     }
-    // Every browser: capture the visible tab, then scale to CSS pixels so coords match clicks.
-    const vp = await inject(tab.id, viewportInfo);
-    const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality });
-    let data = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    const w = Math.round(vp.w), h = Math.round(vp.h);
-    if (Math.abs(vp.dpr - 1) > 0.01 && typeof OffscreenCanvas !== "undefined") {
-      const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
-      const canvas = new OffscreenCanvas(w, h);
-      canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
-      const out = await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 });
-      data = toBase64(await out.arrayBuffer());
-    }
-    return { tabId: tab.id, url: tab.url, data, width: w, height: h, driver: d };
+    const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
+    const width = Math.round(cssW * s), height = Math.round(cssH * s);
+    if (!rect) shotScale.set(tab.id, s);
+    const key = `${rect ? "ref" + ref : "full"}:${hash(data)}`;
+    const unchanged = !force && lastShot.get(tab.id) === key;
+    lastShot.set(tab.id, key);
+    return {
+      tabId: tab.id, url: tab.url, data: unchanged ? null : data, unchanged, width, height,
+      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: d,
+    };
   },
 
-  async click({ tabId, ref, x, y, button = "left", clickCount = 1, modifiers, driver }) {
+  async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes }) {
     const d = await pickDriver(driver);
-    const label = ref ? "ref " + ref + " " : "";
-    if (d === "dom") {
-      const tab = await scriptableTab(tabId);
-      const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x, y, button, clickCount, mods: modsObj(modifiers) });
-      return `clicked ${label}at (${Math.round(r.x)}, ${Math.round(r.y)}) on ${r.target} in tab ${tab.id} via dom${noteText(r)}`;
-    }
-    const tab = await controlledTab(tabId);
-    const p = await point(tab, { ref, x, y });
-    const mods = parseMods(modifiers);
-    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
-    for (let i = 1; i <= clickCount; i++) {
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
-    }
-    return `clicked ${label}at (${Math.round(p.x)}, ${Math.round(p.y)}) in tab ${tab.id} via cdp`;
+    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    const p0 = ref == null ? toCss(tab, x, y, coords) : null;
+    if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
+    return withChanges(tab, changes, async () => {
+      if (d === "dom") {
+        const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
+        return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}`;
+      }
+      const p = ref != null ? await point(tab, { ref }) : p0;
+      const mods = parseMods(modifiers);
+      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
+      for (let i = 1; i <= clickCount; i++) {
+        await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
+        await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
+      }
+      return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
+    });
   },
 
-  async hover({ tabId, ref, x, y, driver }) {
+  async hover({ tabId, ref, x, y, coords, driver, changes }) {
     const d = await pickDriver(driver);
-    if (d === "dom") {
-      const tab = await scriptableTab(tabId);
-      const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x, y });
-      return `hovering at (${Math.round(r.x)}, ${Math.round(r.y)}) over ${r.target} via dom${noteText(r)}`;
-    }
-    const tab = await controlledTab(tabId);
-    const p = await point(tab, { ref, x, y });
-    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
-    return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
+    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    const p0 = ref == null ? toCss(tab, x, y, coords) : null;
+    if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
+    return withChanges(tab, changes, async () => {
+      if (d === "dom") {
+        const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y });
+        return `hovering over ${r.target} via dom${noteText(r)}`;
+      }
+      const p = ref != null ? await point(tab, { ref }) : p0;
+      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+      return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
+    });
   },
 
-  async type({ text, tabId, driver }) {
+  async type({ text, tabId, driver, changes }) {
     const d = await pickDriver(driver);
-    if (d === "dom") {
-      const r = await dom(await scriptableTab(tabId), "type", { text });
-      return `typed ${text.length} chars via dom${noteText(r)}`;
-    }
-    const tab = await controlledTab(tabId);
-    await cdp(tab.id, "Input.insertText", { text });
-    return `typed ${text.length} chars via cdp`;
+    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    return withChanges(tab, changes, async () => {
+      if (d === "dom") return `typed ${text.length} chars via dom${noteText(await dom(tab, "type", { text }))}`;
+      await cdp(tab.id, "Input.insertText", { text });
+      return `typed ${text.length} chars via cdp`;
+    });
   },
 
-  async key({ keys, repeat = 1, tabId, driver }) {
+  async key({ keys, repeat = 1, tabId, driver, changes }) {
     const d = await pickDriver(driver);
     const combos = keys.trim().split(/\s+/);
-    if (d === "dom") {
-      const r = await dom(await scriptableTab(tabId), "key", { combos, repeat });
-      return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(r)}`;
-    }
-    const tab = await controlledTab(tabId);
-    for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
-    return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via cdp`;
+    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    return withChanges(tab, changes, async () => {
+      if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}`;
+      for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
+      return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via cdp`;
+    });
   },
 
-  async scroll({ tabId, direction = "down", amount = 3, x, y, ref, driver }) {
+  async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, driver }) {
+    const tab0 = await scriptableTab(tabId);
+    const where = async () => { const v = await inject(tab0.id, viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
     if (ref != null) {
-      const tab = await scriptableTab(tabId);
-      if (!await inject(tab.id, scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${ref} not found`);
-      return `scrolled ref ${ref} into view`;
+      if (!await inject(tab0.id, scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${ref} not found`);
+      return `scrolled [${normRef(ref)}] into view` + await where();
     }
     const dist = amount * 100;
     const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
     const d = await pickDriver(driver);
+    let p = toCss(tab0, x, y, coords);
+    if (!p) { const vp = await inject(tab0.id, viewportInfo); p = { x: vp.w / 2, y: vp.h / 2 }; }
     if (d === "dom") {
-      const tab = await scriptableTab(tabId);
-      if (x == null || y == null) {
-        const vp = await inject(tab.id, viewportInfo);
-        x ??= vp.w / 2;
-        y ??= vp.h / 2;
-      }
-      const r = await dom(tab, "scroll", { x, y, dx, dy });
-      return `scrolled ${direction} ${amount} via dom${noteText(r)}`;
+      const r = await dom(tab0, "scroll", { x: p.x, y: p.y, dx, dy });
+      return `scrolled ${direction} ${amount}${await where()} via dom${noteText(r)}`;
     }
     const tab = await controlledTab(tabId);
-    if (x == null || y == null) {
-      const vv = (await cdp(tab.id, "Page.getLayoutMetrics")).cssVisualViewport;
-      x ??= vv.clientWidth / 2;
-      y ??= vv.clientHeight / 2;
-    }
-    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: dx, deltaY: dy });
+    await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x: p.x, y: p.y, deltaX: dx, deltaY: dy });
     await sleep(250); // wheel scrolling is applied asynchronously; return once the page has moved
-    return `scrolled ${direction} ${amount} via cdp`;
+    return `scrolled ${direction} ${amount}${await where()} via cdp`;
   },
 
-  async form_input({ ref, value, tabId }) {
+  async form_input({ ref, value, tabId, changes }) {
     const tab = await scriptableTab(tabId);
-    const r = await inject(tab.id, setValue, [normRef(ref), value]);
-    if (!r?.ok) throw new Error(r?.error || "form_input failed");
-    return `set ref ${ref}`;
+    return withChanges(tab, changes, async () => {
+      const r = await inject(tab.id, setValue, [normRef(ref), value]);
+      if (!r?.ok) throw new Error(r?.error || "form_input failed");
+      return `set [${normRef(ref)}]`;
+    });
   },
 
   async javascript({ code, tabId, driver }) {
@@ -611,7 +743,7 @@ const handlers = {
     return r.result.value !== undefined ? r.result.value : (r.result.description ?? r.result.type);
   },
 
-  async console_messages({ tabId, onlyErrors, pattern, limit = 50, clear, driver }) {
+  async console_messages({ tabId, onlyErrors, pattern, limit = 30, clear, driver }) {
     const d = await pickDriver(driver);
     let buf;
     if (d === "dom") {
@@ -626,7 +758,34 @@ const handlers = {
     if (onlyErrors) buf = buf.filter((e) => e.level === "error");
     if (pattern) buf = buf.filter((e) => e.text.includes(pattern));
     const out = buf.slice(-limit);
-    return out.length ? out : "No console messages captured yet (capture starts when the bridge first attaches to the tab).";
+    if (!out.length) return "No console messages captured yet (capture starts when the bridge first attaches to the tab).";
+    return (buf.length > out.length ? `last ${out.length} of ${buf.length}\n` : "") +
+      out.map((e) => `[${e.level}] ${clip(e.text, 300)}${e.url && e.level === "error" ? ` @ ${shortUrl(e.url)}` : ""}`).join("\n");
+  },
+
+  // Seconds, or until text/selector appears (or is gone with gone: true), or the URL contains `url`.
+  async wait({ tabId, seconds, text, selector, url, gone = false, timeout = 10 }) {
+    if (text == null && selector == null && url == null) {
+      const s = Math.min(Math.max(seconds ?? 1, 0), 30);
+      await sleep(s * 1000);
+      return `waited ${s}s`;
+    }
+    const tab = await scriptableTab(tabId);
+    const start = Date.now(), limit = Math.min(Math.max(timeout, 0.5), 60) * 1000;
+    const what = [text != null && `text "${clip(text, 40)}"`, selector && `selector ${selector}`, url && `url ~ ${url}`].filter(Boolean).join(", ");
+    while (Date.now() - start < limit) {
+      const t = await api.tabs.get(tab.id);
+      const urlOk = url == null || ((t.url || "").includes(url) !== gone);
+      let pageOk = true;
+      if (urlOk && (text != null || selector != null)) {
+        const left = Math.max(200, Math.min(limit - (Date.now() - start), 5000));
+        const r = await inject(tab.id, waitForCondition, [{ text, selector, gone }, left]).catch(() => -2); // -2: page navigating
+        pageOk = r >= 0;
+      }
+      if (urlOk && pageOk) return `ok: ${gone ? "gone" : "found"} ${what} after ${((Date.now() - start) / 1000).toFixed(1)}s`;
+      await sleep(200);
+    }
+    return `timed out after ${limit / 1000}s waiting for ${gone ? "no " : ""}${what}`;
   },
 };
 

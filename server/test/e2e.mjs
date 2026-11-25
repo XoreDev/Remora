@@ -141,8 +141,8 @@ try {
   // --- second Claude session relays through the hub
   const relay = await mcpClient();
   const rs = JSON.parse(textOf(await call(relay, "status")));
-  const rtabs = JSON.parse(textOf(await call(relay, "tabs_list")));
-  check("second MCP instance relays through hub", rs.extensionConnected && rtabs.some((t) => t.tabId === tabId));
+  const rtabs = textOf(await call(relay, "tabs", { action: "list" }));
+  check("second MCP instance relays through hub", rs.extensionConnected && new RegExp(`^[* ]${tabId} `, "m").test(rtabs));
   await relay.close();
 
   // --- hammering Reconnect must end connected, with the popup state agreeing
@@ -150,7 +150,7 @@ try {
   await sleep(3000);
   const afterSpam = JSON.parse(textOf(await call(hub, "status")));
   const popupState = await swEval("gxState().status");
-  const stillWorks = JSON.parse(textOf(await call(hub, "tabs_list"))).some((t) => t.tabId === tabId);
+  const stillWorks = new RegExp(`^[* ]${tabId} `, "m").test(textOf(await call(hub, "tabs", { action: "list" })));
   check("reconnect spam: still connected, popup says connected, commands work",
     afterSpam.extensionConnected && popupState === "connected" && stillWorks, `popup=${popupState}`);
 
@@ -208,7 +208,7 @@ try {
   }
   check("newer code takes the hub and the extension reconnects to it", moved.hub?.alwaysOn === false && moved.extensionConnected,
     JSON.stringify(moved.hub));
-  const stillWorks2 = JSON.parse(textOf(await call(newer, "tabs_list"))).some((t) => t.tabId === tabId);
+  const stillWorks2 = new RegExp(`^[* ]${tabId} `, "m").test(textOf(await call(newer, "tabs", { action: "list" })));
   check("commands work through the new hub", stillWorks2);
 
   // --- "Connect automatically when the browser opens", with real browser restarts
@@ -267,7 +267,7 @@ try {
   check("auto-connect off: pressing Connect still connects", st.extensionConnected);
   await newer.close();
 
-  await call(hub, "tabs_close", { tabId }).catch(() => {});
+  await call(hub, "tabs", { action: "close", tabId }).catch(() => {});
   await hub.close();
 } catch (e) {
   results.failures++;

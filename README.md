@@ -73,10 +73,34 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 
 ## Tools
 
-`status`, `tabs_list`, `tabs_create`, `tabs_close`, `tabs_select`, `navigate` (url / back / forward), `get_page_text`,
-`read_page` (`[ref_N]` lines), `find`, `screenshot` (image px == CSS px), `click` (ref or x/y, modifiers,
-double/triple), `hover`, `type`, `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
-`console_messages`, `wait`.
+`status`, `tabs` (list with a filter, create, close, select), `navigate` (url / back / forward), `read_page`
+(`[N]` refs; viewport by default, `scope:"page"` for everything, `diff:true` for changes only), `find`,
+`get_page_text` (paged with `offset`), `screenshot` (1024 px wide by default, `ref` for one element), `click`,
+`hover`, `type`, `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`, `console_messages`,
+`wait` (seconds, or until text / selector / URL), `batch` (several steps in one call).
+
+## Built to be light on tokens
+
+Everything a tool returns ends up in the AI's context, so the bridge is designed to say as little as possible:
+
+- **Actions report what changed** (new or changed elements with their refs, new text such as toasts and errors,
+  navigation, new tabs, focus), so the AI can check a result without a screenshot.
+- **Screenshots** are 1024 px wide by default (coordinates read off them still click the right spot), can be cropped
+  to one element, and an identical image isn't sent twice.
+- **`read_page` lists what's on screen**, with short refs and paths instead of full URLs; `find` searches the rest.
+- **Tool definitions are hand-written and short**, because they're re-sent with every message.
+
+`node test/bench.mjs` measures a fixed session (busy page, 25 tabs, a small app) through the real extension:
+
+| | Before | After |
+|---|---:|---:|
+| Tool definitions, per message | 2,662 | 1,260 |
+| Tab list (25 tabs) | 2,041 | 456 |
+| `read_page` on a busy page | 2,758 | 1,514 |
+| `get_page_text` (first page) | 2,455 | 1,527 |
+| Screenshot | 1,905 | 852 |
+| Click, then check the result | 1,817 (needs a screenshot) | 39 |
+| **Whole session, incl. definitions** | **51,078** | **22,187** |
 
 ## Limits
 
