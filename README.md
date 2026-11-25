@@ -66,5 +66,5 @@ double/triple), `hover`, `type`, `key` (`"ctrl+a Backspace"`), `scroll`, `form_i
 `cd server; node test/e2e.mjs` starts a throwaway Opera GX profile with the extension loaded, on test port 17399, and
 runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/Safari path).
 
-`$env:FIREFOX_EXE = "C:path	oirefox.exe"; node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
+`$env:FIREFOX_EXE = "<path to firefox.exe>"; node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
 `dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, and runs the same suite.
