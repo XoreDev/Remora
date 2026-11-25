@@ -132,16 +132,25 @@ class Bridge {
         // and web pages were already refused above). It gets the extension-only key.
         if (msg.type === "pair") {
           clearTimeout(helloTimer);
-          if (!origin || !EXTENSION_ORIGIN.test(origin)) return sock.close(4004, "pairing is only for browser extensions");
+          if (!origin || !EXTENSION_ORIGIN.test(origin)) {
+            log(`refused pairing from ${origin || "a program with no origin"}`);
+            return sock.close(4004, "pairing is only for browser extensions");
+          }
           recordPairing(origin, String(msg.browser || "unknown"));
           log(`paired extension ${origin} (${msg.browser || "unknown"})`);
           sock.send(JSON.stringify({ type: "paired", token: EXT_TOKEN }));
           return sock.close(1000, "paired");
         }
-        if (msg.type !== "hello") return sock.close(4001, "bad token");
+        if (msg.type !== "hello") {
+          log(`refused ${origin || "connection"}: expected hello or pair, got ${String(msg.type).slice(0, 20)}`);
+          return sock.close(4001, "bad token");
+        }
         role = msg.role;
         const ok = role === "extension" ? extTokenOk(msg.token) : tokenOk(msg.token);
-        if (!ok) return sock.close(4001, "bad token");
+        if (!ok) {
+          log(`refused ${role} ${origin || ""}: wrong token`);
+          return sock.close(4001, "bad token");
+        }
         clearTimeout(helloTimer);
         if (role === "extension") {
           if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
