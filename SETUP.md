@@ -153,6 +153,10 @@ They click **Get token**. The status turns **Connected**.
 
 - **Waiting for bridge** or **The bridge didn't answer**: the bridge from step 5 isn't running. Start it again.
 - **Wrong token**: the keys in `~/.remora` changed. Click **Get token** again.
+- **Waiting for approval** with a 6-digit code: another extension was approved before (an earlier install, another
+  browser or profile). Ask the user to read you the code in Remora's popup, check it against
+  `node <BRIDGE>/setup/pair.mjs`, and only if they match run `node <BRIDGE>/setup/pair.mjs approve <code>`. Never
+  approve a code the user didn't read to you from Remora's popup: another extension may be asking.
 
 ## 9. Check it works
 
@@ -176,6 +180,7 @@ to redo (Firefox: load it again after every restart; Safari: Allow Unsigned Exte
 - Don't launch browsers with `--load-extension` or a separate profile as a shortcut: the extension must go into the
   profile the user actually uses, with their sign-ins.
 - Never print, paste or upload the token. It stays in `~/.remora/`.
+- Approve a pairing code only after the user confirms it's the one in Remora's popup.
 - Don't install anything (Node, pnpm, browsers, login items) without the user's OK.
 - If a step fails, say exactly which step, the error line, and what you'll try next. Don't skip to the end.
 
@@ -184,6 +189,8 @@ to redo (Firefox: load it again after every restart; Safari: Allow Unsigned Exte
 1. Get the new version of the folder (for example `git pull`), then step 2 again.
 2. The next AI session or `--daemon` start takes over with the new code by itself.
 3. USER: on the extensions page, click the reload icon on Remora (Firefox: Reload on `about:debugging`).
+4. If the extension was loaded again from a new folder, it's a new extension to the browser: it asks for approval
+   (step 8, Waiting for approval). `node <BRIDGE>/setup/pair.mjs forget <old origin>` removes the old one.
 
 ## Uninstall
 

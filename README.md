@@ -45,9 +45,14 @@ both generated on first run and stored only in `~/.remora/`:
 
 **Get token** in the extension popup asks the bridge for the extension key over that same localhost connection.
 The bridge only answers browser extensions: browsers attach the extension's identity (its `chrome-extension://` or
-`moz-extension://` origin) to the request, web pages are refused outright, and the answer is the extension key only.
-So even another extension that pressed the same button couldn't drive your browser with it. Every pairing is
-recorded in `~/.remora/paired.json` and shown by the `status` tool. To reset everything, delete the folder.
+`moz-extension://` origin) to the request, and web pages are refused outright.
+
+The first extension to pair is trusted, so setup stays one click. After that, any other extension that asks (it
+could be another extension in your browser, not Remora) gets a 6-digit code instead of the key, shown in Remora's
+popup, and waits until you approve it: `node setup/pair.mjs approve <code>`, or tell your AI agent the code. The
+extension key only works from an approved extension, so a copied key is useless elsewhere. `node setup/pair.mjs`
+lists approved extensions; `forget <origin>` removes one and cuts it off. Approvals live in `~/.remora/paired.json`.
+To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
 
 ## Build
 
@@ -77,8 +82,18 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 `get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
 default, `ref` for one element), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
 call; `waitReply` also returns the answer), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
-`console_messages`, `wait` (seconds; until text / selector / URL; or `change:true`: until new text appears, such as
-a reply, and return it; up to 10 minutes in one call), `batch` (several steps in one call).
+`console_messages`, `network` (requests with status, size and time; `onlyErrors`; `id` for a response body),
+`upload` (local files into a file input, the button in front of a hidden one, or a drop zone), `drag` (onto a ref
+or to x/y), `wait` (seconds; until text / selector / URL; or `change:true`: until new text appears, such as a
+reply, and return it; up to 10 minutes in one call), `batch` (several steps in one call).
+
+- **Iframes**, cross-origin included: `read_page` and `find` list the ones on screen as `iframe N <url>:` with refs
+  like `[2.5]`, and every tool that takes a ref works on them.
+- **Pop-up dialogs** (`alert`, `confirm`, `prompt`): the action returns at once and names the dialog; answer with
+  `key Enter`/`Escape` or `type`, or pass `dialog:"accept"` on the action. Firefox and Safari answer them in the page
+  (Cancel unless `dialog:"accept"`) and report what was asked.
+- **Its own tabs**: tabs the agent opens go in a "Remora" tab group (Chromium except Opera, Firefox 138+), show
+  `(yours)` in `tabs list`, and `tabs close_mine` closes them all.
 
 Refs survive sites that recycle elements (chat lists, feeds): an action checks the ref still shows what it did when
 it was found, follows it if it moved, checks what's under the pointer right before a debugger click, and refuses
@@ -118,9 +133,9 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 ## Limits
 
 - Browser-internal pages (`chrome://`, `about:`, extension stores) can't be controlled.
-- Iframes: `read_page` and `find` cover the top frame only, and say how many iframes they left out.
-- File inputs are listed, but there's no upload tool yet.
-- No drag and drop, and no network-request capture yet.
+- Inside iframes, input uses page events (not the debugger), and element screenshots aren't supported.
+- `network` in Firefox and Safari sees fetch and XHR calls fully; other resources (images, scripts) without bodies.
+- Uploads: 25 MB per call.
 - Only one browser is connected at a time: the last one to connect takes over until you press Connect in the other.
 
 ## Test

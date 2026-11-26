@@ -119,6 +119,16 @@ The extension opens its setup page when you add it. If you closed it, click the 
 
 Click **Get token**. The status should turn green: **Connected**.
 
+If it says **Waiting for approval** and shows a 6-digit code, Remora was approved before (an earlier install, or
+another browser). That's a safety check: another extension could ask for the same thing. In a terminal in the
+Remora folder run `node setup/pair.mjs`, check the code listed there is the one in the popup, then:
+
+```
+node setup/pair.mjs approve <code>
+```
+
+Or tell your AI app the code and ask it to approve it.
+
 ## 6. Try it
 
 Restart your AI app (or open a new chat/session), then ask it something like:
@@ -139,13 +149,16 @@ Click the Remora icon for its controls:
 | **Connect automatically when the browser opens** | On (default): every browser start reconnects, even after Disconnect. Off: it starts disconnected until you press Connect. |
 | Settings → **Input method** | **Auto** is best. **Debugger** (Chromium only) gives the most reliable clicks and typing but shows a "started debugging this browser" bar. **Page events** hides that bar; a few sites ignore its clicks. |
 | Settings → **Port**, **Bridge token** | Only for unusual setups; Get token fills in the token. |
+| **Put the AI's tabs in a "Remora" tab group** | On by default where the browser has tab groups (not Opera or Safari). |
 | Settings → **Theme** | Looks only. |
 
 The toolbar badge shows the state: **ON** connected, **…** waiting for the bridge, **KEY** needs Get token.
 
 What the AI can do: list, open, switch and close tabs; read pages; click, type, press keys, scroll, hover and fill
-forms; take screenshots; read the page's console; run JavaScript in a page; wait for something to appear; answer
-pop-ups like "Are you sure?". It can't open the browser's own pages (settings, extensions, the web stores).
+forms; drag things; upload files you name; take screenshots; read the page's console and network requests; run
+JavaScript in a page; wait for something to appear; answer pop-ups like "Are you sure?"; work inside embedded frames.
+The tabs it opens go in a "Remora" tab group (where your browser has them; switch it off in the popup), so you can
+see them and close them together. It can't open the browser's own pages (settings, extensions, the web stores).
 
 Keep in mind it acts as you, on sites where you're signed in. Disconnect when you don't want it to.
 
@@ -161,6 +174,7 @@ do if not.
 | **Wrong token** | The keys changed: click **Get token** again. |
 | **Taken over elsewhere** | Another browser or profile connected after this one. Only one is connected at a time; press **Connect** here to take it back. |
 | **Disconnected** | You pressed Disconnect: press **Connect**. |
+| **Waiting for approval** | Approve the code it shows: `node setup/pair.mjs approve <code>` (step 5). |
 
 | Your AI app says | Do this |
 |---|---|
@@ -183,3 +197,8 @@ do if not.
 3. Stop the always-on bridge (end the `node` process running `index.mjs --daemon`), and remove it from your startup
    items if you added it.
 4. Delete the `.remora` folder in your home directory.
+
+## Which extensions can connect
+
+`node setup/pair.mjs` lists the extensions you approved and any waiting for approval. `node setup/pair.mjs forget
+<origin>` removes one (it's disconnected at once). Remora's privacy policy: [PRIVACY.md](../PRIVACY.md).

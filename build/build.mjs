@@ -26,7 +26,9 @@ const targets = {
       // Firefox MV3 has no extension service workers; it runs background scripts as an event page.
       background: { scripts: ["background.js"], type: "module" },
       content_security_policy: LOCAL_WS_CSP,
-      browser_specific_settings: { gecko: { id: "remora@xore.dev", strict_min_version: "128.0" } },
+      // Firefox 140+ asks add-ons to declare data they send out. Remora sends nothing to its developer or
+      // any third party: only to the bridge on the user's own computer (docs/store-listing.md).
+      browser_specific_settings: { gecko: { id: "remora@xore.dev", strict_min_version: "128.0", data_collection_permissions: { required: ["none"] } } },
     };
   },
   safari: (m) => {
