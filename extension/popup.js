@@ -7,9 +7,12 @@ const LABELS = {
 };
 const ALL_SITES = { origins: ["<all_urls>"] };
 let enabled = true;
+let status = "";
 
 function render(s) {
   if (!s) return;
+  status = s.status;
+  renderToggle();
   $("dot").className = "dot " + s.status;
   $("status").textContent = LABELS[s.status] || s.status;
   $("detail").textContent = s.detail || "";
@@ -20,9 +23,11 @@ function render(s) {
   }
 }
 
+// Taken over by another browser: Connect takes it back (the setting is still "enabled").
+const offNow = () => !enabled || status === "replaced";
 function renderToggle() {
-  $("toggle").textContent = enabled ? "Disconnect" : "Connect";
-  $("toggle").className = enabled ? "disconnect" : "connect";
+  $("toggle").textContent = offNow() ? "Connect" : "Disconnect";
+  $("toggle").className = offNow() ? "connect" : "disconnect";
 }
 
 // The command that copies the token depends on the OS, not the browser.
@@ -97,6 +102,7 @@ $("grant").onclick = async () => {
 $("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
 
 $("toggle").onclick = async () => {
+  if (enabled && status === "replaced") return api.runtime.sendMessage({ type: "reconnect" });
   enabled = !enabled;
   renderToggle();
   await api.runtime.sendMessage({ type: "setEnabled", enabled });

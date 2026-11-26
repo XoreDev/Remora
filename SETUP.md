@@ -12,7 +12,7 @@ AI app ──MCP (stdio)──▶ server/index.mjs ──ws://127.0.0.1:17345─
 ```
 
 Below, `<BRIDGE>` is the absolute path of the folder that holds this file. Use forward slashes in config files,
-on Windows too.
+on Windows too. A person setting it up by hand should read [docs/manual-setup.md](docs/manual-setup.md) instead.
 
 ---
 
@@ -48,8 +48,9 @@ by itself.
 
 ## 4. Register the MCP server with the user's AI app
 
-Ask which apps they use if it isn't obvious. Register under the name `remora` (keep an existing entry if one
-already points at `<BRIDGE>/server/index.mjs`, whatever its name). Command: `node`, args: `["<BRIDGE>/server/index.mjs"]`.
+Register it with the app you're running in. Ask whether they use other AI apps too, and register those they name.
+Use the name `remora` (keep an existing entry if one already points at `<BRIDGE>/server/index.mjs`, whatever its
+name). Command: `node`, args: `["<BRIDGE>/server/index.mjs"]`.
 
 | App | How |
 |---|---|
@@ -77,75 +78,94 @@ Start it detached so the browser can connect before any AI session runs:
 If one is already running with the same or newer code, the new copy exits by itself. Check
 `~/.remora/daemon.log` for `hub listening on 127.0.0.1:17345`.
 
-Optional: if the user wants it to start with the computer, ask first, then add a login item (Windows: a shortcut in
-`shell:startup` running the command above; macOS: a LaunchAgent; Linux: a systemd user service).
+Then ask: "Start the bridge when the computer starts?" Only on a yes, add a login item:
 
-## 6. Pick the browser and its build
+- Windows: a shortcut in the Startup folder:
+  ```powershell
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\Remora bridge.lnk")
+  $s.TargetPath = (Get-Command node).Source; $s.Arguments = '"<BRIDGE>/server/index.mjs" --daemon'; $s.WindowStyle = 7; $s.Save()
+  ```
+- macOS: a LaunchAgent in `~/Library/LaunchAgents/dev.remora.bridge.plist` running `node <BRIDGE>/server/index.mjs --daemon`
+  with `RunAtLoad` true, then `launchctl load` it.
+- Linux: a systemd user service (`~/.config/systemd/user/remora.service`, `ExecStart=node <BRIDGE>/server/index.mjs --daemon`),
+  then `systemctl --user enable --now remora`.
 
-Ask which browser they use day to day (the one with their sign-ins).
+## 6. Find the user's browsers and ask which one
 
-| Browser | Load this folder | Extensions page |
-|---|---|---|
-| Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc | `<BRIDGE>/extension` | `chrome://extensions`, `edge://extensions`, `brave://extensions`, `vivaldi://extensions`, `opera://extensions` |
-| Firefox 128+ | `<BRIDGE>/dist/firefox` (run `node <BRIDGE>/build/build.mjs firefox` first) | `about:debugging#/runtime/this-firefox` |
-| Safari | macOS only, see step 7c | |
+Run `node <BRIDGE>/setup/browsers.mjs`. It prints the installed browsers as JSON, the default one first:
+`id`, `name`, `engine` (chromium, firefox or safari), `isDefault`, `extensionsPage`, `loadFolder`.
+
+Show the user a short numbered list of the names, mark the default, and ask which browser Remora should go in
+(the one with their sign-ins is usually best). Don't pick for them unless only one is installed.
+
+- More than one is fine (repeat steps 7 and 8 for each), but only one is connected at a time: the browser that
+  connected last takes over, and the other one's popup shows "Taken over elsewhere" until they press Connect there.
+- Firefox: tell them before you start that, until the add-on is signed, Firefox removes it at every restart.
+- Safari: only on a Mac with Xcode and Safari 16.4 or newer.
+- Not in the list (a portable browser, say): ask for its name, and use the Chromium steps for any browser built
+  on Chromium.
 
 ## 7. Load the extension (USER)
 
-Copy the folder path to the clipboard for them (`Set-Clipboard` on Windows, `pbcopy` on macOS), then give these
-steps, short and numbered.
+Give the steps short and numbered, one browser at a time. You put each thing they need on the clipboard right
+before they need it, so they only ever paste:
 
-### 7a. Chromium browsers
+- `node <BRIDGE>/setup/browsers.mjs --copy page <id>` copies the extensions page address.
+- `node <BRIDGE>/setup/browsers.mjs --copy folder <id>` builds the extension for that browser if needed and copies
+  the folder (Firefox: its `manifest.json`).
 
-1. Open the extensions page from the table above (type it in the address bar).
-2. Turn on **Developer mode** (top right; in Opera it's at the top of the page).
-3. Click **Load unpacked** and pick the folder (paste the copied path into the folder dialog's address bar).
+If the output says `"ok": false`, there's no clipboard tool: show them the `copied` text to copy themselves.
+Browsers don't open their own pages from the command line, so don't try to open them for the user.
+
+### 7a. Chromium browsers (Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc)
+
+1. You: `--copy page <id>`. USER: in that browser, click the address bar, paste, press Enter.
+2. USER: turn on **Developer mode** (a switch at the top right; in Opera and Opera GX it's at the top of the page).
+3. You: `--copy folder <id>`. USER: click **Load unpacked**, click the folder dialog's address bar, paste, press
+   Enter, then **Select Folder**.
+4. USER: pin it: the puzzle-piece icon in the toolbar, then the pin next to Remora.
 
 ### 7b. Firefox
 
-1. Open `about:debugging#/runtime/this-firefox`.
-2. Click **Load Temporary Add-on…** and pick `<BRIDGE>/dist/firefox/manifest.json`.
-3. In the tab it opens, click **Allow access to all sites**.
-
-Tell them: Firefox removes temporary add-ons when it closes, so this step comes back after every restart until the
-add-on is signed and published.
+1. You: `--copy page firefox`. USER: paste it into the address bar, press Enter.
+2. You: `--copy folder firefox`. USER: click **Load Temporary Add-on…**, paste the path into the file dialog, press Enter.
+3. USER: in the setup tab that opens, click **Allow access to all sites**.
 
 ### 7c. Safari (Mac with Xcode, Safari 16.4 or newer)
 
-1. You run: `xcrun safari-web-extension-converter <BRIDGE>/dist/safari --macos-only` (after `node <BRIDGE>/build/build.mjs safari`).
-2. USER: build and run the app in Xcode, then in Safari: Settings → Advanced → **Show features for web developers**,
-   Develop → **Allow Unsigned Extensions**, and turn the extension on in Settings → Extensions.
-3. USER: in Settings → Extensions → Remora → **Edit Websites…**, set **Other Websites** to **Allow**. Safari grants
-   site access one site at a time otherwise. Without it, the agent can't read or click pages, and tab titles and URLs
-   come back empty.
+1. You run: `node <BRIDGE>/build/build.mjs safari`, then
+   `xcrun safari-web-extension-converter <BRIDGE>/dist/safari --macos-only --app-name Remora --bundle-identifier dev.remora.Remora --no-open --no-prompt --project-location <BRIDGE>/dist/safari-app`.
+2. You run: `xcodebuild -list -project <BRIDGE>/dist/safari-app/Remora/Remora.xcodeproj` to see the scheme name, then
+   `xcodebuild -project <BRIDGE>/dist/safari-app/Remora/Remora.xcodeproj -scheme <scheme> -configuration Debug build`
+   (or tell the user to open the project in Xcode and press Run). Open the built `Remora.app` once.
+3. USER, in Safari: Settings → Advanced → **Show features for web developers**; Develop → **Allow Unsigned
+   Extensions** (asks for their password); Settings → Extensions → turn **Remora** on.
+4. USER: Settings → Extensions → Remora → **Edit Websites…** → set **Other Websites** to **Allow**. Otherwise Safari
+   asks site by site, and the agent can't read or click a page until it's allowed.
 
-Safari turns unsigned extensions off at every launch.
+Safari turns unsigned extensions off at every launch: step 3's Allow Unsigned Extensions comes back each time.
 
 ## 8. Pair (USER, one click)
 
-On first install the extension opens its settings in a new tab. If it didn't, they click the extension's toolbar
-icon (pin it from the puzzle-piece menu).
+On first install the extension opens its setup page in a new tab. If it didn't, they click the toolbar icon.
 
 They click **Get token**. The status turns **Connected**.
 
-- **Waiting for bridge**: the daemon from step 5 isn't running. Start it again.
+- **Waiting for bridge** or **The bridge didn't answer**: the bridge from step 5 isn't running. Start it again.
 - **Wrong token**: the keys in `~/.remora` changed. Click **Get token** again.
 
 ## 9. Check it works
 
-The MCP tools only appear in a new session of the AI app, so first check from the shell. In `<BRIDGE>/server`:
+Run `node <BRIDGE>/setup/check.mjs`. It prints JSON and exits 0 when a browser is connected (`"ok": true`, with
+the browser and extension version). Otherwise it names the problem and the step that fixes it.
 
-```
-node -e "const W=require('ws'),fs=require('fs'),os=require('os'),p=require('path');const s=new W('ws://127.0.0.1:17345');s.on('open',()=>s.send(JSON.stringify({type:'hello',role:'client',token:fs.readFileSync(p.join(os.homedir(),'.remora','token'),'utf8').trim()})));s.on('message',r=>{const m=JSON.parse(r);if(m.type==='welcome')return s.send(JSON.stringify({id:1,method:'__status'}));if(m.id===1){console.log(JSON.stringify(m.result));process.exit(0)}});s.on('error',()=>{console.log('bridge not running');process.exit(1)});setTimeout(()=>{console.log('no answer');process.exit(1)},5000)"
-```
-
-Pass: the output shows the extension connected (its browser and version). Then tell the user to restart their AI
-app (or open a new session) and ask it to call the `status` tool, or try "list my open tabs".
+The MCP tools only appear in a new session of the AI app. Tell the user to restart the app (or open a new
+session) and ask it to "list my open tabs".
 
 ## 10. Finish
 
 Tell the user in two or three lines: which app it's registered in, which browser is connected, and what they'll need
-to redo (Firefox and Safari: after every browser restart).
+to redo (Firefox: load it again after every restart; Safari: Allow Unsigned Extensions after every launch).
 
 ---
 
@@ -153,13 +173,21 @@ to redo (Firefox and Safari: after every browser restart).
 
 - Don't change browser settings, flags or profiles yourself, and don't use screen control to click Developer mode or
   Load unpacked for the user. Those are theirs to click.
+- Don't launch browsers with `--load-extension` or a separate profile as a shortcut: the extension must go into the
+  profile the user actually uses, with their sign-ins.
 - Never print, paste or upload the token. It stays in `~/.remora/`.
-- Don't install anything (Node, pnpm, browsers) without the user's OK.
+- Don't install anything (Node, pnpm, browsers, login items) without the user's OK.
 - If a step fails, say exactly which step, the error line, and what you'll try next. Don't skip to the end.
+
+## Update
+
+1. Get the new version of the folder (for example `git pull`), then step 2 again.
+2. The next AI session or `--daemon` start takes over with the new code by itself.
+3. USER: on the extensions page, click the reload icon on Remora (Firefox: Reload on `about:debugging`).
 
 ## Uninstall
 
 1. Remove the extension on the browser's extensions page (USER).
 2. Remove the `remora` entry from each AI app's config (`claude mcp remove remora --scope user` for Claude Code).
-3. Stop the daemon: end the `node … index.mjs --daemon` process.
+3. Stop the bridge: end the `node … index.mjs --daemon` process, and remove the login item if step 5 added one.
 4. Delete `~/.remora/` to remove the keys and pairing history.

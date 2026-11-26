@@ -143,7 +143,7 @@ try {
     execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='firefox.exe'\\" | ? { $_.CommandLine -like '*${path.basename(PROFILE)}*' } | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`, { stdio: "ignore" });
   } catch {}
   await sleep(1000);
-  fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  try { fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); } catch (e) { console.log(`(left the temp profile behind: ${e.code})`); }
   cleanupKeys();
   console.log(results.failures ? `\n${results.failures} failure(s)` : "\nALL PASSED");
   process.exit(results.failures ? 1 : 0);

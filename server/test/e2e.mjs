@@ -179,6 +179,25 @@ try {
   });
   check("web-page origin refused", webOrigin === "refused");
 
+  // --- a second browser taking over: this one stays off until Connect (no stealing it back every retry)
+  const other = await new Promise((resolve) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin: "chrome-extension://otherbrowserprofile" });
+    s.on("open", () => s.send(JSON.stringify({ type: "hello", role: "extension", token: extToken(), browser: "other-browser" })));
+    s.on("message", (raw) => JSON.parse(raw).type === "welcome" && resolve(s));
+    s.on("error", () => resolve(null));
+  });
+  await sleep(1000);
+  await swEval("remoraAutoConnect()");
+  await sleep(2000);
+  const takenState = await swEval("remoraState().status");
+  const holder = JSON.parse(textOf(await call(hub, "status"))).extension?.browser;
+  check("taken over by another browser: retries don't take it back", !!other && takenState === "replaced" && holder === "other-browser", `popup=${takenState} holder=${holder}`);
+  await swEval("remoraReconnect()");
+  let back;
+  for (let i = 0; i < 20; i++) { back = JSON.parse(textOf(await call(hub, "status"))); if (back.extension?.browser === "chromium") break; await sleep(250); }
+  check("Connect takes it back", back.extension?.browser === "chromium" && (await swEval("remoraState().status")) === "connected");
+  other?.close();
+
   // --- Disconnect stays off until Connect
   const connectedAt = JSON.parse(textOf(await call(hub, "status"))).extension.connectedAt;
   await swEval("chrome.storage.local.set({ enabled: false })");

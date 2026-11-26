@@ -1,0 +1,185 @@
+# Setting up Remora by hand
+
+Remora lets an AI app (Claude Code, Claude Desktop, Codex, Cursor, …) read and use the tabs in the browser you
+already use, with your sign-ins. It has two parts that talk over a private connection on your own computer:
+
+- **the bridge**, a small Node.js program the AI app starts, and
+- **the extension**, which you add to your browser.
+
+Nothing goes over the internet: the extension only talks to `127.0.0.1` (your own computer), and only with a key
+that lives in a folder in your home directory.
+
+Would you rather have your AI app do it? Tell it "set up Remora using SETUP.md in this folder". It does everything
+except the few clicks a browser keeps for you, and tells you when it's your turn.
+
+About 10 minutes. You need:
+
+- Windows, macOS or Linux
+- [Node.js](https://nodejs.org) 20 or newer (check with `node --version`)
+- one of: Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Firefox 128+, or Safari 16.4+ (Mac with Xcode)
+
+In the commands below, replace `<BRIDGE>` with the full path of the Remora folder, for example
+`C:/Users/you/Remora` or `/Users/you/Remora`.
+
+---
+
+## 1. Install the bridge
+
+Open a terminal in the `server` folder inside Remora and run:
+
+```
+npm install
+```
+
+(`pnpm install` works too.) Then create your keys:
+
+```
+node index.mjs --print-token
+```
+
+It prints a long code. You don't need to copy it: the extension gets its own key in step 5. Keep it private.
+
+## 2. Connect your AI app
+
+Pick the app you use.
+
+**Claude Code**: run
+
+```
+claude mcp add remora --scope user -- node <BRIDGE>/server/index.mjs
+```
+
+**Claude Desktop**: open Settings → Developer → Edit Config, and add this inside `"mcpServers"` (create that
+section if it's missing), then restart Claude Desktop:
+
+```json
+"remora": { "command": "node", "args": ["<BRIDGE>/server/index.mjs"] }
+```
+
+**Codex**: add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.remora]
+command = "node"
+args = ["<BRIDGE>/server/index.mjs"]
+```
+
+**Cursor**: Settings → MCP → Add new server, or add the same JSON as Claude Desktop to `~/.cursor/mcp.json`.
+
+**Anything else that supports MCP**: command `node`, argument `<BRIDGE>/server/index.mjs`, transport stdio.
+
+## 3. Start the bridge
+
+The AI app starts the bridge whenever it runs. To let the browser connect even while no AI app is open, also start
+the always-on copy:
+
+- Windows (PowerShell): `Start-Process node -ArgumentList '<BRIDGE>/server/index.mjs','--daemon' -WindowStyle Hidden`
+- macOS / Linux: `nohup node <BRIDGE>/server/index.mjs --daemon >/dev/null 2>&1 &`
+
+To start it with your computer, see step 5 of [SETUP.md](../SETUP.md).
+
+## 4. Add the extension to your browser
+
+### Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc
+
+1. Type the extensions page into the address bar:
+   `chrome://extensions`, `edge://extensions`, `brave://extensions`, `vivaldi://extensions`, `opera://extensions`
+   (Opera and Opera GX) or `arc://extensions`.
+2. Turn on **Developer mode** (top right; in Opera it's at the top of the page).
+3. Click **Load unpacked** and choose the `extension` folder inside Remora.
+4. Pin it so the icon stays in the toolbar: click the puzzle-piece icon, then the pin next to **Remora**.
+
+### Firefox
+
+1. In the Remora folder, run `node build/build.mjs firefox`.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on…** and choose `dist/firefox/manifest.json` inside Remora.
+4. In the tab that opens, click **Allow access to all sites**.
+
+Firefox removes temporary add-ons when it closes, so you'll repeat this after each restart until Remora is
+published on Firefox Add-ons.
+
+### Safari (Mac)
+
+1. Install Xcode from the App Store.
+2. In the Remora folder, run `node build/build.mjs safari`, then
+   `xcrun safari-web-extension-converter dist/safari --macos-only --app-name Remora --project-location dist/safari-app`.
+   Xcode opens the project. Press **Run** (▶).
+3. In Safari: Settings → Advanced → turn on **Show features for web developers**. Then Develop menu →
+   **Allow Unsigned Extensions**.
+4. Settings → Extensions → turn on **Remora**.
+5. Still there, click **Edit Websites…** and set **Other Websites** to **Allow**. Otherwise Safari asks on every
+   site, and your AI can't use a page until you say yes.
+
+Safari turns unsigned extensions off every time it starts, so step 3's Allow Unsigned Extensions comes back each time.
+
+## 5. Pair it (one click)
+
+The extension opens its setup page when you add it. If you closed it, click the Remora icon in the toolbar.
+
+Click **Get token**. The status should turn green: **Connected**.
+
+## 6. Try it
+
+Restart your AI app (or open a new chat/session), then ask it something like:
+
+- "List my open tabs."
+- "Open example.com and tell me what's on the page."
+- "Fill in the search box on this page with 'running shoes' and press Enter."
+
+---
+
+## Using it
+
+Click the Remora icon for its controls:
+
+| Control | What it does |
+|---|---|
+| **Disconnect / Connect** | Cuts the AI off from this browser, or lets it back in. Disconnect stays off after a browser restart. |
+| **Connect automatically when the browser opens** | On (default): every browser start reconnects, even after Disconnect. Off: it starts disconnected until you press Connect. |
+| Settings → **Input method** | **Auto** is best. **Debugger** (Chromium only) gives the most reliable clicks and typing but shows a "started debugging this browser" bar. **Page events** hides that bar; a few sites ignore its clicks. |
+| Settings → **Port**, **Bridge token** | Only for unusual setups; Get token fills in the token. |
+| Settings → **Theme** | Looks only. |
+
+The toolbar badge shows the state: **ON** connected, **…** waiting for the bridge, **KEY** needs Get token.
+
+What the AI can do: list, open, switch and close tabs; read pages; click, type, press keys, scroll, hover and fill
+forms; take screenshots; read the page's console; run JavaScript in a page; wait for something to appear; answer
+pop-ups like "Are you sure?". It can't open the browser's own pages (settings, extensions, the web stores).
+
+Keep in mind it acts as you, on sites where you're signed in. Disconnect when you don't want it to.
+
+## When something's wrong
+
+Run `node <BRIDGE>/setup/check.mjs`. It says whether the bridge is running and a browser is connected, and what to
+do if not.
+
+| The popup says | Do this |
+|---|---|
+| **Waiting for bridge** | The bridge isn't running: start it (step 3) or open your AI app. |
+| **Token needed** | Click **Get token**. |
+| **Wrong token** | The keys changed: click **Get token** again. |
+| **Taken over elsewhere** | Another browser or profile connected after this one. Only one is connected at a time; press **Connect** here to take it back. |
+| **Disconnected** | You pressed Disconnect: press **Connect**. |
+
+| Your AI app says | Do this |
+|---|---|
+| It has no browser tools | Restart the app after step 2. In Claude Code, `claude mcp list` should show `remora`. |
+| "The browser extension is not connected" | Check the popup (table above). |
+| "Remora isn't allowed on this site" | Firefox: click **Allow access to all sites** in the popup. Safari: step 4.5 above. |
+| "Cannot control browser-internal page" | It's on a settings page or a web store; go to a normal website. |
+| After moving or renaming the Remora folder: `Cannot find package` | Run `npm install` in `server` again, and load the extension again from its new place. |
+
+## Updating
+
+1. Replace the Remora folder with the new version (or `git pull`), then run `npm install` in `server` again.
+2. On your browser's extensions page, click the reload icon on Remora (Firefox: **Reload** on `about:debugging`).
+3. Restart your AI app.
+
+## Removing it
+
+1. Remove Remora on your browser's extensions page.
+2. Remove `remora` from your AI app's settings (Claude Code: `claude mcp remove remora --scope user`).
+3. Stop the always-on bridge (end the `node` process running `index.mjs --daemon`), and remove it from your startup
+   items if you added it.
+4. Delete the `.remora` folder in your home directory.

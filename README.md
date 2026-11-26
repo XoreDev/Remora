@@ -53,18 +53,12 @@ recorded in `~/.remora/paired.json` and shown by the `status` tool. To reset eve
 
 `node build/build.mjs` writes `dist/chromium`, `dist/firefox`, `dist/safari` (or name one target).
 
-## One-time setup
+## Setup
 
-1. `cd server; pnpm install`.
-2. Load the extension:
-   - Chromium browsers: extensions page → Developer mode → **Load unpacked** → `extension` (or `dist/chromium`).
-   - Firefox: `about:debugging` → This Firefox → **Load Temporary Add-on** → `dist/firefox/manifest.json`.
-     Then open the popup and press **Allow access to all sites**.
-   - Safari: on a Mac, `xcrun safari-web-extension-converter dist/safari --macos-only`, build the app in Xcode,
-     then Safari → Settings → Advanced → show Develop menu → Develop → **Allow Unsigned Extensions**.
-3. Register the MCP server with your client (Claude Code: in `~/.claude.json`) and start it, so the bridge is running.
-4. Click the extension's toolbar icon and press **Get token**. It connects right away (the popup shows **Connected**).
-   No terminal needed. If you'd rather paste it by hand, the popup's Settings shows the copy command for your OS.
+- **Let your AI do it:** tell it "set up Remora using SETUP.md". It finds your browsers, asks which one you want,
+  and does everything except the few clicks the browser keeps for you (it puts what you need on your clipboard).
+- **By hand:** [docs/manual-setup.md](docs/manual-setup.md), about 10 minutes.
+- **Check it:** `node setup/check.mjs` says whether the bridge is running and a browser is connected.
 
 ## Always-on mode
 
@@ -124,8 +118,10 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 ## Limits
 
 - Browser-internal pages (`chrome://`, `about:`, extension stores) can't be controlled.
-- `read_page` covers the top frame only (no iframes yet).
-- No network-request capture yet.
+- Iframes: `read_page` and `find` cover the top frame only, and say how many iframes they left out.
+- File inputs are listed, but there's no upload tool yet.
+- No drag and drop, and no network-request capture yet.
+- Only one browser is connected at a time: the last one to connect takes over until you press Connect in the other.
 
 ## Test
 

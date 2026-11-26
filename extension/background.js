@@ -48,12 +48,23 @@ function scheduleReconnect(ms = 3000) {
   reconnectTimer = setTimeout(connect, ms);
 }
 
-async function connect() {
+// Taken over by another browser or profile: stay off until the user presses Connect here, or the two
+// would take the connection from each other on every retry. Kept in storage.session so a restarted
+// service worker remembers it; a browser restart clears it.
+const REPLACED_DETAIL = "Another browser or profile connected after this one. Press Connect to use this one.";
+async function wasReplaced() {
+  return !!(await api.storage.session?.get("replaced").catch(() => null))?.replaced;
+}
+
+async function connect({ manual = false } = {}) {
   clearTimeout(reconnectTimer);
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-  // Several connect() calls can overlap while getConfig() is pending (e.g. Reconnect pressed
-  // repeatedly). Only the newest may open a socket, or a stale one can replace it on the server.
+  // Several connect() calls can overlap while storage reads are pending (e.g. Reconnect pressed
+  // repeatedly, or browser start and a settings change together). Only the newest may go on to open a
+  // socket, or a stale one can replace it on the server or leave the state at "connecting".
   const gen = ++connectGen;
+  if (manual) await api.storage.session?.remove("replaced").catch(() => {});
+  else if (await wasReplaced()) return gen === connectGen && setState("replaced", REPLACED_DETAIL);
   const { token, port, enabled } = await getConfig();
   if (gen !== connectGen) return;
   if (!enabled) return setState("off", "Press Connect to let your AI agent control this browser");
@@ -100,7 +111,10 @@ async function connect() {
     clearInterval(pingTimer);
     ws = null;
     if (ev.code === 4001) return setState("bad-token", "Token rejected by the bridge server");
-    if (ev.code === 4002) return setState("replaced", "Another browser window/profile took over the bridge");
+    if (ev.code === 4002) {
+      api.storage.session?.set({ replaced: true }).catch(() => {});
+      return setState("replaced", REPLACED_DETAIL);
+    }
     setState("waiting", "Bridge not running yet. Retrying automatically.");
     scheduleReconnect(retryDelay);
     retryDelay = Math.min(retryDelay * 2, MAX_RETRY);
@@ -144,7 +158,7 @@ function reconnect() {
   clearTimeout(reconnectTimer);
   retryDelay = 1000;
   old?.close(1000, "client disconnect");
-  connect();
+  connect({ manual: true });
 }
 api.storage.onChanged.addListener((changes) => {
   if (CONFIG_KEYS.some((k) => k in changes)) reconnect();
@@ -192,6 +206,7 @@ async function pair() {
 
 // Debug hooks (reachable from the background console / e2e test).
 self.remoraReconnect = reconnect;
+self.remoraAutoConnect = () => connect(); // what the retry alarm does
 self.remoraState = () => state;
 // Without storage.session (older browsers) only onStartup marks a new browser session.
 (api.storage.session ? applyStartupPolicy() : Promise.resolve()).catch(() => {}).finally(connect);
