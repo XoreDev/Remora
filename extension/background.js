@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { snapshotPage, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
 import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
@@ -276,13 +276,16 @@ const tabInfo = (t) => t && ({ tabId: t.id, windowId: t.windowId, active: t.acti
 let stage = "";
 // Every page call is bounded: a background tab the browser froze (or a page stuck in a dialog)
 // never answers, and that must not hang the command.
-async function inject(tabId, func, args = [], world, limitMs = 10_000) {
+// `where` is a tab id, or { tabId, frameId } for an iframe (see at()).
+async function inject(where, func, args = [], world, limitMs = 10_000) {
   stage = `page script ${func.name}`;
+  const { tabId, frameId = 0 } = typeof where === "object" ? where : { tabId: where };
   if (dialogs.has(tabId)) throw new Error(dialogText(dialogs.get(tabId)));
   let timer;
   try {
+    const target = frameId ? { tabId, frameIds: [frameId] } : { tabId };
     const [r] = await Promise.race([
-      api.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) }),
+      api.scripting.executeScript({ target, func, args, ...(world ? { world } : {}) }),
       new Promise((_, rej) => {
         timer = setTimeout(() => rej(new Error(`the page didn't respond within ${limitMs / 1000}s (the browser may have frozen this background tab; bringing it to the front wakes it)`)), limitMs);
       }),
@@ -309,6 +312,64 @@ function siteAccessHint(e) {
 
 const normRef = (r) => String(r).replace(/^ref_/, "");
 
+// ------------------------------------------------------------------ iframes
+// Elements inside an iframe have refs like "3.12": frame 3, element 12 there. A tab object for such a
+// ref carries frameId, and at(tab) is what inject() takes. Input inside frames always uses page events:
+// debugger coordinates are for the whole page, and a cross-origin frame can't tell us where it sits.
+const at = (tab) => (tab.frameId ? { tabId: tab.id, frameId: tab.frameId } : tab.id);
+// Browsers' frame ids can be huge (Firefox: 19327352834), so refs use a short number per tab instead.
+const frameAliases = new Map(); // tabId -> { toAlias, toReal, next }
+function aliasOf(tabId, frameId) {
+  let a = frameAliases.get(tabId);
+  if (!a) frameAliases.set(tabId, (a = { toAlias: new Map(), toReal: new Map(), next: 1 }));
+  if (!a.toAlias.has(frameId)) { const n = a.next++; a.toAlias.set(frameId, n); a.toReal.set(n, frameId); }
+  return a.toAlias.get(frameId);
+}
+const realFrame = (tabId, alias) => frameAliases.get(tabId)?.toReal.get(alias) ?? alias;
+api.tabs.onRemoved.addListener((id) => frameAliases.delete(id));
+function splitRef(ref) {
+  const m = normRef(ref).match(/^(\d+)\.(\d+)$/);
+  return m ? { frameId: Number(m[1]), ref: m[2] } : { frameId: 0, ref: normRef(ref) };
+}
+// The tab (for that frame) and the frame-local ref.
+function refTab(tab, ref) {
+  if (ref == null) return { tab, ref };
+  const p = splitRef(ref);
+  return { tab: p.frameId ? { ...tab, frameId: realFrame(tab.id, p.frameId) } : tab, ref: p.ref };
+}
+const lbl = (tab, ref) => `${tab.frameId ? aliasOf(tab.id, tab.frameId) + "." : ""}${normRef(ref)}`;
+const prefixRefs = (text, frameId) => text.replace(/^\[(\d+)\]/gm, `[${frameId}.$1]`);
+
+// read_page/find over the top page and the iframes that are on screen (every iframe for scope "page").
+async function snapshotFrames(tab, opts) {
+  const top = await inject(at(tab), snapshotPage, [opts]);
+  if (opts.mode === "diff") return top; // diffs cover the top page
+  let probes = [];
+  try {
+    probes = await timeout(api.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: frameProbe }), 3000);
+  } catch { return top; }
+  const frames = probes.filter((p) => p.frameId && p.result);
+  const shown = frames.filter((p) => p.result.visible || opts.scope === "page");
+  const parts = [top];
+  let budget = Math.max(2000, (opts.maxChars || 12000) / 2);
+  for (const p of shown) {
+    const out = await timeout(inject({ tabId: tab.id, frameId: p.frameId }, snapshotPage, [{ ...opts, maxChars: Math.min(budget, 6000) }]), 3000).catch(() => null);
+    if (!out) continue;
+    const body = out.split("\n").slice(2).filter((l) => !/^No (visible elements|elements match)/.test(l));
+    if (!body.length) continue;
+    const alias = aliasOf(tab.id, p.frameId);
+    const text = prefixRefs(body.join("\n"), alias);
+    parts.push(`iframe ${alias} ${shortUrl(p.result.url)}:\n${text}`);
+    budget -= text.length;
+    if (budget <= 0) break;
+  }
+  const hidden = frames.length - shown.length;
+  if (hidden) parts.push(`${hidden} iframe(s) off screen or hidden (scope "page" includes them)`);
+  // A query that only matched inside a frame: drop the top page's "no match" line.
+  if (opts.query && parts.length > 1 && /No elements match/.test(top)) parts[0] = top.replace(/\nNo elements match "[^"]*"\./, "");
+  return parts.join("\n");
+}
+
 // auto: the debugger for the tab the user is looking at; page events for background tabs and
 // minimized windows, where debugger input waits on rendering that doesn't happen (seconds, or a hang).
 async function pickDriver(requested, tab) {
@@ -327,12 +388,15 @@ async function pickDriver(requested, tab) {
   return "cdp";
 }
 
-// The tab plus the driver for it (attached to the debugger when that's the one).
-async function driverTab(tabId, driver) {
-  const tab = await scriptableTab(tabId);
-  const d = await pickDriver(driver, tab);
-  if (d === "cdp") await attach(tab.id);
-  return { d, tab };
+// The tab plus the driver for it (attached to the debugger when that's the one). With a ref inside an
+// iframe: the tab for that frame, page events, and the frame-local ref.
+async function driverTab(tabId, driver, ref, frameId = 0) {
+  const t = await scriptableTab(tabId);
+  const r = refTab(frameId ? { ...t, frameId } : t, ref);
+  if (r.tab.frameId) return { d: "dom", tab: r.tab, ref: r.ref };
+  const d = await pickDriver(driver, t);
+  if (d === "cdp") await attach(t.id);
+  return { d, tab: t, ref: r.ref };
 }
 
 const MOD_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
@@ -348,7 +412,7 @@ const modsObj = (s) => {
 };
 
 async function dom(tab, action, args) {
-  const r = await inject(tab.id, domInput, [action, args]);
+  const r = await inject(at(tab), domInput, [action, args]);
   if (!r?.ok) throw new Error(r?.error || `${action} failed`);
   return r;
 }
@@ -479,9 +543,9 @@ async function armDialogs(tab, d, dialog) {
   if (d === "dom") {
     // Also covers pages that loaded before the hook was registered.
     await api.scripting.executeScript({ target: { tabId: tab.id }, files: ["console-hook.js"], world: "MAIN" }).catch(() => {});
-    await inject(tab.id, (a) => window[Symbol.for("remora.dialog")]?.arm(a), [answer], "MAIN").catch(() => {});
+    await inject(at(tab), (a) => window[Symbol.for("remora.dialog")]?.arm(a), [answer], "MAIN").catch(() => {});
     return async () => {
-      const seen = await timeout(inject(tab.id, () => window[Symbol.for("remora.dialog")]?.take() || [], [], "MAIN"), 2000).catch(() => []);
+      const seen = await timeout(inject(at(tab), () => window[Symbol.for("remora.dialog")]?.take() || [], [], "MAIN"), 2000).catch(() => []);
       return seen.map((s) => `\npage showed ${s.type} "${clip(s.message, 200)}"; answered ${s.answered}` +
         (s.type !== "alert" && !answer ? ' (pass dialog:"accept" to answer OK)' : "")).join("");
     };
@@ -527,7 +591,7 @@ async function controlledTab(tabId) {
 
 async function point(tab, { ref, x, y }) {
   if (ref != null) {
-    const c = await inject(tab.id, refCenter, [normRef(ref), true]);
+    const c = await inject(at(tab), refCenter, [normRef(ref), true]);
     if (!c) throw new Error(`ref ${ref} not found on the page; call read_page or find again`);
     return c;
   }
@@ -600,12 +664,18 @@ function toBase64(buf) {
 // Bounded: a page blocked by an alert() or busy script must not hang the action itself.
 const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("page didn't answer")), ms))]);
 // within: a ref whose pane (e.g. the chat around a message box) the report is limited to.
-const pageState = (tabId, within) => timeout(inject(tabId, snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7, within }]), 4000);
+const pageState = (tab, within) => timeout(inject(at(tab), snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7, within }]), 4000)
+  .then((st) => {
+    if (!st || !tab.frameId) return st;
+    const alias = aliasOf(tab.id, tab.frameId);
+    const pre = (l) => prefixRefs(l, alias);
+    return { ...st, lines: st.lines.map(pre), focus: pre(st.focus || ""), offscreen: st.offscreen.map((r) => `${alias}.${r}`) };
+  });
 
 async function withChanges(tab, changes, run, within = null, { d = HAS_DEBUGGER ? "cdp" : "dom", dialog } = {}) {
   const dialogsAfter = await armDialogs(tab, d, dialog);
   if (changes === false) { const r = await run(); return r + await dialogsAfter(); }
-  const before = await pageState(tab.id, within).catch(() => null);
+  const before = await pageState(tab, within).catch(() => null);
   const created = [];
   const onCreated = (t) => created.push(t);
   api.tabs.onCreated.addListener(onCreated);
@@ -615,16 +685,16 @@ async function withChanges(tab, changes, run, within = null, { d = HAS_DEBUGGER 
     if (dialogs.has(tab.id)) return result + await dialogsAfter(); // the page is frozen until it's answered
     await sleep(80);
     const t = await api.tabs.get(tab.id).catch(() => null);
-    if (t && (t.status === "loading" || (before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
-    else await timeout(inject(tab.id, settle, [120, 700]), 2000).catch(() => {});
+    if (t && (t.status === "loading" || (!tab.frameId && before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
+    else await timeout(inject(at(tab), settle, [120, 700]), 2000).catch(() => {});
   } finally {
     api.tabs.onCreated.removeListener(onCreated);
   }
-  const after = await pageState(tab.id, within).catch(() => null);
+  const after = await pageState(tab, within).catch(() => null);
   const report = describeChanges(before, after, created) + await dialogsAfter();
   // The agent now knows these elements as reported: remember that for the ref check.
   const shown = [...report.matchAll(/^[+~] \[(\d+)\] (\S+) "(.*?)"(?: |$)/gm)].map((m) => [m[1], `${m[2]}|${m[3]}`]);
-  if (shown.length) await timeout(inject(tab.id, rememberSigs, [shown]), 2000).catch(() => {});
+  if (shown.length) await timeout(inject(at(tab), rememberSigs, [shown]), 2000).catch(() => {});
   return result + report;
 }
 
@@ -676,7 +746,7 @@ function hash(s) {
 }
 // Makes sure a ref still points at what the agent saw (see resolveRef in page.js).
 async function checkRef(tab, ref) {
-  const r = await inject(tab.id, resolveRef, [normRef(ref)]);
+  const r = await inject(at(tab), resolveRef, [normRef(ref)]);
   if (!r?.ok) throw new Error(r?.error || `ref ${ref} not found`);
   return { ref: r.ref, note: r.note ? ` (note: ${r.note})` : "" };
 }
@@ -736,7 +806,7 @@ const handlers = {
     const tab = await resolveTab(tabId);
     if (url === "back" || url === "forward") {
       const native = url === "back" ? api.tabs.goBack : api.tabs.goForward;
-      const viaPage = () => inject(tab.id, (dir) => (dir === "back" ? history.back() : history.forward()), [url]);
+      const viaPage = () => inject(at(tab), (dir) => (dir === "back" ? history.back() : history.forward()), [url]);
       // Chromium's back button skips entries a page left without user activation, which is
       // every page driven only by page events. The page's own history.back() doesn't skip them.
       if (native) await native.call(api.tabs, tab.id).catch(viaPage);
@@ -748,17 +818,17 @@ const handlers = {
 
   async get_page_text({ tabId, maxChars = 6000, offset = 0, from = "start" }) {
     const tab = await scriptableTab(tabId);
-    return inject(tab.id, pageText, [maxChars, offset, from === "end"]);
+    return inject(at(tab), pageText, [maxChars, offset, from === "end"]);
   },
 
   async read_page({ tabId, filter = "interactive", scope = "viewport", diff = false, maxChars = 12_000 }) {
     const tab = await scriptableTab(tabId);
-    return inject(tab.id, snapshotPage, [{ filter, scope, maxChars, mode: diff ? "diff" : "text" }]);
+    return snapshotFrames(tab, { filter, scope, maxChars, mode: diff ? "diff" : "text" });
   },
 
   async find({ query, tabId }) {
     const tab = await scriptableTab(tabId);
-    return inject(tab.id, snapshotPage, [{ filter: "all", query, maxChars: 4000, scope: "page" }]);
+    return snapshotFrames(tab, { filter: "all", query, maxChars: 4000, scope: "page" });
   },
 
   async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, force = false, driver }) {
@@ -769,12 +839,13 @@ const handlers = {
       await sleep(300);
     }
     let rect = null;
+    if (ref != null && splitRef(ref).frameId) throw new Error(`Element screenshots inside iframes aren't supported; take a screenshot without ref.`);
     if (ref != null) {
       ({ ref } = await checkRef(tab, ref));
-      rect = await inject(tab.id, refRect, [normRef(ref)]);
+      rect = await inject(at(tab), refRect, [normRef(ref)]);
       if (!rect) throw new Error(`ref ${ref} not found on the page; call read_page or find again`);
     }
-    const vp = await inject(tab.id, viewportInfo);
+    const vp = await inject(at(tab), viewportInfo);
     // Region in viewport CSS px (an element plus a little margin, or the whole viewport).
     const region = rect
       ? (() => {
@@ -828,7 +899,9 @@ const handlers = {
   },
 
   async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes, dialog }) {
-    const { d, tab } = await driverTab(tabId, driver);
+    const dt = await driverTab(tabId, driver, ref);
+    const { d, tab } = dt;
+    ref = dt.ref;
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
     let note = "";
@@ -838,7 +911,7 @@ const handlers = {
       if (ref != null) ({ ref, note } = await checkRef(tab, ref));
       if (d === "dom") {
         const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
-        return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}`;
+        return `clicked ${ref != null ? `[${lbl(tab, ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}`;
       }
       const mods = parseMods(modifiers);
       let p = p0;
@@ -848,7 +921,7 @@ const handlers = {
         for (let attempt = 1; ; attempt++) {
           p = await point(tab, { ref });
           await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
-          const hit = await inject(tab.id, hitCheck, [normRef(ref), p.x, p.y]);
+          const hit = await inject(at(tab), hitCheck, [normRef(ref), p.x, p.y]);
           if (hit?.ok) break;
           if (attempt === 2) throw new Error(`[${normRef(ref)}] keeps moving under the pointer (${hit?.why || "unknown"}); try again or use driver "dom"`);
           ({ ref, note } = await checkRef(tab, ref));
@@ -865,7 +938,9 @@ const handlers = {
   },
 
   async hover({ tabId, ref, x, y, coords, driver, changes }) {
-    const { d, tab } = await driverTab(tabId, driver);
+    const dt = await driverTab(tabId, driver, ref);
+    const { d, tab } = dt;
+    ref = dt.ref;
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
     if (ref != null) ({ ref } = await checkRef(tab, ref));
@@ -885,21 +960,24 @@ const handlers = {
     const tab0 = await scriptableTab(tabId);
     // A prompt() is open: the text is its answer.
     if (dialogs.get(tab0.id)?.type === "prompt") return answerDialog(tab0.id, true, text);
-    const { d, tab } = await driverTab(tab0.id, driver);
+    const dt = await driverTab(tab0.id, driver, ref);
+    const { d, tab } = dt;
+    const full = ref != null ? lbl(tab, dt.ref) : null; // the ref as the agent wrote it
+    ref = dt.ref;
     if (waitReply > 0) {
       // Watch from before sending; our own message is excluded by its text.
-      await timeout(inject(tab.id, watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
-      const sent = await handlers.type({ text, ref, clear, submit, tabId: tab.id, driver: d, changes, dialog });
+      await timeout(inject(at(tab), watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
+      const sent = await handlers.type({ text, ref: full, clear, submit, tabId: tab.id, driver: d, changes, dialog });
       const limit = Math.min(waitReply, 600) * 1000;
       return `${sent}\n${newTextReport(await awaitNewText(tab.id, limit, text), limit, "reply")}`;
     }
     return withChanges(tab, changes, async () => {
       const parts = [];
       if (ref != null) {
-        const r = await handlers.click({ tabId: tab.id, ref, driver: d, changes: false });
-        parts.push(`focused [${r.match(/\[(\d+)\]/)?.[1] ?? normRef(ref)}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
+        const r = await handlers.click({ tabId: tab.id, ref: full, driver: d, changes: false });
+        parts.push(`focused [${r.match(/\[([\d.]+)\]/)?.[1] ?? full}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
       }
-      if (clear) await handlers.key({ tabId: tab.id, keys: "ctrl+a Backspace", driver: d, changes: false });
+      if (clear) await handlers.key({ tabId: tab.id, keys: "ctrl+a Backspace", driver: d, changes: false, frameId: tab.frameId });
       if (d === "dom") {
         const r = await dom(tab, "type", { text });
         parts.push(`typed ${text.length} chars via dom${noteText(r)}`);
@@ -908,14 +986,14 @@ const handlers = {
         parts.push(`typed ${text.length} chars via cdp`);
       }
       if (submit) {
-        await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false });
+        await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false, frameId: tab.frameId });
         parts.push("pressed Enter");
       }
       return parts.join(", ");
     }, ref != null ? normRef(ref) : null, { d, dialog });
   },
 
-  async key({ keys, repeat = 1, tabId, driver, changes, dialog }) {
+  async key({ keys, repeat = 1, tabId, driver, changes, dialog, frameId = 0 }) {
     const tab0 = await scriptableTab(tabId);
     const combos = keys.trim().split(/\s+/);
     // A dialog is open: Enter answers OK, Escape Cancel.
@@ -924,7 +1002,7 @@ const handlers = {
       if (combos.length === 1) return withChanges(tab0, changes, async () => said, null, { d: "cdp" });
       return `${said}\n${await handlers.key({ keys: combos.slice(1).join(" "), repeat, tabId: tab0.id, driver, changes, dialog })}`;
     }
-    const { d, tab } = await driverTab(tab0.id, driver);
+    const { d, tab } = await driverTab(tab0.id, driver, null, frameId);
     return withChanges(tab, changes, async () => {
       if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}`;
       for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
@@ -934,17 +1012,19 @@ const handlers = {
 
   async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, driver }) {
     const tab0 = await scriptableTab(tabId);
-    const where = async () => { const v = await inject(tab0.id, viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
+    const where = async () => { const v = await inject(at(tab0), viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
     if (ref != null) {
-      ({ ref } = await checkRef(tab0, ref));
-      if (!await inject(tab0.id, scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${ref} not found`);
-      return `scrolled [${normRef(ref)}] into view` + await where();
+      const ft = refTab(tab0, ref);
+      ({ ref } = await checkRef(ft.tab, ft.ref));
+      if (!await inject(at(ft.tab), scrollRefIntoView, [normRef(ref)])) throw new Error(`ref ${lbl(ft.tab, ref)} not found`);
+      const v = await inject(at(ft.tab), viewportInfo);
+      return `scrolled [${lbl(ft.tab, ref)}] into view → ${v.scrollY}/${v.height}`;
     }
     const dist = amount * 100;
     const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
     const d = await pickDriver(driver, tab0);
     let p = toCss(tab0, x, y, coords);
-    if (!p) { const vp = await inject(tab0.id, viewportInfo); p = { x: vp.w / 2, y: vp.h / 2 }; }
+    if (!p) { const vp = await inject(at(tab0), viewportInfo); p = { x: vp.w / 2, y: vp.h / 2 }; }
     if (d === "dom") {
       const r = await dom(tab0, "scroll", { x: p.x, y: p.y, dx, dy });
       return `scrolled ${direction} ${amount}${await where()} via dom${noteText(r)}`;
@@ -956,12 +1036,13 @@ const handlers = {
   },
 
   async form_input({ ref, value, tabId, changes }) {
-    const tab = await scriptableTab(tabId);
-    ({ ref } = await checkRef(tab, ref));
+    const ft = refTab(await scriptableTab(tabId), ref);
+    const tab = ft.tab;
+    ({ ref } = await checkRef(tab, ft.ref));
     return withChanges(tab, changes, async () => {
-      const r = await inject(tab.id, setValue, [normRef(ref), value]);
+      const r = await inject(at(tab), setValue, [normRef(ref), value]);
       if (!r?.ok) throw new Error(r?.error || "form_input failed");
-      return `set [${normRef(ref)}]`;
+      return `set [${lbl(tab, ref)}]`;
     });
   },
 
@@ -969,7 +1050,7 @@ const handlers = {
     const d = await pickDriver(driver);
     if (d === "dom") {
       const tab = await scriptableTab(tabId);
-      const r = await inject(tab.id, runUserCode, [code], "MAIN");
+      const r = await inject(at(tab), runUserCode, [code], "MAIN");
       if (!r?.ok) throw new Error(r?.error || "javascript failed");
       return r.undef ? "undefined" : r.value;
     }
@@ -988,7 +1069,7 @@ const handlers = {
     let buf;
     if (d === "dom") {
       const tab = await scriptableTab(tabId);
-      buf = await inject(tab.id, readConsole, [!!clear], "MAIN");
+      buf = await inject(at(tab), readConsole, [!!clear], "MAIN");
       if (buf == null) return "No console capture on this page yet. It starts with the next page load (reload the tab to start it now).";
     } else {
       const tab = await controlledTab(tabId);
@@ -1009,7 +1090,7 @@ const handlers = {
       // New text in the viewport (a reply, a result, an error), returned as it appears.
       const tab = await scriptableTab(tabId);
       const limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
-      await inject(tab.id, watchStart, [], undefined, 3000); // (`timeout` is a parameter here)
+      await inject(at(tab), watchStart, [], undefined, 3000); // (`timeout` is a parameter here)
       return newTextReport(await awaitNewText(tab.id, limit), limit, "new text");
     }
     if (text == null && selector == null && url == null) {
@@ -1025,7 +1106,7 @@ const handlers = {
       const urlOk = url == null || ((t.url || "").includes(url) !== gone);
       let pageOk = true;
       if (urlOk && (text != null || selector != null)) {
-        const r = await inject(tab.id, waitForCondition, [{ text, selector, gone }, 0], undefined, 3000).catch(() => -2); // -2: page navigating
+        const r = await inject(at(tab), waitForCondition, [{ text, selector, gone }, 0], undefined, 3000).catch(() => -2); // -2: page navigating
         pageOk = r >= 0;
       }
       if (urlOk && pageOk) return `ok: ${gone ? "gone" : "found"} ${what} after ${((Date.now() - start) / 1000).toFixed(1)}s`;

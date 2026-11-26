@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -132,6 +132,7 @@ try {
   check("a non-extension program can't pair", pairNoOrigin === 4004, `result ${pairNoOrigin}`);
 
   await dialogSuite(hub, WEB_PORT, "cdp");
+  await frameSuite(hub, WEB_PORT, "cdp");
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);
@@ -235,7 +236,11 @@ try {
   check("the extension shows the same code while it waits", !!waiting && shown.includes('"approval"') && shown.includes(waiting.code), shown);
   await pairingCall({ action: "approve", code: waiting?.code });
   let backOn;
-  for (let i = 0; i < 30; i++) { backOn = JSON.parse(textOf(await call(hub, "status"))); if (backOn.extension?.browser === "chromium") break; await sleep(250); }
+  for (let i = 0; i < 30; i++) {
+    backOn = JSON.parse(textOf(await call(hub, "status")));
+    if (backOn.extension?.browser === "chromium" && (await swEval("remoraState().status")) === "connected") break;
+    await sleep(250);
+  }
   check("once approved it connects by itself", backOn.extension?.browser === "chromium" && (await swEval("remoraState().status")) === "connected", await swEval("remoraState().status"));
 
   // --- a second browser taking over: this one stays off until Connect (no stealing it back every retry)

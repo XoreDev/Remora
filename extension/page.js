@@ -138,8 +138,7 @@ export function snapshotPage(opts) {
       scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight, total: inter.size };
   }
 
-  const head = `${document.title} | ${location.href}\nviewport ${vw}x${vh}, scrolled ${Math.round(scrollY)}/${document.documentElement.scrollHeight}` +
-    (document.querySelectorAll("iframe").length ? `, ${document.querySelectorAll("iframe").length} iframe(s) not included` : "");
+  const head = `${document.title} | ${location.href}\nviewport ${vw}x${vh}, scrolled ${Math.round(scrollY)}/${document.documentElement.scrollHeight}`;
   if (mode === "diff") {
     const prev = window.__remoraLastSnap || [];
     window.__remoraLastSnap = lines;
@@ -155,6 +154,21 @@ export function snapshotPage(opts) {
     outside ? `${outside} more interactive elements outside the viewport (scroll, or scope "page" to list all)` : "",
   ].filter(Boolean).join("\n");
   return `${head}\n` + (lines.join("\n") || (q ? `No elements match "${query}".` : "No visible elements.")) + (tail ? "\n" + tail : "");
+}
+
+// Runs in every frame: for a child frame, its URL and whether any of it is on screen. With no explicit
+// root, IntersectionObserver measures against the top-level viewport, cross-origin frames included.
+export function frameProbe() {
+  if (window === window.top) return null;
+  const base = { url: location.href, title: document.title };
+  if (innerWidth < 20 || innerHeight < 20 || !document.documentElement) return { ...base, visible: false };
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (visible) => { if (done) return; done = true; io.disconnect(); resolve({ ...base, visible }); };
+    const io = new IntersectionObserver((es) => finish(es.some((e) => e.isIntersecting)));
+    io.observe(document.documentElement);
+    setTimeout(() => finish(true), 400);
+  });
 }
 
 export function refCenter(ref, scroll) {

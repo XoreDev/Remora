@@ -47,13 +47,17 @@ const EDGE = `<!doctype html><title>Edge cases</title>
 <button id="ask" onclick="document.getElementById('ans').textContent = 'answer:' + confirm('Delete it?')">Ask me</button>
 <p id="ans"></p>
 <input type="file" id="file" onchange="document.getElementById('ans').textContent = 'file:' + this.files[0]?.name">
-<iframe id="fr" src="/frame" style="width:400px;height:120px"></iframe>`;
-const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="this.textContent='inner clicked'">Inner button</button>`;
+<iframe id="fr" src="/frame" style="width:400px;height:120px"></iframe>
+<iframe id="xfr" src="http://localhost:PORT/frame?x" style="width:400px;height:120px"></iframe>`;
+const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="this.textContent='inner clicked'">Inner button</button>
+<input id="fi" placeholder="Frame field">`;
 
 export function startWeb(port) {
   return http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(req.url === "/two" ? "<title>Two</title><p>second page</p>" : req.url === "/edge" ? EDGE : req.url === "/frame" ? FRAME : PAGE);
+    const path = req.url.split("?")[0];
+    res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
+      : path === "/frame" ? FRAME : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -243,5 +247,25 @@ export async function dialogSuite(hub, webPort, d, label = d) {
   check(`confirm was answered Cancel ${D}`, (await ans()) === "answer:false", await ans());
   const r2 = textOf(await call(hub, "click", { tabId, ref: ask, dialog: "accept" }));
   check(`dialog:"accept" answers OK ${D}`, (await ans()) === "answer:true" && /answered OK/.test(r2), lastLine(r2));
+  await call(hub, "tabs", { action: "close", tabId });
+}
+
+// Iframes on the /edge page: one same-origin, one cross-origin (localhost vs 127.0.0.1).
+export async function frameSuite(hub, webPort, label) {
+  const D = `[${label}]`;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/edge` })).tabId;
+  await sleep(800);
+  const page = textOf(await call(hub, "read_page", { tabId }));
+  const inner = [...page.matchAll(/\[(\d+\.\d+)\] button "Inner button"/g)].map((m) => m[1]);
+  check(`read_page lists elements inside both iframes with frame refs ${D}`, inner.length === 2, page);
+  const found = textOf(await call(hub, "find", { tabId, query: "Frame field" }));
+  const fields = [...found.matchAll(/\[(\d+\.\d+)\] textbox "Frame field"/g)].map((m) => m[1]);
+  check(`find searches inside iframes ${D}`, fields.length === 2, found);
+  const xRef = inner.find((r) => page.indexOf(`[${r}]`) > page.indexOf("localhost"));
+  const clicked = textOf(await call(hub, "click", { tabId, ref: xRef }));
+  check(`click a ref inside a cross-origin iframe ${D}`, clicked.includes(`[${xRef}]`) && clicked.includes(`"inner clicked"`), clicked);
+  const xField = fields.find((r) => r.split(".")[0] === xRef.split(".")[0]);
+  const typed = textOf(await call(hub, "type", { tabId, ref: xField, text: "in frame" }));
+  check(`type into a field inside an iframe ${D}`, typed.includes(`="in frame"`), typed);
   await call(hub, "tabs", { action: "close", tabId });
 }
