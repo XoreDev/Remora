@@ -5,7 +5,7 @@ opt-in recording). Each item says what's there now (with the code it's in), what
 "Source finding" = read in the code; "fixture" = shown by a local test page; "shipping browser" = seen in a real
 installed browser profile.
 
-## Now: the next repairs, in order (1 is done)
+## Now: the next repairs, in order (1 and 2 are done)
 
 ### 1. Screenshots of the wrong tab: done (0.3.1)
 
@@ -15,18 +15,14 @@ the tab is still the visible one: if the user switched, the image is discarded a
 touched. Tested with two pages and a tab switch mid-capture (`screenshotFocusSuite`: Chromium debugger and page
 capture, Firefox).
 
-### 2. Each client's own tabs
+### 2. Each client's own tabs: done (0.3.1)
 
-- **Now (source finding):** `agentTabs()` / `rememberAgentTab()` keep one set per browser session in
-  `storage.session`. Every MCP client shares it, so `tabs close_mine` closes tabs another client (another AI
-  session) opened. `withChanges` listens to `tabs.onCreated` for the whole browser (about line 863), so a tab the
-  user or another client opens during an action shows up as "opened new tab" in this action's report.
-- **Done when:** the bridge gives each client connection an id and passes it with every call; ownership is stored
-  per client id; `close_mine` closes only that client's tabs; a tab is reported as opened by an action only if its
-  `openerTabId` is the action's tab (or it was created by the action's own call); tabs from before this version
-  ("unknown owner") are never closed by `close_mine` and are listed as such.
-- **Test:** two MCP clients and the "user" each open a tab; each `close_mine` closes exactly its own; a tab the
-  user opens during client A's click isn't in A's report.
+Every MCP session sends an id with its calls (`__owner`, from the bridge). The extension records which session
+opened each agent tab; `tabs list` marks yours, another session's, and "owner unknown" (recorded by 0.3.0);
+`close_mine` closes only the caller's. A change report lists only tabs whose opener is the action's tab. Found on
+the way: after the user closed the "Remora" tab group, the next agent tab lost its owner (Firefox, Chrome, Edge).
+Tested by `ownershipSuite`: two sessions, the user, a 0.3.0 entry, a tab opened by the user during an action,
+and a popup the page itself opens (Chromium).
 
 ### 3. First pairing and recovery
 

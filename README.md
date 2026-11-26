@@ -118,8 +118,10 @@ recorded tab `(recording)`.
 - Remora 0.3.0 put a hook in every page that answered pop-ups by itself and recorded traffic. Updating removes it
   and gives pages that still run it their real pop-ups back right away; its passive recording in those pages stops
   when they reload, and nothing reads it.
-- **Its own tabs**: tabs the agent opens go in a "Remora" tab group (Chromium except Opera, Firefox 138+), show
-  `(yours)` in `tabs list`, and `tabs close_mine` closes them all.
+- **Its own tabs**: tabs the agent opens go in a "Remora" tab group (Chromium except Opera, Firefox 138+). Each AI
+  session owns the tabs it opened: `tabs list` marks them `(yours)`, another session's `(another AI session's)`, and
+  `tabs close_mine` closes only that session's, never the user's, another session's, or ones an older Remora recorded
+  without an owner (`(an AI's, owner unknown)`). An action's report lists only tabs its own page opened.
 
 Refs survive sites that recycle elements (chat lists, feeds): an action checks the ref still shows what it did when
 it was found, follows it if it moved, checks what's under the pointer right before a debugger click, and refuses

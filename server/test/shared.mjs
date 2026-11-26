@@ -86,6 +86,10 @@ const DIALOGS = `<!doctype html><title>Dialogs</title>
 <form onsubmit="event.preventDefault(); document.getElementById('ans').textContent = 'submit:' + confirm('Send it?')"><label>Message <input id="msg"></label></form>
 <p id="ans"></p>
 <iframe src="/frame" style="width:300px;height:80px"></iframe>`;
+// Tab ownership: a page that opens a popup, and one whose button keeps the page busy for a moment.
+const OPENER = `<!doctype html><title>Opener</title>
+<button id="o" onclick="window.open('/two?popup')">Open popup</button>
+<button id="s" onclick="const t = Date.now(); while (Date.now() - t < 1500) {} this.textContent = 'Busy done'">Busy</button>`;
 // Recording: a page that logs while it loads and fetches on a click.
 const NET = `<!doctype html><title>Net</title><script>console.log('net-page-loaded')</script>
 <button id="f" onclick="fetch('/api/data?n=' + Date.now()).then((r) => r.text()).then((t) => document.getElementById('out').textContent = t)">Fetch</button>
@@ -105,7 +109,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
+      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -371,7 +375,7 @@ export async function agentTabsSuite(hub, webPort, label, groupCheck) {
   }
   const closed = textOf(await call(hub, "tabs", { action: "close_mine" }));
   const after = textOf(await call(hub, "tabs", { action: "list" }));
-  check(`close_mine closes them ${D}`, !new RegExp(`^[* ](${a}|${b}) `, "m").test(after) && /closed \d+ tab/.test(closed), closed);
+  check(`close_mine closes them ${D}`, !new RegExp(`^[* ](${a}|${b}) `, "m").test(after) && /closed 2 tab/.test(closed), closed);
 }
 
 // Values of password, one-time-code and card fields never come back in reads, searches, diffs, change
@@ -659,4 +663,55 @@ export async function screenshotFocusSuite(hub, webPort, label, { driver } = {})
   const again = await shot({ tabId: c });
   check(`back in front, it captures normally ${D}`, !again.isError && again.content.some((c) => c.type === "image"), textOf(again));
   for (const t of [a, b, c]) await call(hub, "tabs", { action: "close", tabId: t }).catch(() => {});
+}
+
+// Each AI session owns the tabs it opened: close_mine closes only those, never another session's, the user's,
+// or ones whose owner is unknown (recorded by 0.3.0); tabs list tells them apart; a tab the user opens during
+// an action isn't reported as that action's. Harness: user.openTab(url) -> tabId (the browser, not Remora),
+// plantLegacyOwners(ids) (storage as 0.3.0 left it, then re-read). popup: the browser lets a click open one.
+export async function ownershipSuite(hub, webPort, port, label, { popup = false } = {}) {
+  const D = `[${label}]`;
+  const other = await mcpClient(port);
+  try {
+    const url = (q) => `http://127.0.0.1:${webPort}/two?${q}`;
+    // As an update from 0.3.0 leaves it: one tab recorded without an owner. Then the sessions open theirs.
+    const legacy = await harness.user.openTab(url("legacy"));
+    await harness.plantLegacyOwners([legacy]);
+    const mine = tabOf(await call(hub, "tabs", { action: "create", url: url("mine") })).tabId;
+    const theirs = tabOf(await call(other, "tabs", { action: "create", url: url("theirs") })).tabId;
+    const users = await harness.user.openTab(url("users"));
+    const list = textOf(await call(hub, "tabs", { action: "list" }));
+    const line = (id) => list.match(new RegExp(`^[* ]${id} .*$`, "m"))?.[0] || "";
+    check(`tabs list: mine marked yours, the other session's marked as such ${D}`, /\(yours\)$/.test(line(mine)) && /\(another AI session's\)$/.test(line(theirs)), `${line(mine)} | ${line(theirs)}`);
+    check(`tabs list: the user's tab unmarked, a 0.3.0 tab "owner unknown" ${D}`, !/yours|AI session|owner unknown/.test(line(users)) && /owner unknown/.test(line(legacy)), `${line(users)} | ${line(legacy)}`);
+    const theirClose = textOf(await call(other, "tabs", { action: "close_mine" }));
+    let now = textOf(await call(hub, "tabs", { action: "list" }));
+    const has = (id) => new RegExp(`^[* ]${id} `, "m").test(now);
+    check(`the other session's close_mine closes only its tab ${D}`, /closed 1 tab/.test(theirClose) && !has(theirs) && has(mine) && has(users) && has(legacy), theirClose);
+    const myClose = textOf(await call(hub, "tabs", { action: "close_mine" }));
+    now = textOf(await call(hub, "tabs", { action: "list" }));
+    check(`my close_mine closes only mine: the user's and the unknown-owner tab stay ${D}`, /closed 1 tab/.test(myClose) && !has(mine) && has(users) && has(legacy), myClose);
+    for (const t of [users, legacy]) await call(hub, "tabs", { action: "close", tabId: t }).catch(() => {});
+
+    // A tab the user opens while an action runs isn't reported as the action's.
+    const page = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/opener` })).tabId;
+    const refs = textOf(await call(hub, "read_page", { tabId: page }));
+    const busy = refs.match(/\[(\d+)\] button "Busy"/)?.[1], opener = refs.match(/\[(\d+)\] button "Open popup"/)?.[1];
+    const acting = call(hub, "click", { tabId: page, ref: busy });
+    await sleep(400);
+    const usersMid = await harness.user.openTab(url("during"));
+    const report = textOf(await acting);
+    check(`a tab the user opens during an action isn't in its report ${D}`, !/opened new tab/.test(report), report);
+    await call(hub, "tabs", { action: "close", tabId: usersMid }).catch(() => {});
+    if (popup) {
+      await call(hub, "tabs", { action: "select", tabId: page });
+      const opened = textOf(await call(hub, "click", { tabId: page, ref: opener }));
+      check(`a tab the action's page opens is in its report (control) ${D}`, /opened new tab \d+/.test(opened), opened);
+      const pop = opened.match(/opened new tab (\d+)/)?.[1];
+      if (pop) await call(hub, "tabs", { action: "close", tabId: Number(pop) }).catch(() => {});
+    }
+    await call(hub, "tabs", { action: "close", tabId: page }).catch(() => {});
+  } finally {
+    await other.close().catch(() => {});
+  }
 }

@@ -25,6 +25,9 @@ const SELF = fileURLToPath(import.meta.url);
 const env = (name) => process.env[`REMORA_${name}`] || process.env[`OPERA_BRIDGE_${name}`];
 const STAMP = Number(env("STAMP")) || Math.floor(fs.statSync(SELF).mtimeMs);
 const IS_DAEMON = process.argv.includes("--daemon");
+// This MCP session's id, sent with every call (as __owner) so the extension can tell sessions apart: each
+// AI session owns the tabs it opened. It's a label, not a secret: every client already holds the full token.
+const CLIENT_ID = crypto.randomBytes(4).toString("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Should bridge `a` hold the hub rather than bridge `b`?
 const outranks = (a, b) => (a.stamp !== b.stamp ? a.stamp > b.stamp : a.daemon && !b.daemon);
@@ -496,7 +499,7 @@ class Bridge {
         reject(new Error(`${method} timed out after ${limitMs / 1000}s`));
       }, limitMs);
       this.pending.set(id, { resolve, reject, timer });
-      target.send(JSON.stringify({ id, method, params }));
+      target.send(JSON.stringify({ id, method, params: { ...params, __owner: CLIENT_ID } }));
     });
   }
 }

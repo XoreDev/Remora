@@ -53,6 +53,12 @@ Baseline: clean 0.3.0 at `7d1e4ee` (checked: `git status` clean, manifest/packag
 first, and discards an image (without caching it) when the visible tab changes during the capture. Roadmap item 1;
 test `screenshotFocusSuite` (Chromium debugger and page capture, Firefox).
 
+## Also in 0.3.1: each AI session owns its tabs
+
+`tabs close_mine` closes only the calling session's tabs (never the user's, another session's or an unknown
+owner's); `tabs list` tells them apart; action reports list only tabs the action's page opened. Fixed with it: an
+agent tab lost its owner after the user closed the Remora tab group. Roadmap item 2; test `ownershipSuite`.
+
 ## Commands and results (2026-11-26, this machine)
 
 | Command | Result | Evidence type |

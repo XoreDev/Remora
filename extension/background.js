@@ -252,6 +252,7 @@ self.remoraState = () => state;
 self.remoraRecord = (tabId, opts = {}) => startDiag(tabId, opts); // the popup's Record this tab
 self.remoraStopRecording = (tabId) => endDiag(tabId, "the user stopped it"); // what the popup's Stop says
 self.remoraRetireOldHook = () => retireOldHook();
+self.remoraReloadOwners = () => { ownersLoaded = null; return true; }; // tests: re-read storage, as after an update
 self.remoraShotCache = () => [...lastShot.keys()]; // tests: which tabs have an "unchanged" cache entry
 self.remoraSetEnabled = (on) => setEnabled(on).then(() => true);
 self.remoraDiagDebug = () => ({
@@ -860,7 +861,9 @@ async function changesAround(tab, changes, run, within, dialogsAfter) {
   if (changes === false) { const r = await run(); return r + await dialogsAfter(); }
   const before = await pageState(tab, within).catch(() => null);
   const created = [];
-  const onCreated = (t) => created.push(t);
+  // Only tabs this page opened (its window.open or a target=_blank link): a tab the user or another AI session
+  // opens meanwhile isn't this action's doing.
+  const onCreated = (t) => { if (t.openerTabId === tab.id) created.push(t); };
   api.tabs.onCreated.addListener(onCreated);
   let result;
   try {
@@ -947,13 +950,29 @@ api.tabs.onRemoved.addListener((id) => { shotScale.delete(id); lastShot.delete(i
 const groupOf = new Map(); // windowId -> groupId
 // Opera has tabs.group() but ignores it (it has "tab islands" instead): checked once, then left alone.
 let groupsWork = null;
-async function agentTabs() {
-  return new Set((await api.storage.session?.get("agentTabs").catch(() => null))?.agentTabs || []);
+// Who opened each agent tab: tabId -> the MCP session's id (__owner, from the bridge). "" = a bridge from
+// before session ids; "?" = recorded by Remora 0.3.0, owner unknown (close_mine leaves those alone).
+// Kept in memory and written to storage.session in order, so two sessions opening tabs at once can't lose one.
+let ownersLoaded = null;
+let ownersWrite = Promise.resolve();
+function agentTabs() {
+  ownersLoaded ||= api.storage.session?.get("agentTabs").catch(() => null).then((c) => {
+    const v = c?.agentTabs;
+    if (Array.isArray(v)) return new Map(v.map((id) => [id, "?"]));
+    return new Map(Object.entries(v || {}).map(([id, o]) => [Number(id), o]));
+  }) || Promise.resolve(new Map());
+  return ownersLoaded;
 }
-async function rememberAgentTab(tab) {
-  const mine = await agentTabs();
-  mine.add(tab.id);
-  await api.storage.session?.set({ agentTabs: [...mine] }).catch(() => {});
+async function saveOwners() {
+  const m = await agentTabs();
+  const snapshot = Object.fromEntries(m);
+  ownersWrite = ownersWrite.then(() => api.storage.session?.set({ agentTabs: snapshot })).catch(() => {});
+  return ownersWrite;
+}
+const ownerLabel = (o, me) => (o == null ? "" : o === me ? "  (yours)" : o === "?" ? "  (an AI's, owner unknown)" : "  (another AI session's)");
+async function rememberAgentTab(tab, owner = "") {
+  (await agentTabs()).set(tab.id, owner);
+  await saveOwners();
   if (!api.tabs.group || groupsWork === false) return;
   const { groupTabs } = await api.storage.local.get("groupTabs");
   if (groupTabs === false) return;
@@ -972,13 +991,12 @@ async function rememberAgentTab(tab) {
     // The group was closed or ungrouped by the user: start a new one next time.
     if (groupOf.has(tab.windowId)) {
       groupOf.delete(tab.windowId);
-      return rememberAgentTab(tab);
+      return rememberAgentTab(tab, owner);
     }
   }
 }
 api.tabs.onRemoved.addListener(async (id) => {
-  const mine = await agentTabs();
-  if (mine.delete(id)) await api.storage.session?.set({ agentTabs: [...mine] }).catch(() => {});
+  if ((await agentTabs()).delete(id)) await saveOwners();
 });
 
 // ------------------------------------------------------------------ commands
@@ -989,7 +1007,7 @@ const handlers = {
     return "extension reloading";
   },
 
-  async tabs({ action = "list", tabId, url, query, active = true }) {
+  async tabs({ action = "list", tabId, url, query, active = true, __owner: me = "" }) {
     if (action === "list") {
       let all = await api.tabs.query({});
       if (query) {
@@ -1000,24 +1018,27 @@ const handlers = {
       const lines = [];
       let win = null;
       const windows = new Set(all.map((t) => t.windowId)).size;
-      const mine = await agentTabs();
+      const owners = await agentTabs();
       for (const t of all) {
         if (windows > 1 && t.windowId !== win) { win = t.windowId; lines.push(`window ${win}:`); }
-        lines.push(tabLine(t) + (mine.has(t.id) ? "  (yours)" : "") + (grants[t.id] && grantFor(t.id) ? "  (recording)" : ""));
+        lines.push(tabLine(t) + ownerLabel(owners.get(t.id), me) + (grants[t.id] && grantFor(t.id) ? "  (recording)" : ""));
       }
       return `${all.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
     }
     if (action === "create") {
       const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
-      await rememberAgentTab(t);
+      await rememberAgentTab(t, me);
       return tabLine(url ? await waitForLoad(t.id) : t);
     }
     if (action === "close_mine") {
-      const ids = [...await agentTabs()];
+      // Only this session's tabs: never another session's, the user's, or ones whose owner is unknown.
+      const owners = await agentTabs();
+      const ids = [...owners].filter(([, o]) => o === me).map(([id]) => id);
       const open = (await api.tabs.query({})).filter((t) => ids.includes(t.id)).map((t) => t.id);
       if (open.length) await api.tabs.remove(open);
-      await api.storage.session?.set({ agentTabs: [] }).catch(() => {});
-      return `closed ${open.length} tab(s) the agent opened`;
+      for (const id of ids) owners.delete(id);
+      await saveOwners();
+      return `closed ${open.length} tab(s) this session opened`;
     }
     if (tabId == null) throw new Error(`tabs ${action} needs tabId`);
     if (action === "close") { await api.tabs.remove(tabId); return `closed tab ${tabId}`; }

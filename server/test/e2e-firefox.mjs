@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, harness } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -156,6 +156,7 @@ try {
     grant: (tabId, o) => message({ type: "diag", action: "start", tabId, ...o }),
     stop: (tabId) => message({ type: "diag", action: "stop", tabId }),
     setShotDelay: (ms) => popupEval(`browser.runtime.getBackgroundPage().then((w) => { w.__remoraTestShotDelay = ${ms}; return true; })`),
+    plantLegacyOwners: (ids) => popupEval(`browser.storage.session.set({ agentTabs: ${JSON.stringify(ids)} }).then(() => browser.runtime.getBackgroundPage()).then((w) => w.remoraReloadOwners())`),
     shotCache: async () => JSON.parse(await popupEval("browser.runtime.getBackgroundPage().then((w) => JSON.stringify(w.remoraShotCache()))")),
     user: {
       async answer(tabId, selector, accept) {
@@ -173,6 +174,7 @@ try {
       reconnect: async () => { await message({ type: "setEnabled", enabled: true }); await waitConnected(true); },
       plantOldHook: async (tabId) => inPage(await contextOf(tabId), OLD_HOOK),
       // A tab switch like the user's click (BiDi's browsingContext.activate sometimes never answers here).
+      openTab: (url) => popupEval(`browser.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then((t) => t.id)`),
       activate: (tabId) => popupEval(`browser.tabs.update(${tabId}, { active: true }).then(() => true)`),
       retireOldHook: () => message({ type: "retireOldHook" }),
     },
@@ -185,6 +187,7 @@ try {
   await sensitiveSuite(hub, WEB_PORT, "firefox");
   await nativeDialogSuite(hub, WEB_PORT, "firefox", { oldHook: true });
   await screenshotFocusSuite(hub, WEB_PORT, "firefox");
+  await ownershipSuite(hub, WEB_PORT, PORT, "firefox");
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);
