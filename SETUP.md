@@ -110,11 +110,14 @@ steps, short and numbered.
 Tell them: Firefox removes temporary add-ons when it closes, so this step comes back after every restart until the
 add-on is signed and published.
 
-### 7c. Safari (Mac with Xcode)
+### 7c. Safari (Mac with Xcode, Safari 16.4 or newer)
 
 1. You run: `xcrun safari-web-extension-converter <BRIDGE>/dist/safari --macos-only` (after `node <BRIDGE>/build/build.mjs safari`).
 2. USER: build and run the app in Xcode, then in Safari: Settings → Advanced → **Show features for web developers**,
    Develop → **Allow Unsigned Extensions**, and turn the extension on in Settings → Extensions.
+3. USER: in Settings → Extensions → Remora → **Edit Websites…**, set **Other Websites** to **Allow**. Safari grants
+   site access one site at a time otherwise. Without it, the agent can't read or click pages, and tab titles and URLs
+   come back empty.
 
 Safari turns unsigned extensions off at every launch.
 

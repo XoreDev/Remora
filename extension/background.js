@@ -247,9 +247,23 @@ async function inject(tabId, func, args = [], world, limitMs = 10_000) {
       }),
     ]);
     return r?.result;
+  } catch (e) {
+    throw siteAccessHint(e);
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Firefox and Safari let the user withhold site access. Their errors don't say how to fix that.
+function siteAccessHint(e) {
+  const msg = String(e?.message || e);
+  if (!/permission|not allowed|cannot access|missing host/i.test(msg)) return e;
+  const how = BROWSER === "safari"
+    ? "In Safari: Settings > Extensions > Remora > Edit Websites, set Other Websites to Allow (or allow this site from the toolbar)."
+    : BROWSER === "firefox"
+      ? "In Firefox: open the Remora popup and press Allow access to all sites, or allow this site from the extensions menu."
+      : "Check the extension's site access on the browser's extensions page.";
+  return new Error(`${msg}. Remora isn't allowed on this site. ${how}`);
 }
 
 const normRef = (r) => String(r).replace(/^ref_/, "");

@@ -33,7 +33,9 @@ const targets = {
     return {
       ...rest,
       permissions: withoutDebugger(m.permissions),
-      background: { scripts: ["background.js"], type: "module", persistent: false },
+      // MV3 background pages are always non-persistent in Safari; "persistent" is an MV2-only key there.
+      // Floor is Safari 16.4: storage.session, scripting.registerContentScripts and module backgrounds.
+      background: { scripts: ["background.js"], type: "module" },
       content_security_policy: LOCAL_WS_CSP,
     };
   },
