@@ -87,19 +87,32 @@ function same(t, secret) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 const tokenOk = (t) => same(t, TOKEN);
-const extTokenOk = (t) => same(t, EXT_TOKEN) || same(t, TOKEN);
+// The extension key only works from an extension origin the user approved. (The full token, pasted by
+// hand into the popup's settings, works from anywhere: pasting it is the user's own approval.)
+const extensionOk = (t, origin) => same(t, TOKEN) || (same(t, EXT_TOKEN) && approved(origin));
 
-function recordPairing(origin, browser) {
-  let paired = [];
-  try { paired = JSON.parse(fs.readFileSync(PAIRED_FILE, "utf8")); } catch {}
-  const entry = paired.find((p) => p.origin === origin);
-  if (entry) Object.assign(entry, { browser, lastPaired: new Date().toISOString() });
-  else paired.push({ origin, browser, firstPaired: new Date().toISOString(), lastPaired: new Date().toISOString() });
-  fs.writeFileSync(PAIRED_FILE, JSON.stringify(paired, null, 2));
-  return paired;
-}
+// paired.json: every extension origin that was given the key. Entries from before approvals existed
+// have no "approved" field and count as approved.
 function pairedList() {
   try { return JSON.parse(fs.readFileSync(PAIRED_FILE, "utf8")); } catch { return []; }
+}
+const approved = (origin) => !!origin && pairedList().some((p) => p.origin === origin && p.approved !== false);
+function writePaired(list) {
+  fs.writeFileSync(PAIRED_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
+}
+function recordPairing(origin, browser) {
+  const paired = pairedList();
+  const now = new Date().toISOString();
+  const entry = paired.find((p) => p.origin === origin);
+  if (entry) Object.assign(entry, { browser, approved: true, lastPaired: now });
+  else paired.push({ origin, browser, approved: true, firstPaired: now, lastPaired: now });
+  writePaired(paired);
+}
+function forgetPairing(origin) {
+  const paired = pairedList();
+  const left = paired.filter((p) => p.origin !== origin);
+  writePaired(left);
+  return paired.length - left.length;
 }
 
 // ---------------------------------------------------------------- bridge
@@ -113,6 +126,9 @@ class Bridge {
 
   server = null;
   wss = null;
+  extOrigin = null;
+  // "Get token" from an extension that isn't approved yet: code -> { origin, browser, sock, at, timer }
+  pairRequests = new Map();
 
   // Daemon: hub only, no MCP. While another bridge holds the port, ask it to hand over (it does
   // if it's a Claude session's copy or older code) and retry every 5s, e.g. while an old copy that
@@ -264,17 +280,19 @@ class Bridge {
             log(`refused pairing from ${origin || "a program with no origin"}`);
             return sock.close(4004, "pairing is only for browser extensions");
           }
-          recordPairing(origin, String(msg.browser || "unknown"));
-          log(`paired extension ${origin} (${msg.browser || "unknown"})`);
-          sock.send(JSON.stringify({ type: "paired", token: EXT_TOKEN }));
-          return sock.close(1000, "paired");
+          const browser = String(msg.browser || "unknown").slice(0, 40);
+          // The very first extension is trusted on first use, so setup stays one click. After that,
+          // a new extension (which could be any other extension in the browser) waits for the user.
+          const anyApproved = pairedList().some((p) => p.approved !== false);
+          if (approved(origin) || !anyApproved) return this.#grantPairing(sock, origin, browser);
+          return this.#askApproval(sock, origin, browser);
         }
         if (msg.type !== "hello") {
           log(`refused ${origin || "connection"}: expected hello or pair, got ${String(msg.type).slice(0, 20)}`);
           return sock.close(4001, "bad token");
         }
         role = msg.role;
-        const ok = role === "extension" ? extTokenOk(msg.token) : tokenOk(msg.token);
+        const ok = role === "extension" ? extensionOk(msg.token, origin) : tokenOk(msg.token);
         if (!ok) {
           log(`refused ${role} ${origin || ""}: wrong token`);
           return sock.close(4001, "bad token");
@@ -283,6 +301,7 @@ class Bridge {
         if (role === "extension") {
           if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
           this.ext = sock;
+          this.extOrigin = origin || null;
           this.extInfo = {
             version: msg.version, browser: msg.browser || "chromium", drivers: msg.drivers || ["cdp", "dom"],
             userAgent: msg.userAgent, connectedAt: new Date().toISOString(),
@@ -310,6 +329,66 @@ class Bridge {
     sock.on("error", () => {});
   }
 
+  #grantPairing(sock, origin, browser) {
+    recordPairing(origin, browser);
+    log(`paired extension ${origin} (${browser})`);
+    sock.send(JSON.stringify({ type: "paired", token: EXT_TOKEN }));
+    sock.close(1000, "paired");
+  }
+
+  // Holds the request open until the user approves its code (setup/pair.mjs, or the agent after the user
+  // confirms the code in the popup). The popup shows the same code, so the user can tell it's theirs.
+  #askApproval(sock, origin, browser) {
+    for (const [code, r] of this.pairRequests) if (r.origin === origin) this.#endRequest(code, 4007, "replaced by a newer request");
+    let code;
+    do code = String(crypto.randomInt(100000, 1000000)); while (this.pairRequests.has(code));
+    const send = () => sock.readyState === WebSocket.OPEN && sock.send(JSON.stringify({ type: "pending", code }));
+    // Resent every 15 s: keeps the browser's background script awake while it waits.
+    const timer = setInterval(send, 15_000);
+    const expire = setTimeout(() => this.#endRequest(code, 4006, "not approved in time"), 10 * 60_000);
+    this.pairRequests.set(code, { origin, browser, sock, at: Date.now(), timer, expire });
+    sock.on("close", () => this.#endRequest(code));
+    send();
+    log(`extension ${origin} (${browser}) asks to pair; approve with: node setup/pair.mjs approve ${code}`);
+  }
+
+  #endRequest(code, closeCode, reason) {
+    const r = this.pairRequests.get(code);
+    if (!r) return null;
+    this.pairRequests.delete(code);
+    clearInterval(r.timer);
+    clearTimeout(r.expire);
+    if (closeCode && r.sock.readyState === WebSocket.OPEN) r.sock.close(closeCode, reason);
+    return r;
+  }
+
+  #pairing({ action = "list", code, origin } = {}) {
+    if (action === "approve" || action === "deny") {
+      const r = this.pairRequests.get(String(code ?? ""));
+      if (!r) throw new Error(`No pairing request with code ${code}. Press Get token in the extension again; codes expire after 10 minutes.`);
+      if (action === "deny") {
+        this.#endRequest(String(code), 4005, "pairing denied");
+        log(`denied pairing for ${r.origin}`);
+        return { denied: r.origin };
+      }
+      this.#endRequest(String(code));
+      this.#grantPairing(r.sock, r.origin, r.browser);
+      return { approved: r.origin, browser: r.browser };
+    }
+    if (action === "forget") {
+      if (!origin) throw new Error("forget needs origin");
+      const n = forgetPairing(origin);
+      if (this.ext && this.extOrigin === origin) this.ext.close(4001, "pairing removed");
+      log(`removed pairing for ${origin}`);
+      return { forgotten: n ? origin : null };
+    }
+    return { requests: this.#requestList(), paired: pairedList() };
+  }
+
+  #requestList() {
+    return [...this.pairRequests].map(([code, r]) => ({ code, origin: r.origin, browser: r.browser, waitingS: Math.round((Date.now() - r.at) / 1000) }));
+  }
+
   #settle(p, msg) {
     if (p.client) {
       if (p.client.readyState === WebSocket.OPEN) p.client.send(JSON.stringify({ ...msg, id: p.origId }));
@@ -331,6 +410,10 @@ class Bridge {
     if (msg.method === "__status") {
       return client.send(JSON.stringify({ id: msg.id, result: this.#localStatus() }));
     }
+    if (msg.method === "__pairing") {
+      try { return client.send(JSON.stringify({ id: msg.id, result: this.#pairing(msg.params) })); }
+      catch (e) { return client.send(JSON.stringify({ id: msg.id, error: e.message })); }
+    }
     if (msg.method === "__yield") {
       const me = { stamp: STAMP, daemon: IS_DAEMON, pid: process.pid };
       const them = { stamp: Number(msg.params?.stamp) || 0, daemon: !!msg.params?.daemon, pid: msg.params?.pid };
@@ -350,6 +433,11 @@ class Bridge {
   #localStatus() {
     return {
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      ...(this.pairRequests.size ? {
+        pairingRequests: this.#requestList(),
+        pairingHelp: "An extension asks to pair. Ask the user whether Remora's popup shows this code; only if they confirm, " +
+          "run: node <Remora folder>/setup/pair.mjs approve <code>. Otherwise: deny <code>.",
+      } : {}),
       hub: { pid: process.pid, alwaysOn: IS_DAEMON, codeStamp: STAMP },
     };
   }

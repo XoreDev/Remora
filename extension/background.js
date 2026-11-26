@@ -36,7 +36,7 @@ function setState(status, detail = "") {
   state = { status, detail, since: Date.now() };
   const badge = {
     connected: ["ON", "#1a7f37"], waiting: ["…", "#9a6700"],
-    "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"],
+    "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"], approval: ["?", "#9a6700"],
   }[status];
   api.action.setBadgeText({ text: badge ? badge[0] : "" });
   if (badge) api.action.setBadgeBackgroundColor({ color: badge[1] });
@@ -68,7 +68,7 @@ async function connect({ manual = false } = {}) {
   const { token, port, enabled } = await getConfig();
   if (gen !== connectGen) return;
   if (!enabled) return setState("off", "Press Connect to let your AI agent control this browser");
-  if (!token) return setState("no-token", "Press Get token to pair with the bridge on this computer");
+  if (!token) return pairing ? undefined : setState("no-token", "Press Get token to pair with the bridge on this computer");
 
   // While already waiting for the bridge, retries stay silent (no Connecting flicker).
   if (state.status !== "waiting") setState("connecting");
@@ -180,33 +180,58 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 // "Get token" button: ask the local bridge for the extension-only key. The browser sends this
 // extension's origin with the request, which is how the bridge knows it isn't a web page.
+// If another extension was approved before, the bridge holds the request until the user approves the
+// code shown here (setup/pair.mjs approve <code>, or their AI agent after they confirm it).
+let pairing = null;
 async function pair() {
+  if (pairing) return pairing;
+  pairing = pairOnce().finally(() => { pairing = null; });
+  return pairing;
+}
+async function pairOnce() {
   const { port } = await getConfig();
+  const before = state;
   const token = await new Promise((resolve, reject) => {
-    let sock;
+    let sock, settled = false;
     try { sock = new WebSocket(`ws://127.0.0.1:${port}`); } catch (e) { return reject(e); }
-    const timer = setTimeout(() => { sock.close(); reject(new Error("The bridge didn't answer. Is your AI tool (or the bridge) running?")); }, 5000);
+    let timer = setTimeout(() => { sock.close(); reject(new Error("The bridge didn't answer. Is your AI tool (or the bridge) running?")); }, 5000);
     sock.onopen = () => sock.send(JSON.stringify({ type: "pair", browser: BROWSER }));
     sock.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === "paired" && msg.token) { clearTimeout(timer); resolve(msg.token); sock.close(); }
+      if (msg.type === "pending" && msg.code) {
+        clearTimeout(timer);
+        timer = setTimeout(() => sock.close(), 11 * 60_000);
+        setState("approval", `Approve this browser on your computer. Code: ${msg.code}. ` +
+          `Run "node setup/pair.mjs approve ${msg.code}" in the Remora folder, or tell your AI agent the code.`);
+      }
+      if (msg.type === "paired" && msg.token) { settled = true; clearTimeout(timer); resolve(msg.token); sock.close(); }
     };
     sock.onclose = (ev) => {
       clearTimeout(timer);
-      reject(new Error(ev.code === 4004
-        ? "The bridge only gives tokens to browser extensions."
-        : "Couldn't reach the bridge on this computer. Start your AI tool (or the bridge) and try again."));
+      if (settled) return;
+      reject(new Error({
+        4004: "The bridge only gives tokens to browser extensions.",
+        4005: "Pairing was denied on this computer.",
+        4006: "Not approved within 10 minutes. Press Get token to ask again.",
+        4007: "A newer request replaced this one.",
+      }[ev.code] || (state.status === "approval" ? "The request ended before it was approved. Press Get token to ask again."
+        : "Couldn't reach the bridge on this computer. Start your AI tool (or the bridge) and try again.")));
     };
     sock.onerror = () => {};
+  }).catch((e) => {
+    if (state.status === "approval") setState(before.status, before.detail);
+    throw e;
   });
-  await api.storage.local.set({ token }); // triggers reconnect() through storage.onChanged
+  await api.storage.local.set({ token });
+  reconnect(); // storage.onChanged doesn't fire when the key is the same one it had (re-approved after removal)
   return { ok: true, token };
 }
 
 // Debug hooks (reachable from the background console / e2e test).
 self.remoraReconnect = reconnect;
 self.remoraAutoConnect = () => connect(); // what the retry alarm does
+self.remoraPair = () => { pair().catch(() => {}); return true; }; // the popup's Get token
 self.remoraState = () => state;
 // Without storage.session (older browsers) only onStartup marks a new browser session.
 (api.storage.session ? applyStartupPolicy() : Promise.resolve()).catch(() => {}).finally(connect);

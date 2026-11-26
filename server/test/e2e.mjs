@@ -179,6 +179,65 @@ try {
   });
   check("web-page origin refused", webOrigin === "refused");
 
+  // --- pairing a second extension needs the user's approval
+  const OTHER = "chrome-extension://otherbrowserprofile";
+  const pairingCall = (params) => new Promise((resolve) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    s.on("open", () => s.send(JSON.stringify({ type: "hello", role: "client", token: TOKEN })));
+    s.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.type === "welcome") return s.send(JSON.stringify({ id: 1, method: "__pairing", params }));
+      if (m.id === 1) { s.close(); resolve(m); }
+    });
+  });
+  const askPair = (origin) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin });
+    const r = { sock: s, code: null, token: null, closed: null };
+    s.on("open", () => s.send(JSON.stringify({ type: "pair", browser: "other-browser" })));
+    s.on("message", (raw) => { const m = JSON.parse(raw); if (m.type === "pending") r.code = m.code; if (m.type === "paired") r.token = m.token; });
+    s.on("close", (c) => (r.closed = c));
+    return r;
+  };
+  const helloAs = (origin, token) => new Promise((resolve) => {
+    const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin });
+    s.on("open", () => s.send(JSON.stringify({ type: "hello", role: "extension", token, browser: "other-browser" })));
+    s.on("message", (raw) => JSON.parse(raw).type === "welcome" && resolve({ ok: true, sock: s }));
+    s.on("close", (c) => resolve({ ok: false, code: c }));
+    s.on("error", () => resolve({ ok: false, code: -1 }));
+  });
+  const sneaky = await helloAs(OTHER, extToken());
+  check("an unapproved extension can't connect with the extension key", !sneaky.ok && sneaky.code === 4001, `close ${sneaky.code}`);
+  const req = askPair(OTHER);
+  for (let i = 0; i < 20 && !req.code; i++) await sleep(100);
+  check("a second extension's Get token waits for approval with a code", /^\d{6}$/.test(req.code || "") && !req.token, `code ${req.code}`);
+  const listed = JSON.parse(textOf(await call(hub, "status")));
+  check("status shows the waiting request", listed.pairingRequests?.some((q) => q.code === req.code && q.origin === OTHER));
+  const wrong = await pairingCall({ action: "approve", code: "000000" });
+  check("a wrong code approves nothing", !!wrong.error && !req.token, wrong.error);
+  const denyReq = askPair("chrome-extension://deniedextension");
+  for (let i = 0; i < 20 && !denyReq.code; i++) await sleep(100);
+  await pairingCall({ action: "deny", code: denyReq.code });
+  for (let i = 0; i < 20 && denyReq.closed == null; i++) await sleep(100);
+  check("deny closes the request without a key", denyReq.closed === 4005 && !denyReq.token, `close ${denyReq.closed}`);
+  const ok = await pairingCall({ action: "approve", code: req.code });
+  for (let i = 0; i < 20 && !req.token; i++) await sleep(100);
+  check("approve gives it the key", !ok.error && req.token === extToken(), ok.error || "");
+
+  // The real extension, removed and asking again, shows the code and connects once it's approved.
+  const extOriginNow = JSON.parse(textOf(await call(hub, "status"))).pairedExtensions.find((p) => p.browser === "chromium").origin;
+  await pairingCall({ action: "forget", origin: extOriginNow });
+  await sleep(1000);
+  await swEval("remoraPair()");
+  let waiting;
+  for (let i = 0; i < 30; i++) { waiting = (await pairingCall({ action: "list" })).result.requests.find((q) => q.origin === extOriginNow); if (waiting) break; await sleep(200); }
+  await sleep(300);
+  const shown = await swEval("JSON.stringify(remoraState())");
+  check("the extension shows the same code while it waits", !!waiting && shown.includes('"approval"') && shown.includes(waiting.code), shown);
+  await pairingCall({ action: "approve", code: waiting?.code });
+  let backOn;
+  for (let i = 0; i < 30; i++) { backOn = JSON.parse(textOf(await call(hub, "status"))); if (backOn.extension?.browser === "chromium") break; await sleep(250); }
+  check("once approved it connects by itself", backOn.extension?.browser === "chromium" && (await swEval("remoraState().status")) === "connected", await swEval("remoraState().status"));
+
   // --- a second browser taking over: this one stays off until Connect (no stealing it back every retry)
   const other = await new Promise((resolve) => {
     const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin: "chrome-extension://otherbrowserprofile" });
@@ -197,6 +256,9 @@ try {
   for (let i = 0; i < 20; i++) { back = JSON.parse(textOf(await call(hub, "status"))); if (back.extension?.browser === "chromium") break; await sleep(250); }
   check("Connect takes it back", back.extension?.browser === "chromium" && (await swEval("remoraState().status")) === "connected");
   other?.close();
+  const forgot = await pairingCall({ action: "forget", origin: OTHER });
+  const afterForget = await helloAs(OTHER, extToken());
+  check("forget removes it: it can't connect any more", forgot.result?.forgotten === OTHER && !afterForget.ok && afterForget.code === 4001, `close ${afterForget.code}`);
 
   // --- Disconnect stays off until Connect
   const connectedAt = JSON.parse(textOf(await call(hub, "status"))).extension.connectedAt;

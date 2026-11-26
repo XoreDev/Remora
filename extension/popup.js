@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const LABELS = {
   connected: "Connected", connecting: "Connecting…", waiting: "Waiting for bridge",
   disconnected: "Not connected", off: "Disconnected", "bad-token": "Wrong token",
-  "no-token": "Token needed", replaced: "Taken over elsewhere",
+  "no-token": "Token needed", replaced: "Taken over elsewhere", approval: "Waiting for approval",
 };
 const ALL_SITES = { origins: ["<all_urls>"] };
 let enabled = true;
@@ -16,7 +16,9 @@ function render(s) {
   $("dot").className = "dot " + s.status;
   $("status").textContent = LABELS[s.status] || s.status;
   $("detail").textContent = s.detail || "";
-  $("pair").hidden = !(s.status === "no-token" || s.status === "bad-token");
+  $("pair").hidden = !(s.status === "no-token" || s.status === "bad-token" || s.status === "approval");
+  $("pair").disabled = s.status === "approval";
+  $("pair").textContent = s.status === "approval" ? "Waiting for approval…" : "Get token";
   if (s.hasDebugger === false) {
     // No debugger in this browser (Firefox, Safari): only page events are available.
     for (const o of $("driver").options) o.disabled = o.value === "cdp";
@@ -73,6 +75,7 @@ $("pair").onclick = async () => {
   const r = await api.runtime.sendMessage({ type: "pair" }).catch((e) => ({ ok: false, error: e.message }));
   $("pair").disabled = false;
   $("pair").textContent = "Get token";
+  if (!r?.ok) render(await api.runtime.sendMessage({ type: "getState" }));
   if (r?.ok) {
     $("token").value = r.token;
     $("detail").textContent = enabled ? "Token saved. Connecting…" : "Token saved. Press Connect.";
