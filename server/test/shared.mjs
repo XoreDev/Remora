@@ -122,7 +122,7 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const snap = textOf(await call(hub, "read_page", { tabId }));
   const refOf = (re) => snap.match(re)?.[1];
   const btnRef = refOf(/\[(\d+)\] button "Press me"/), inRef = refOf(/\[(\d+)\] textbox "Your name"/),
-    selRef = refOf(/\[(\d+)\] combobox/), qRef = refOf(/\[(\d+)\] textbox "Search box"/),
+    selRef = refOf(/\[(\d+)\] combobox "alpha beta"/), qRef = refOf(/\[(\d+)\] textbox "Search box"/),
     cbRef = refOf(/\[(\d+)\] checkbox "Agree"/), laterRef = refOf(/\[(\d+)\] button "Load later"/),
     twoRef = refOf(/\[(\d+)\] link "Go to page two"/);
   check(`read_page lists refs ${D}`, btnRef && inRef && selRef && qRef && cbRef && laterRef && twoRef,

@@ -55,7 +55,7 @@ export function snapshotPage(opts) {
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    el.innerText || ""
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
   ).slice(0, 100);
   // Same-origin links as a path; long query strings dropped (they're rarely what the agent needs).
   const shortHref = (h) => {
@@ -309,7 +309,7 @@ export function resolveRef(ref) {
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    el.innerText || ""
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
   ).slice(0, 100);
   // Words that tick (12s, 3m) never identify anything.
   const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w));
@@ -468,7 +468,7 @@ export function hitCheck(ref, x, y) {
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    el.innerText || ""
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
   ).replace(/\s+/g, " ").trim().slice(0, 100);
   return first(wantName) === first(nowName) ? { ok: true } : { ok: false, why: `it now shows "${nowName.slice(0, 40)}"` };
 }
