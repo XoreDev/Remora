@@ -23,6 +23,12 @@ In the commands below, replace `<BRIDGE>` with the full path of the Remora folde
 
 ---
 
+## 0. Get Remora
+
+Download `remora-<version>.zip` and extract it to a folder you'll keep, for example `Documents/Remora` (not your
+Downloads folder, which you might clean out). The browser runs the extension straight from this folder, so don't
+delete it while you use Remora.
+
 ## 1. Install the bridge
 
 Open a terminal in the `server` folder inside Remora and run:
@@ -86,18 +92,18 @@ To start it with your computer, see step 5 of [SETUP.md](../SETUP.md).
    `chrome://extensions`, `edge://extensions`, `brave://extensions`, `vivaldi://extensions`, `opera://extensions`
    (Opera and Opera GX) or `arc://extensions`.
 2. Turn on **Developer mode** (top right; in Opera it's at the top of the page).
-3. Click **Load unpacked** and choose the `extension` folder inside Remora.
+3. Click **Load unpacked** and choose the `extension` folder inside Remora (the folder itself, not the zip).
 4. Pin it so the icon stays in the toolbar: click the puzzle-piece icon, then the pin next to **Remora**.
 
 ### Firefox
 
-1. In the Remora folder, run `node build/build.mjs firefox`.
-2. Open `about:debugging#/runtime/this-firefox`.
-3. Click **Load Temporary Add-on…** and choose `dist/firefox/manifest.json` inside Remora.
-4. In the tab that opens, click **Allow access to all sites**.
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on…** and choose `dist/firefox/manifest.json` inside Remora.
+3. In the tab that opens, click **Allow access to all sites**.
 
-Firefox removes temporary add-ons when it closes, so you'll repeat this after each restart until Remora is
-published on Firefox Add-ons.
+Firefox only keeps add-ons that Mozilla has signed, so it removes this one when it closes: repeat steps 1 to 3
+after each restart. (Firefox Developer Edition and Nightly can keep unsigned add-ons: set
+`xpinstall.signatures.required` to `false` in `about:config`, then install `dist/firefox` zipped as an `.xpi`.)
 
 ### Safari (Mac)
 
@@ -186,9 +192,14 @@ do if not.
 
 ## Updating
 
-1. Replace the Remora folder with the new version (or `git pull`), then run `npm install` in `server` again.
-2. On your browser's extensions page, click the reload icon on Remora (Firefox: **Reload** on `about:debugging`).
-3. Restart your AI app.
+1. Download the new zip and extract it over your Remora folder (replace the files). Your keys and approvals live in
+   `.remora` in your home directory, so they stay.
+2. Run `npm install` in `server` again.
+3. On your browser's extensions page, click the reload icon on Remora (Firefox: **Reload** on `about:debugging`).
+4. Restart your AI app.
+
+In Chrome, Edge and the other Chromium browsers, Remora's ID is the same wherever its folder is
+(`cogmbhkcekhjofpchejfkmlgpneminli`), so a moved or re-extracted folder doesn't need pairing again.
 
 ## Removing it
 

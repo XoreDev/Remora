@@ -16,6 +16,12 @@ on Windows too. A person setting it up by hand should read [docs/manual-setup.md
 
 ---
 
+## 0. Make sure Remora is in a folder they'll keep
+
+Remora comes as `remora-<version>.zip`, and the browser runs the extension from the extracted folder. If this file
+is in a temporary place (Downloads, a temp or zip-preview folder), ask where to keep it (suggest
+`Documents/Remora`), move the whole folder there, and use that path as `<BRIDGE>` from now on.
+
 ## 1. Check Node.js
 
 Run `node --version`. It must be 20 or newer.
@@ -100,7 +106,8 @@ Show the user a short numbered list of the names, mark the default, and ask whic
 
 - More than one is fine (repeat steps 7 and 8 for each), but only one is connected at a time: the browser that
   connected last takes over, and the other one's popup shows "Taken over elsewhere" until they press Connect there.
-- Firefox: tell them before you start that, until the add-on is signed, Firefox removes it at every restart.
+- Firefox: tell them before you start that Firefox removes unsigned add-ons at every restart, so step 7b comes back
+  each time they open Firefox.
 - Safari: only on a Mac with Xcode and Safari 16.4 or newer.
 - Not in the list (a portable browser, say): ask for its name, and use the Chromium steps for any browser built
   on Chromium.
@@ -186,11 +193,13 @@ to redo (Firefox: load it again after every restart; Safari: Allow Unsigned Exte
 
 ## Update
 
-1. Get the new version of the folder (for example `git pull`), then step 2 again.
+1. Extract the new zip over `<BRIDGE>` (replace the files; the keys in `~/.remora` stay), then step 2 again.
 2. The next AI session or `--daemon` start takes over with the new code by itself.
 3. USER: on the extensions page, click the reload icon on Remora (Firefox: Reload on `about:debugging`).
-4. If the extension was loaded again from a new folder, it's a new extension to the browser: it asks for approval
-   (step 8, Waiting for approval). `node <BRIDGE>/setup/pair.mjs forget <old origin>` removes the old one.
+
+Chromium browsers give Remora the same ID wherever its folder is (`cogmbhkcekhjofpchejfkmlgpneminli`, from the
+manifest's `key`), so moving the folder doesn't need a new approval. Installs from before 0.3.0 had a different ID:
+they ask for approval once (step 8), and `node <BRIDGE>/setup/pair.mjs forget <old origin>` removes the old one.
 
 ## Uninstall
 

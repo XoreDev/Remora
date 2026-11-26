@@ -57,8 +57,12 @@ To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
 ## Build
 
 `node build/build.mjs` writes `dist/chromium`, `dist/firefox`, `dist/safari` (or name one target).
+`node build/package.mjs` makes the release zip: see [docs/releasing.md](docs/releasing.md).
 
 ## Setup
+
+Remora is installed from a zip, not a browser store: download `remora-<version>.zip`, extract it to a folder you'll
+keep, and load its `extension` folder in developer mode (Firefox: `dist/firefox`).
 
 - **Let your AI do it:** tell it "set up Remora using SETUP.md". It finds your browsers, asks which one you want,
   and does everything except the few clicks the browser keeps for you (it puts what you need on your clipboard).

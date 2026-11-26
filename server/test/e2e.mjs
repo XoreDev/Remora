@@ -10,6 +10,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, networkSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
+// What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
+const EXTENSION_ID = "cogmbhkcekhjofpchejfkmlgpneminli";
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
 const OPERA = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA, "Programs", "Opera GX", "opera.exe");
 const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-e2e-"));
@@ -117,6 +119,7 @@ try {
   check("Get token pairs and the extension connects", status.extensionConnected, status.extension?.userAgent?.match(/OPR\/[\d.]+/)?.[0]);
   const stored = await swEval("chrome.storage.local.get('token').then((c) => c.token)");
   check("it saved the extension-only key, not the full token", stored === extToken() && stored !== TOKEN);
+  check("the manifest key fixes the extension ID", extOrigin === `chrome-extension://${EXTENSION_ID}`, extOrigin);
   check("status lists the paired extension", status.pairedExtensions?.some((p) => p.origin === extOrigin && p.browser === "chromium"),
     JSON.stringify(status.pairedExtensions));
   await sleep(500);

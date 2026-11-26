@@ -18,8 +18,10 @@ const LOCAL_WS_CSP = { extension_pages: "script-src 'self'; connect-src 'self' w
 
 const targets = {
   chromium: (m) => m,
+  // "key" fixes the Chromium extension ID for unpacked loads (the same ID wherever the folder is); the
+  // other browsers have their own ids.
   firefox: (m) => {
-    const { minimum_chrome_version, ...rest } = m;
+    const { minimum_chrome_version, key, ...rest } = m;
     return {
       ...rest,
       permissions: withoutDebugger(m.permissions),
@@ -32,7 +34,7 @@ const targets = {
     };
   },
   safari: (m) => {
-    const { minimum_chrome_version, ...rest } = m;
+    const { minimum_chrome_version, key, ...rest } = m;
     return {
       ...rest,
       permissions: withoutDebugger(m.permissions),

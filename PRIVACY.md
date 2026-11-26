@@ -43,9 +43,17 @@ into the page it's working on.
 
 ## Permissions
 
-The extension asks for access to all websites so it can work on whichever page your AI app needs, and for the
-debugger (Chromium browsers) so its clicks and typing behave like a real user's. It uses them only for requests
-from your connected AI app. The full list, with reasons, is in [docs/store-listing.md](docs/store-listing.md).
+All used only for requests from your connected AI app:
+
+| Permission | Why |
+|---|---|
+| Access to all websites | You decide which sites your AI works on, so Remora can't know them in advance. |
+| `tabs` | List, open, switch and close tabs; read their titles and addresses. |
+| `scripting` | Read a page's content and controls; click, type and fill forms in it. |
+| `debugger` (Chromium) | Clicks and key presses that behave like a real user's; answers page pop-ups; console and network activity. Attached only to tabs the AI works on. |
+| `storage` | The pairing key, port and settings. |
+| `alarms` | Reconnect to the bridge if it restarts. |
+| `tabGroups` (Chromium) | Put the AI's tabs in a "Remora" group. |
 
 ## Children
 
