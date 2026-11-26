@@ -34,7 +34,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const outranks = (a, b) => (a.stamp !== b.stamp ? a.stamp > b.stamp : a.daemon && !b.daemon);
 
 const PORT = Number(env("PORT") || 17345);
-const CALL_TIMEOUT_MS = 60_000;
+const CALL_TIMEOUT_MS = Number(env("CALL_TIMEOUT_MS")) || 60_000; // env: tests only
+
+// When a call is cut off after it was sent (timeout, the extension or hub connection dropped), a read can be
+// called again, but an action may already have happened: say so instead of implying it didn't.
+const READS = new Set(["read_page", "find", "get_page_text", "console_messages", "network", "wait", "__status", "__pairing"]);
+const readOnly = (method, params = {}) =>
+  READS.has(method) || (method === "screenshot" && !params.focus) || (method === "tabs" && (params.action ?? "list") === "list");
+const UNKNOWN = "outcome unknown";
+const interrupted = (method, params, why) => readOnly(method, params)
+  ? { error: `${method} ${why}. It only reads, so nothing on the page changed; it's safe to call again.` }
+  : { error: `${method}: ${UNKNOWN}. ${why[0].toUpperCase() + why.slice(1)}, and the call had already been sent, so it may or may ` +
+      `not have happened. Check the page (read_page, find or screenshot) before trying again.`, unknown: true };
+// How long a call may take: the usual limit plus whatever it was asked to wait.
+const callLimitMs = (method, params = {}) => {
+  const waitS = method === "wait" ? Number(params.timeout ?? params.seconds ?? 10) : method === "type" ? Number(params.waitReply || 0) : 0;
+  return CALL_TIMEOUT_MS + Math.min(Math.max(waitS || 0, 0), 600) * 1000;
+};
 const DIR = env("DIR") || path.join(os.homedir(), ".remora");
 // Before the rename the keys lived in ~/.opera-bridge. Copy them over once so an extension that's
 // already paired keeps working; the old folder is left as it was.
@@ -107,7 +123,11 @@ class Bridge {
   extInfo = null;
   hubSock = null; // relay: socket to hub
   nextId = 1;
-  pending = new Map(); // id -> { resolve, reject, timer } | { client, origId }
+  // id -> one call sent to the extension (or, on a relay, to the hub): { method, params, gen, timer, at } plus
+  // { resolve, reject } for this process's own calls or { client, origId, owner } for a relay's. Every entry
+  // ends when its deadline passes, its extension connection (gen) closes, or the relay that asked goes away.
+  pending = new Map();
+  extGen = 0; // counts extension connections, so an answer or a disconnect only touches calls of its own connection
 
   server = null;
   wss = null;
@@ -210,10 +230,7 @@ class Bridge {
     this.server.close();
     this.wss = this.server = null;
     this.ext = null;
-    for (const [id, p] of this.pending) {
-      this.pending.delete(id);
-      this.#settle(p, { error: "bridge hub moved to a newer process; retry" });
-    }
+    this.#failWhere(() => true, "the bridge hub moved to a newer process");
     if (IS_DAEMON) {
       // An always-on bridge only steps down for newer code: start again on it.
       const child = spawn(process.execPath, [SELF, "--daemon"], { detached: true, stdio: "ignore", windowsHide: true });
@@ -291,6 +308,7 @@ class Bridge {
         if (role === "extension") {
           if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
           this.ext = sock;
+          sock.gen = ++this.extGen;
           this.extOrigin = origin || null;
           this.extInfo = {
             version: msg.version, browser: msg.browser || "chromium", drivers: msg.drivers || ["cdp", "dom"],
@@ -302,17 +320,24 @@ class Bridge {
         return;
       }
       if (msg.type === "ping") return sock.send(JSON.stringify({ type: "pong" }));
-      if (role === "extension") this.#onExtResponse(msg);
+      if (role === "extension") this.#onExtResponse(msg, sock.gen);
       else this.#onClientRequest(sock, msg);
     });
     sock.on("close", () => {
       clearTimeout(helloTimer);
-      if (role === "extension" && this.ext === sock) {
-        this.ext = null;
-        log("extension disconnected");
+      if (role === "extension" && sock.gen) {
+        const current = this.ext === sock;
+        if (current) { this.ext = null; log("extension disconnected"); }
+        // A replaced connection's calls end too: the new connection never answers them.
+        this.#failWhere((p) => p.gen === sock.gen,
+          current ? "the browser extension disconnected" : "the browser extension reconnected (a new connection replaced the old one)");
+      }
+      if (role === "client") {
+        // The relay that asked is gone: nobody is left to tell. The extension may still be running the call.
         for (const [id, p] of this.pending) {
-          this.pending.delete(id);
-          this.#settle(p, { error: "Browser extension disconnected mid-call" });
+          if (p.client !== sock) continue;
+          this.#drop(id, p);
+          log(`relay client left while ${p.method} (call ${id}) was running; its answer will be dropped`);
         }
       }
     });
@@ -381,17 +406,46 @@ class Bridge {
   }
 
   #settle(p, msg) {
+    clearTimeout(p.timer);
     if (p.client) {
       if (p.client.readyState === WebSocket.OPEN) p.client.send(JSON.stringify({ ...msg, id: p.origId }));
-    } else {
-      clearTimeout(p.timer);
-      msg.error != null ? p.reject(new Error(msg.error)) : p.resolve(msg.result);
+    } else msg.error != null ? p.reject(Object.assign(new Error(msg.error), { unknown: !!msg.unknown })) : p.resolve(msg.result);
+  }
+
+  #drop(id, p) {
+    clearTimeout(p.timer);
+    this.pending.delete(id);
+    this.lateIds.set(id, p.method);
+    if (this.lateIds.size > 200) this.lateIds.delete(this.lateIds.keys().next().value);
+  }
+  lateIds = new Map(); // calls given up on, so a late answer is logged rather than silently lost
+
+  // Ends every pending call matching pick(p), telling whoever asked why (and whether it may have happened).
+  #failWhere(pick, why) {
+    for (const [id, p] of this.pending) {
+      if (!pick(p)) continue;
+      this.#drop(id, p);
+      this.#settle(p, interrupted(p.method, p.params, why));
     }
   }
 
-  #onExtResponse(msg) {
+  // Registers a call before sending it; the deadline fails it as interrupted.
+  #track(id, entry, limitMs) {
+    entry.at = Date.now();
+    entry.timer = setTimeout(() => {
+      if (this.pending.get(id) !== entry) return;
+      this.#drop(id, entry);
+      this.#settle(entry, interrupted(entry.method, entry.params, `timed out after ${+(limitMs / 1000).toFixed(1)} s`));
+    }, limitMs);
+    this.pending.set(id, entry);
+  }
+
+  #onExtResponse(msg, gen) {
     const p = this.pending.get(msg.id);
-    if (!p) return;
+    if (!p || p.gen !== gen) {
+      if (this.lateIds.has(msg.id)) log(`late answer to ${this.lateIds.get(msg.id)} (call ${msg.id}) after it was given up on; dropped`);
+      return;
+    }
     this.pending.delete(msg.id);
     this.#settle(p, msg);
   }
@@ -413,17 +467,21 @@ class Bridge {
       if (yielded) setTimeout(() => this.#stepDown(them), 50);
       return;
     }
-    if (!this.ext) {
+    if (!this.ext || this.ext.readyState !== WebSocket.OPEN) {
       return client.send(JSON.stringify({ id: msg.id, error: NOT_CONNECTED }));
     }
     const id = this.nextId++;
-    this.pending.set(id, { client, origId: msg.id });
-    this.ext.send(JSON.stringify({ id, method: msg.method, params: msg.params }));
+    const params = msg.params || {};
+    // A little past the relay's own limit, so the relay normally reports the timeout itself.
+    this.#track(id, { client, origId: msg.id, owner: params.__owner || null, method: msg.method, params, gen: this.ext.gen },
+      callLimitMs(msg.method, params) + 2000);
+    this.ext.send(JSON.stringify({ id, method: msg.method, params }));
   }
 
   #localStatus() {
     return {
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      pendingCalls: [...this.pending.values()].map((p) => ({ method: p.method, runningS: Math.round((Date.now() - p.at) / 1000), ...(p.owner ? { owner: p.owner } : {}) })),
       ...(pairs.status().problem ? { pairingProblem: pairs.status().problem } : {}),
       ...(this.pairRequests.size ? {
         pairingRequests: this.#requestList(),
@@ -442,16 +500,14 @@ class Bridge {
       try { msg = JSON.parse(raw); } catch { return; }
       if (msg.type === "welcome") { this.hubSock = sock; return; }
       const p = this.pending.get(msg.id);
-      if (!p) return;
+      if (!p || p.gen !== sock.gen) return;
       this.pending.delete(msg.id);
       this.#settle(p, msg);
     });
+    sock.gen = ++this.extGen; // on a relay, the hub connection plays the extension connection's part
     sock.on("close", async () => {
       if (this.hubSock === sock) this.hubSock = null;
-      for (const [id, p] of this.pending) {
-        this.pending.delete(id);
-        this.#settle(p, { error: "lost connection to bridge hub" });
-      }
+      this.#failWhere((p) => p.gen === sock.gen, "the connection to the bridge hub was lost");
       // The hub's Claude session may have exited: try to take over the port, else reconnect.
       setTimeout(async () => {
         try {
@@ -478,17 +534,15 @@ class Bridge {
     await this.#waitReady();
     if (this.mode === "hub" && method === "__status") return this.#localStatus();
     const target = this.mode === "hub" ? this.ext : this.hubSock;
-    if (!target) throw new Error(this.mode === "hub" ? NOT_CONNECTED : "Bridge hub not reachable yet; retry in a few seconds.");
+    // Not sent: nothing happened, and the error says so plainly.
+    if (!target || target.readyState !== WebSocket.OPEN) {
+      throw new Error(this.mode === "hub" ? NOT_CONNECTED : "Bridge hub not reachable yet (nothing was sent); try again in a few seconds.");
+    }
     const id = this.nextId++;
-    const waitS = method === "wait" ? Number(params.timeout ?? params.seconds ?? 10) : method === "type" ? Number(params.waitReply || 0) : 0;
-    const limitMs = CALL_TIMEOUT_MS + Math.min(Math.max(waitS || 0, 0), 600) * 1000;
+    const sent = { ...params, __owner: CLIENT_ID };
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`${method} timed out after ${limitMs / 1000}s`));
-      }, limitMs);
-      this.pending.set(id, { resolve, reject, timer });
-      target.send(JSON.stringify({ id, method, params: { ...params, __owner: CLIENT_ID } }));
+      this.#track(id, { resolve, reject, method, params, gen: target.gen, owner: CLIENT_ID }, callLimitMs(method, params));
+      target.send(JSON.stringify({ id, method, params: sent }));
     });
   }
 }
@@ -524,7 +578,9 @@ const INSTRUCTIONS =
   "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events), " +
   "dialog:\"accept\"|\"dismiss\" (answers an alert/confirm/prompt the action opens; otherwise the result says how to answer it). " +
   "Fewest calls: a chat reply is find name -> click -> find the message box -> type {ref, text, submit:true, waitReply:60}, " +
-  "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s.";
+  "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s. " +
+  "An error saying \"outcome unknown\" means the action was sent but its answer was lost: it may have happened, so check the page " +
+  "before repeating it.";
 
 const T = {
   tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },
@@ -630,7 +686,12 @@ async function runBatch(steps) {
       const r = await runTool(name, stepArgs);
       for (const c of r.content) content.push(c.type === "text" ? { type: "text", text: `${i + 1}. ${c.text}` } : c);
     } catch (e) {
-      content.push({ type: "text", text: `${i + 1}. ${name} failed: ${e.message}${last ? "" : ` (steps ${i + 2}-${steps.length} not run)`}` });
+      // Nothing is retried. After a step whose outcome is unknown the page may not be where the rest expects.
+      const skipped = i + 2 === steps.length ? `step ${steps.length}` : `steps ${i + 2}-${steps.length}`;
+      const rest = last ? "" : e.unknown
+        ? ` (${skipped} not run: step ${i + 1} may or may not have happened, so check the page first)`
+        : ` (${skipped} not run)`;
+      content.push({ type: "text", text: `${i + 1}. ${name} failed: ${e.message}${rest}` });
       return { content, isError: true };
     }
   }

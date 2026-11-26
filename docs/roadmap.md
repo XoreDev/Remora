@@ -5,7 +5,7 @@ opt-in recording). Each item says what's there now (with the code it's in), what
 "Source finding" = read in the code; "fixture" = shown by a local test page; "shipping browser" = seen in a real
 installed browser profile.
 
-## Now: the next repairs, in order (1, 2 and 3 are done)
+## Now: the next repairs, in order (1 to 4 are done)
 
 ### 1. Screenshots of the wrong tab: done (0.3.1)
 
@@ -33,17 +33,17 @@ the extension key not accepted, status and `setup/pair.mjs` say how to fix it, t
 through a temporary file renamed into place. Entries from before approvals existed still count as approved.
 Tested by `test/pairing.mjs` (fake file system and the bridge over its local socket) and both browser suites.
 
-### 4. Interrupted actions
+### 4. Interrupted actions: done (0.3.1)
 
-- **Now (source finding):** the hub forwards a relay's call as `pending.set(id, { client, origId })` (line 429)
-  with no deadline and no record of which client or extension connection it belongs to; if the extension
-  reconnects (a new connection) the old entry can sit there. A timeout (line 496) can happen after a click was
-  already sent to the page, and the error reads like "it didn't happen".
-- **Done when:** each pending call carries its owner, the extension connection's generation and a deadline, and is
-  cleared when any of them ends. Errors after the action may have started say "outcome unknown: check the page
-  before trying again". A batch stops at such a step and doesn't run the rest; nothing is retried automatically.
-- **Test:** a fake extension that never answers, answers late, or reconnects mid-call; a relay client that
-  disconnects mid-call; a batch whose second step times out.
+Each pending call (`server/index.mjs`, `#track`) carries its method, owner, the extension connection's generation and
+a deadline, and ends when any of them does: the deadline (the relay's limit plus 2 s on the hub, so the relay reports
+it first), the extension connection closing or being replaced (the old connection's calls end at once), or the relay
+client that asked leaving. A late answer is logged and dropped, and an answer from another connection is never
+matched to a call. An action cut off after it was sent says "outcome unknown: check the page before trying again";
+a read says it's safe to call again; a call never sent says so. `batch` stops at an unknown step and says why the
+rest wasn't run. Nothing is retried. Status lists pending calls. Tested by `test/interrupted.mjs` (no browser): a
+fake extension that never answers, answers late, reconnects and disconnects mid-call; a relay client leaving
+mid-call; a relay bridge whose hub exits mid-call; a batch whose second step times out.
 
 ### 5. Setup readiness
 

@@ -190,10 +190,21 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 - Uploads: 25 MB per call.
 - Only one browser is connected at a time: the last one to connect takes over until you press Connect in the other.
 
+## When a call is cut off
+
+Every call has a deadline (60 s, plus any `wait` or `waitReply` asked for) and belongs to one extension connection
+and one AI session. It ends when its deadline passes, when that connection closes or is replaced (the extension
+reconnected), or when the session that asked goes away; a late answer is logged and dropped, never given to another
+call. Nothing is retried. If an action (click, type, navigate, tabs create...) was already sent, the error says
+**outcome unknown**: it may have happened, so check the page before trying again. A read that's cut off says it's safe
+to call again. A `batch` stops at such a step and says the rest wasn't run. A call that couldn't be sent at all (not
+connected) says so plainly.
+
 ## Test
 
 `cd server; pnpm test` runs every suite below one after another and prints what each result is evidence of
-(Chromium extension integration, Playwright Firefox integration, WebKit page harness, bridge handover); a suite
+(Chromium extension integration, Playwright Firefox integration, WebKit page harness, bridge handover, pairing,
+interrupted calls with a fake extension); a suite
 whose browser isn't set up is listed as skipped, not passed. Each uses a throwaway profile, temporary keys and its
 own ports. `pnpm run perf` (needs `PLAYWRIGHT_CORE`) measures Remora's page-side costs in WebKit: p50/p95 latency,
 bytes, elements scanned, retained bytes (see docs/roadmap.md, Later). A real Safari extension needs a Mac.
