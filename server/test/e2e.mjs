@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -51,13 +51,23 @@ try {
       await sleep(500);
       try {
         const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-        sw = list.find((t) => t.type === "service_worker" && t.url.endsWith("/background.js"));
+        // Edge and others run built-in extensions with a background.js too: pick ours by its manifest name.
+        for (const t of list.filter((t) => t.type === "service_worker" && t.url.endsWith("/background.js"))) {
+          const name = await new Promise((resolve) => {
+            const s = new WebSocket(t.webSocketDebuggerUrl);
+            s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "chrome.runtime.getManifest().name", returnByValue: true } })));
+            s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) { s.close(); resolve(m.result?.result?.value); } });
+            s.on("error", () => resolve(null));
+            setTimeout(() => resolve(null), 2000);
+          });
+          if (name === "Remora") { sw = t; break; }
+        }
       } catch {}
     }
   };
   launchOpera();
   await findSw();
-  check("extension service worker loaded in Opera GX", !!sw, sw?.url);
+  check(`extension service worker loaded (${path.basename(OPERA)})`, !!sw, sw?.url);
   if (!sw) throw new Error("extension did not load");
 
   swEval = (expression) => new Promise((resolve, reject) => {
@@ -134,6 +144,12 @@ try {
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");
   await uploadDragSuite(hub, WEB_PORT, "cdp");
+  await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
+    const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
+    // Opera has tabs.group but ignores it; every other Chromium browser groups them.
+    const opera = /OPR\//.test(await swEval("navigator.userAgent"));
+    return { ok: opera ? r.x === -1 : r.x > -1 && r.x === r.y && r.title === "Remora", info: (opera ? "Opera ignores tab groups: " : "") + JSON.stringify(r) };
+  });
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);

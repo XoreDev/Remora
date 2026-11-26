@@ -542,8 +542,8 @@ const obj = (properties, required) => ({ type: "object", properties, ...(require
 const at = { tabId: T.tab, ref: T.ref, x: T.num, y: T.num };
 const TOOLS = [
   ["status", "Connection, browser and bridge state.", obj({})],
-  ["tabs", "list (query filters), create (url), close or select (tabId).",
-    obj({ action: { enum: ["list", "create", "close", "select"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool })],
+  ["tabs", "list (query filters), create (url; goes in the Remora tab group), close or select (tabId), close_mine (every tab you opened).",
+    obj({ action: { enum: ["list", "create", "close", "select", "close_mine"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool })],
   ["navigate", 'Open a URL in a tab, or "back"/"forward". Waits for load.', obj({ url: T.str, tabId: T.tab }, ["url"])],
   ["read_page", 'Interactive elements in the viewport as [N] refs. scope "page": whole page; filter "all": add text; diff: only changes since last read.',
     obj({ tabId: T.tab, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num })],

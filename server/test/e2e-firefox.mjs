@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -125,6 +125,11 @@ try {
   await dialogSuite(hub, WEB_PORT, "dom", "firefox");
   await frameSuite(hub, WEB_PORT, "firefox");
   await uploadDragSuite(hub, WEB_PORT, "firefox");
+  await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
+    const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
+    const v = JSON.parse(r);
+    return { ok: v.group !== "function" || (v.x > -1 && v.x === v.y), info: r };
+  });
   const tabId = await driveSuite(hub, "dom", WEB_PORT, "firefox");
 
   const cdpErr = await hub.callTool({ name: "click", arguments: { tabId, x: 10, y: 10, driver: "cdp" } });

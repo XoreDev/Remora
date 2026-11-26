@@ -103,6 +103,10 @@ $("grant").onclick = async () => {
 
 // Takes effect the next time the browser opens; saved right away.
 $("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
+$("groupTabs").onchange = () => api.storage.local.set({ groupTabs: $("groupTabs").checked });
+api.storage.local.get("groupTabs").then((c) => ($("groupTabs").checked = c.groupTabs !== false));
+// Browsers without tab groups (Safari, Firefox before 138): nothing to switch.
+if (!api.tabs.group) $("groupTabs").closest("label").hidden = true;
 
 $("toggle").onclick = async () => {
   if (enabled && status === "replaced") return api.runtime.sendMessage({ type: "reconnect" });

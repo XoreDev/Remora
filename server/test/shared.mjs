@@ -316,3 +316,19 @@ export async function uploadDragSuite(hub, webPort, label) {
   }
 }
 const js = async (hub, tabId, code) => textOf(await call(hub, "javascript", { tabId, code }));
+
+// The agent's own tabs: marked in the list, closed together by close_mine. Returns the tab id it made.
+export async function agentTabsSuite(hub, webPort, label, groupCheck) {
+  const D = `[${label}]`;
+  const a = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/two` })).tabId;
+  const b = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/two` })).tabId;
+  const list = textOf(await call(hub, "tabs", { action: "list" }));
+  check(`tabs list marks the tabs the agent opened ${D}`, new RegExp(`^[* ]${a} .*\\(yours\\)$`, "m").test(list) && new RegExp(`^[* ]${b} .*\\(yours\\)$`, "m").test(list), list);
+  if (groupCheck) {
+    const g = await groupCheck(a, b);
+    check(`the agent's tabs share a "Remora" tab group ${D}`, g.ok, g.info);
+  }
+  const closed = textOf(await call(hub, "tabs", { action: "close_mine" }));
+  const after = textOf(await call(hub, "tabs", { action: "list" }));
+  check(`close_mine closes them ${D}`, !new RegExp(`^[* ](${a}|${b}) `, "m").test(after) && /closed \d+ tab/.test(closed), closed);
+}

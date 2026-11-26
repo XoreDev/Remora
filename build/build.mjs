@@ -10,7 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = path.join(root, "extension");
 const base = JSON.parse(fs.readFileSync(path.join(src, "manifest.json"), "utf8"));
 
-const withoutDebugger = (perms) => perms.filter((p) => p !== "debugger");
+// Firefox and Safari: no debugger API; tab grouping (where it exists) uses tabs.group, no tabGroups permission.
+const withoutDebugger = (perms) => perms.filter((p) => p !== "debugger" && p !== "tabGroups");
 // Firefox's default MV3 policy adds upgrade-insecure-requests, which turns ws://127.0.0.1 into
 // wss:// and the connection fails. Keep the default script rule, allow plain ws only to localhost.
 const LOCAL_WS_CSP = { extension_pages: "script-src 'self'; connect-src 'self' ws://127.0.0.1:*" };

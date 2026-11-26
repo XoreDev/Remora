@@ -758,6 +758,46 @@ function toCss(tab, x, y, coords) {
 }
 api.tabs.onRemoved.addListener((id) => { shotScale.delete(id); lastShot.delete(id); });
 
+// ------------------------------------------------------------------ the agent's tabs
+// Tabs the agent opens go into a "Remora" tab group per window (where the browser has tab groups), and
+// are remembered for tabs close_mine. Kept in storage.session: a restarted service worker still knows them.
+const groupOf = new Map(); // windowId -> groupId
+// Opera has tabs.group() but ignores it (it has "tab islands" instead): checked once, then left alone.
+let groupsWork = null;
+async function agentTabs() {
+  return new Set((await api.storage.session?.get("agentTabs").catch(() => null))?.agentTabs || []);
+}
+async function rememberAgentTab(tab) {
+  const mine = await agentTabs();
+  mine.add(tab.id);
+  await api.storage.session?.set({ agentTabs: [...mine] }).catch(() => {});
+  if (!api.tabs.group || groupsWork === false) return;
+  const { groupTabs } = await api.storage.local.get("groupTabs");
+  if (groupTabs === false) return;
+  try {
+    const existing = groupOf.get(tab.windowId);
+    const groupId = await api.tabs.group({ tabIds: [tab.id], ...(existing != null ? { groupId: existing } : { createProperties: { windowId: tab.windowId } }) });
+    if (groupsWork === null) {
+      groupsWork = (await api.tabs.get(tab.id)).groupId > -1;
+      if (!groupsWork) return;
+    }
+    if (existing == null) {
+      groupOf.set(tab.windowId, groupId);
+      await api.tabGroups?.update(groupId, { title: "Remora", color: "cyan" }).catch(() => {});
+    }
+  } catch {
+    // The group was closed or ungrouped by the user: start a new one next time.
+    if (groupOf.has(tab.windowId)) {
+      groupOf.delete(tab.windowId);
+      return rememberAgentTab(tab);
+    }
+  }
+}
+api.tabs.onRemoved.addListener(async (id) => {
+  const mine = await agentTabs();
+  if (mine.delete(id)) await api.storage.session?.set({ agentTabs: [...mine] }).catch(() => {});
+});
+
 // ------------------------------------------------------------------ commands
 const handlers = {
   __diag: async () => ({ slowDebuggerCommands: slowLog }),
@@ -777,15 +817,24 @@ const handlers = {
       const lines = [];
       let win = null;
       const windows = new Set(all.map((t) => t.windowId)).size;
+      const mine = await agentTabs();
       for (const t of all) {
         if (windows > 1 && t.windowId !== win) { win = t.windowId; lines.push(`window ${win}:`); }
-        lines.push(tabLine(t));
+        lines.push(tabLine(t) + (mine.has(t.id) ? "  (yours)" : ""));
       }
       return `${all.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
     }
     if (action === "create") {
       const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
+      await rememberAgentTab(t);
       return tabLine(url ? await waitForLoad(t.id) : t);
+    }
+    if (action === "close_mine") {
+      const ids = [...await agentTabs()];
+      const open = (await api.tabs.query({})).filter((t) => ids.includes(t.id)).map((t) => t.id);
+      if (open.length) await api.tabs.remove(open);
+      await api.storage.session?.set({ agentTabs: [] }).catch(() => {});
+      return `closed ${open.length} tab(s) the agent opened`;
     }
     if (tabId == null) throw new Error(`tabs ${action} needs tabId`);
     if (action === "close") { await api.tabs.remove(tabId); return `closed tab ${tabId}`; }
@@ -794,7 +843,7 @@ const handlers = {
       await api.windows.update(t.windowId, { focused: true }).catch(() => {});
       return tabLine({ ...t, active: true });
     }
-    throw new Error(`Unknown tabs action "${action}" (list, create, close, select)`);
+    throw new Error(`Unknown tabs action "${action}" (list, create, close, select, close_mine)`);
   },
   // Names used by bridge copies from before the tabs tool existed.
   tabs_list: (p) => handlers.tabs({ ...p, action: "list" }),
