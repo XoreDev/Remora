@@ -5,23 +5,15 @@ opt-in recording). Each item says what's there now (with the code it's in), what
 "Source finding" = read in the code; "fixture" = shown by a local test page; "shipping browser" = seen in a real
 installed browser profile.
 
-## Now: the next repairs, in order
+## Now: the next repairs, in order (1 is done)
 
-### 1. Screenshots of the wrong tab
+### 1. Screenshots of the wrong tab: done (0.3.1)
 
-- **Now (source finding):** `screenshot` in `extension/background.js` (`async screenshot(`, about line 1065)
-  activates a background tab (`tabs.update(... { active: true })`) before it checks its arguments (the iframe-ref
-  check comes after), so a bad call still switches the user's tab. The page-events path then captures
-  `tabs.captureVisibleTab(tab.windowId)`: whatever tab is visible in that window at that moment. If the user
-  switches tabs in between, the agent gets another tab's pixels, and `lastShot` (the "unchanged" cache) is
-  updated under the requested tab's id.
-- **Done when:** the user's focus is kept by default; a background tab returns "this tab isn't visible; take a
-  screenshot after `tabs select`, or allow switching with `focus:true`"; arguments are validated before anything
-  changes; after capture, the active tab of that window is checked again and a mismatch discards the image
-  (no cache update) and says so.
-- **Test:** two local fixture pages in one window. Screenshot of the background one: no tab switch, clear result.
-  With `focus:true`: a switch, then a switch back by the "user" (browser automation) during the capture: no image
-  of the other page is returned and the cache isn't touched. Both drivers, Chromium and Firefox.
+`screenshot` checks its arguments first, captures only a tab that's on screen (a background tab or minimized
+window gets "isn't on screen ... pass focus:true", and the user's tab stays in front), and after capturing checks
+the tab is still the visible one: if the user switched, the image is discarded and the "unchanged" cache isn't
+touched. Tested with two pages and a tab switch mid-capture (`screenshotFocusSuite`: Chromium debugger and page
+capture, Firefox).
 
 ### 2. Each client's own tabs
 

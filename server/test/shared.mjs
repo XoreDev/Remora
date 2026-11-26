@@ -621,3 +621,42 @@ export async function nativeDialogSuite(hub, webPort, label, { disconnect = true
   }
   await call(hub, "tabs", { action: "close", tabId });
 }
+
+// Screenshots keep the user's focus: a background tab isn't captured or switched to unless focus:true,
+// bad arguments change nothing, and a tab switch by the user during the capture discards the image without
+// touching the "unchanged" cache. Harness: user.activate(tabId) (the browser's own automation),
+// setShotDelay(ms) (a pause right before the capture), shotCache() (tabs with a cache entry).
+export async function screenshotFocusSuite(hub, webPort, label, { driver } = {}) {
+  const D = `[${label}]`;
+  const open = async (q) => tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/two?${q}` })).tabId;
+  const front = async () => textOf(await call(hub, "tabs", { action: "list" })).match(/^\*(\d+) /m)?.[1];
+  const shot = (args) => hub.callTool({ name: "screenshot", arguments: { driver, ...args } });
+  const a = await open("a"), b = await open("b");
+  check(`(setup) the second tab is in front ${D}`, (await front()) === String(b));
+
+  const bg = await shot({ tabId: a });
+  check(`a background tab isn't captured, and says how ${D}`, bg.isError && /isn't on screen/.test(textOf(bg)) && /focus:true/.test(textOf(bg)) && !bg.content.some((c) => c.type === "image"), textOf(bg));
+  check(`...and the user's tab stays in front ${D}`, (await front()) === String(b));
+  const badRef = await shot({ tabId: a, ref: "1.2", focus: true });
+  check(`bad arguments fail before anything changes ${D}`, badRef.isError && (await front()) === String(b), textOf(badRef));
+  const badQ = await shot({ tabId: a, quality: 0, focus: true });
+  check(`an invalid quality fails before anything changes ${D}`, badQ.isError && (await front()) === String(b), textOf(badQ));
+  const fo = await shot({ tabId: a, focus: true });
+  check(`focus:true brings it to the front and captures it ${D}`, !fo.isError && fo.content.some((c) => c.type === "image") && new RegExp(`brought tab ${a} to the front`).test(textOf(fo)) && (await front()) === String(a), textOf(fo));
+
+  // The user switches tabs during the capture.
+  const c = await open("c");
+  await harness.setShotDelay(1500);
+  const racing = shot({ tabId: c });
+  await sleep(500);
+  await harness.user.activate(b);
+  const raced = await racing;
+  await harness.setShotDelay(0);
+  check(`a tab switch during the capture discards the image ${D}`, raced.isError && /switched tabs/.test(textOf(raced)) && !raced.content.some((c) => c.type === "image"), textOf(raced));
+  if (harness.shotCache) check(`...and leaves no cache entry for that tab ${D}`, !(await harness.shotCache()).includes(c), JSON.stringify(await harness.shotCache()));
+  await harness.user.activate(c);
+  await sleep(300);
+  const again = await shot({ tabId: c });
+  check(`back in front, it captures normally ${D}`, !again.isError && again.content.some((c) => c.type === "image"), textOf(again));
+  for (const t of [a, b, c]) await call(hub, "tabs", { action: "close", tabId: t }).catch(() => {});
+}

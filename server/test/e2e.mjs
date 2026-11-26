@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, harness } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, harness } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -178,6 +178,8 @@ try {
     grant: (tabId, o) => swEval(`remoraRecord(${tabId}, ${JSON.stringify(o)}).then(() => true)`),
     stop: (tabId) => swEval(`remoraStopRecording(${tabId}).then(() => true)`),
     debug: async () => JSON.parse(await swEval("JSON.stringify(remoraDiagDebug())")),
+    setShotDelay: (ms) => swEval(`self.__remoraTestShotDelay = ${ms}; true`),
+    shotCache: () => swEval("remoraShotCache()"),
     user: {
       async answer(tabId, selector, accept) {
         const c = await pageSession(tabId);
@@ -195,6 +197,11 @@ try {
       // The popup's Disconnect: the setEnabled message, which ends recording and releases the debugger.
       disconnect: async () => { await swEval("remoraSetEnabled(false)"); await waitConnected(false); },
       reconnect: async () => { await swEval("remoraSetEnabled(true)"); await waitConnected(true); },
+      async activate(tabId) {
+        const url = await swEval(`chrome.tabs.get(${tabId}).then((t) => t.url)`);
+        const t = (await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()).find((x) => x.type === "page" && x.url === url);
+        await fetch(`http://127.0.0.1:${CDP_PORT}/json/activate/${t.id}`);
+      },
       async plantOldHook(tabId) {
         const c = await pageSession(tabId);
         await c.send("Runtime.evaluate", { expression: OLD_HOOK });
@@ -244,6 +251,8 @@ try {
   }
   await sensitiveSuite(hub, WEB_PORT, "cdp", { prompt: true });
   await nativeDialogSuite(hub, WEB_PORT, "cdp", { oldHook: true });
+  await screenshotFocusSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+  await screenshotFocusSuite(hub, WEB_PORT, "chromium dom capture", { driver: "dom" });
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.

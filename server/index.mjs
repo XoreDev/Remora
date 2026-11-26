@@ -550,8 +550,8 @@ const TOOLS = [
   ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, tabId: T.tab }, ["query"])],
   ["get_page_text", 'Main text, 6000 chars at a time (offset continues; from "end" for the newest part of a chat or feed).',
     obj({ tabId: T.tab, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } })],
-  ["screenshot", "Viewport image, 1024px wide (maxWidth 0: full size). ref: just that element. Identical images aren't resent unless force.",
-    obj({ tabId: T.tab, ref: T.ref, maxWidth: T.num, quality: T.num, force: T.bool })],
+  ["screenshot", "Viewport image of a tab on screen, 1024px wide (maxWidth 0: full size). ref: just that element. focus: bring a background tab to the front first. Identical images aren't resent unless force.",
+    obj({ tabId: T.tab, ref: T.ref, maxWidth: T.num, quality: T.num, force: T.bool, focus: T.bool })],
   ["click", 'Click a ref or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str })],
   ["hover", "Move the mouse over a ref or x/y.", obj({ ...at })],
@@ -620,7 +620,7 @@ async function runTool(name, args) {
     const note = r.element
       ? `element [${r.element}] ${r.width}x${r.height}; act on it by ref`
       : `tab ${r.tabId} ${r.width}x${r.height}` + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "");
-    return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${note} via ${r.driver}` }] };
+    return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${r.switched || ""}${note} via ${r.driver}` }] };
   }
   return text(await bridge.call(name, args));
 }

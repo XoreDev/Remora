@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, harness } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, harness } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -47,8 +47,11 @@ function bidiConnect(url) {
       m.type === "error" ? p.reject(new Error(`${m.error}: ${m.message}`)) : p.resolve(m.result);
     });
     s.on("open", () => resolve({
+      // Every command is time-limited, so a stuck one fails the test instead of hanging it.
       send: (method, params = {}) => new Promise((res, rej) => {
-        const n = ++id; pending.set(n, { resolve: res, reject: rej });
+        const n = ++id;
+        const t = setTimeout(() => { pending.delete(n); rej(new Error(`BiDi ${method} got no answer in 15 s`)); }, 15_000);
+        pending.set(n, { resolve: (v) => { clearTimeout(t); res(v); }, reject: (e) => { clearTimeout(t); rej(e); } });
         s.send(JSON.stringify({ id: n, method, params }));
       }),
       onEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
@@ -129,10 +132,16 @@ try {
   // through WebDriver BiDi (Firefox's automation, not Remora).
   const OLD_HOOK = execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8" });
   await bidi.send("session.subscribe", { events: ["browsingContext.userPromptOpened"] });
+  // The tab's BiDi context, found by URL (a tab that was just switched can take a moment to show up).
   const contextOf = async (tabId) => {
-    const url = await popupEval(`browser.tabs.get(${tabId}).then((t) => t.url)`);
-    const { contexts } = await bidi.send("browsingContext.getTree", {});
-    return contexts.find((c) => c.url === url)?.context;
+    for (let i = 0; i < 20; i++) {
+      const url = await popupEval(`browser.tabs.get(${tabId}).then((t) => t.url)`);
+      const { contexts } = await bidi.send("browsingContext.getTree", {});
+      const c = contexts.find((x) => x.url === url)?.context;
+      if (c) return c;
+      await sleep(200);
+    }
+    throw new Error(`no browsing context for tab ${tabId}`);
   };
   const inPage = async (context, expression) => (await bidi.send("script.evaluate", { expression, target: { context }, awaitPromise: false })).result?.value;
   const message = (m) => popupEval(`browser.runtime.sendMessage(${JSON.stringify(m)}).then((r) => JSON.stringify(r ?? null))`);
@@ -146,6 +155,8 @@ try {
   Object.assign(harness, {
     grant: (tabId, o) => message({ type: "diag", action: "start", tabId, ...o }),
     stop: (tabId) => message({ type: "diag", action: "stop", tabId }),
+    setShotDelay: (ms) => popupEval(`browser.runtime.getBackgroundPage().then((w) => { w.__remoraTestShotDelay = ${ms}; return true; })`),
+    shotCache: async () => JSON.parse(await popupEval("browser.runtime.getBackgroundPage().then((w) => JSON.stringify(w.remoraShotCache()))")),
     user: {
       async answer(tabId, selector, accept) {
         const context = await contextOf(tabId);
@@ -161,6 +172,8 @@ try {
       disconnect: async () => { await message({ type: "setEnabled", enabled: false }); await waitConnected(false); },
       reconnect: async () => { await message({ type: "setEnabled", enabled: true }); await waitConnected(true); },
       plantOldHook: async (tabId) => inPage(await contextOf(tabId), OLD_HOOK),
+      // A tab switch like the user's click (BiDi's browsingContext.activate sometimes never answers here).
+      activate: (tabId) => popupEval(`browser.tabs.update(${tabId}, { active: true }).then(() => true)`),
       retireOldHook: () => message({ type: "retireOldHook" }),
     },
   });
@@ -171,6 +184,7 @@ try {
   await diagSuite(hub, WEB_PORT, "firefox", { backend: "dom" });
   await sensitiveSuite(hub, WEB_PORT, "firefox");
   await nativeDialogSuite(hub, WEB_PORT, "firefox", { oldHook: true });
+  await screenshotFocusSuite(hub, WEB_PORT, "firefox");
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);
@@ -189,7 +203,7 @@ try {
 } finally {
   web.close();
   daemon?.kill();
-  try { await bidi?.send("browser.close"); } catch {}
+  try { await Promise.race([bidi?.send("browser.close"), sleep(5000)]); } catch {}
   bidi?.close();
   await sleep(1500);
   try {

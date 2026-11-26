@@ -84,7 +84,7 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 `status`, `tabs` (list with a filter, create, close, select), `navigate` (url / back / forward), `read_page`
 (`[N]` refs; viewport by default, `scope:"page"` for everything, `diff:true` for changes only), `find`,
 `get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
-default, `ref` for one element), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
+default, `ref` for one element; only a tab on screen, `focus:true` brings one to the front), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
 call; `waitReply` also returns the answer), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
 `console_messages`, `network` (requests with status, size and time; `onlyErrors`; `id` for a response body; both
 only for a tab the user records, see below),

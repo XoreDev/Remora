@@ -47,6 +47,12 @@ Baseline: clean 0.3.0 at `7d1e4ee` (checked: `git status` clean, manifest/packag
   reads don't start it, metadata vs bodies, 3 MB response with no length, Resource Timing kept, navigation, Stop,
   expiry, Disconnect), popup controls, WebKit page-side dialog checks.
 
+## Also in 0.3.1: screenshots keep your tab in front
+
+`screenshot` no longer switches to a background tab unless the call passes `focus:true`; it validates arguments
+first, and discards an image (without caching it) when the visible tab changes during the capture. Roadmap item 1;
+test `screenshotFocusSuite` (Chromium debugger and page capture, Firefox).
+
 ## Commands and results (2026-11-26, this machine)
 
 | Command | Result | Evidence type |

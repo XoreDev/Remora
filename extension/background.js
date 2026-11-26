@@ -252,6 +252,7 @@ self.remoraState = () => state;
 self.remoraRecord = (tabId, opts = {}) => startDiag(tabId, opts); // the popup's Record this tab
 self.remoraStopRecording = (tabId) => endDiag(tabId, "the user stopped it"); // what the popup's Stop says
 self.remoraRetireOldHook = () => retireOldHook();
+self.remoraShotCache = () => [...lastShot.keys()]; // tests: which tabs have an "unchanged" cache entry
 self.remoraSetEnabled = (on) => setEnabled(on).then(() => true);
 self.remoraDiagDebug = () => ({
   grants, ended,
@@ -1062,15 +1063,35 @@ const handlers = {
     return snapshotFrames(tab, { filter: "all", query, maxChars: 4000, scope: "page" });
   },
 
-  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, force = false, driver }) {
+  // Only the tab the user can see is captured, and the user's focus is left alone: a background tab (or a
+  // minimized window) gets a clear answer instead of a switch, unless the call passes focus:true. Arguments
+  // are checked before anything changes. If the visible tab changes while capturing (the user switched),
+  // the image is thrown away and the "unchanged" cache isn't touched, so another tab's pixels never come
+  // back under this tab's id.
+  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, force = false, focus = false, driver }) {
+    if (ref != null && splitRef(ref).frameId) throw new Error(`Element screenshots inside iframes aren't supported; take a screenshot without ref.`);
+    if (!(Number(quality) >= 1 && Number(quality) <= 100)) throw new Error("quality is 1-100");
+    if (!(Number(maxWidth) >= 0)) throw new Error("maxWidth is a number of pixels (0: full size)");
     const d = await pickDriver(driver);
     let tab = await scriptableTab(tabId);
-    if (!tab.active) {
+    const shown = async (t) => {
+      const w = await api.windows.get(t.windowId).catch(() => null);
+      const [front] = await api.tabs.query({ active: true, windowId: t.windowId });
+      return front?.id === t.id && w?.state !== "minimized";
+    };
+    let switched = "";
+    if (!(await shown(tab))) {
+      if (!focus) {
+        throw new Error(`Tab ${tab.id} isn't on screen (it's a background tab or its window is minimized), so it wasn't captured ` +
+          `and the user's view wasn't changed. Pass focus:true to bring it to the front first, or tabs select it.`);
+      }
       tab = await api.tabs.update(tab.id, { active: true });
+      const w = await api.windows.get(tab.windowId).catch(() => null);
+      if (w?.state === "minimized") await api.windows.update(tab.windowId, { state: "normal" }).catch(() => {});
+      switched = `brought tab ${tab.id} to the front; `;
       await sleep(300);
     }
     let rect = null;
-    if (ref != null && splitRef(ref).frameId) throw new Error(`Element screenshots inside iframes aren't supported; take a screenshot without ref.`);
     if (ref != null) {
       ({ ref } = await checkRef(tab, ref));
       rect = await inject(at(tab), refRect, [normRef(ref)]);
@@ -1090,11 +1111,24 @@ const handlers = {
       const vv = (await cdp(tab.id, "Page.getLayoutMetrics")).cssVisualViewport;
       if (!rect) { cssW = vv.clientWidth; cssH = vv.clientHeight; } // excludes scrollbars
       const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
-      const shot = await cdp(tab.id, "Page.captureScreenshot", {
+      if (self.__remoraTestShotDelay) await sleep(self.__remoraTestShotDelay); // tests: time to switch tabs here
+      const capture = cdp(tab.id, "Page.captureScreenshot", {
         format: "jpeg", quality,
         // scale s/dpr => s image pixels per CSS pixel.
         clip: { x: vv.pageX + region.x, y: vv.pageY + region.y, width: cssW, height: cssH, scale: s / vp.dpr },
       });
+      capture.catch(() => {});
+      // A tab that goes to the background mid-capture can stop rendering, and the capture then waits. Watch
+      // for that and give up at once with the real reason.
+      let watching = true;
+      const watch = (async () => {
+        while (watching) {
+          await sleep(200);
+          if (watching && !(await shown(tab))) throw new Error(`Tab ${tab.id} stopped being the visible tab while it was captured (the user switched tabs), so the image was discarded. Try again.`);
+        }
+      })();
+      let shot;
+      try { shot = await Promise.race([capture, watch]); } finally { watching = false; }
       data = shot.data;
     } else {
       // Every browser: capture the visible tab, then crop/scale on a canvas. Chromium allows about two
@@ -1102,7 +1136,9 @@ const handlers = {
       const wait = lastCaptureAt + 550 - Date.now();
       if (wait > 0) await sleep(wait);
       lastCaptureAt = Date.now();
+      if (self.__remoraTestShotDelay) await sleep(self.__remoraTestShotDelay); // tests: time to switch tabs here
       const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality });
+      if (!(await shown(tab))) throw new Error(`The visible tab changed while capturing tab ${tab.id} (the user switched tabs), so the image was discarded. Try again.`);
       const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
       if (!rect && s === 1 && Math.abs(vp.dpr - 1) < 0.01) data = dataUrl.slice(dataUrl.indexOf(",") + 1);
       else if (typeof OffscreenCanvas !== "undefined") {
@@ -1117,6 +1153,7 @@ const handlers = {
         data = toBase64(await (await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 })).arrayBuffer());
       } else data = dataUrl.slice(dataUrl.indexOf(",") + 1);
     }
+    if (!(await shown(tab))) throw new Error(`Tab ${tab.id} stopped being the visible tab while it was captured (the user switched tabs), so the image was discarded. Try again.`);
     const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
     const width = Math.round(cssW * s), height = Math.round(cssH * s);
     if (!rect) shotScale.set(tab.id, s);
@@ -1125,7 +1162,7 @@ const handlers = {
     lastShot.set(tab.id, key);
     return {
       tabId: tab.id, url: tab.url, data: unchanged ? null : data, unchanged, width, height,
-      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: d,
+      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: d, switched,
     };
   },
 
