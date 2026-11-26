@@ -187,6 +187,12 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 
 ## Test
 
+`cd server; pnpm test` runs every suite below one after another and prints what each result is evidence of
+(Chromium extension integration, Playwright Firefox integration, WebKit page harness, bridge handover); a suite
+whose browser isn't set up is listed as skipped, not passed. Each uses a throwaway profile, temporary keys and its
+own ports. `pnpm run perf` (needs `PLAYWRIGHT_CORE`) measures Remora's page-side costs in WebKit: p50/p95 latency,
+bytes, elements scanned, retained bytes (see docs/roadmap.md, Later). A real Safari extension needs a Mac.
+
 `cd server; node test/e2e.mjs` starts a throwaway Opera GX profile with the extension loaded, on test port 17399, and
 runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/Safari path).
 

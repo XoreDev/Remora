@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+// Every test, one after another, with what each result is evidence of. Each suite uses a throwaway
+// browser profile, temporary keys (its own REMORA_DIR) and its own loopback ports, so nothing here touches
+// a real install, signs anything or publishes anything.
+//   cd server; pnpm test            (or: node test/run-all.mjs)
+// Suites whose browser isn't available are skipped and listed as skipped, never as passed:
+//   Chromium   OPERA_EXE (any Chromium browser; default: Opera GX in its usual place)
+//   Firefox    FIREFOX_EXE (Playwright's build works; see README, Test)
+//   WebKit     PLAYWRIGHT_CORE (a playwright-core folder with WebKit installed)
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const chromium = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA || "", "Programs", "Opera GX", "opera.exe");
+const suites = [
+  { file: "handover.mjs", evidence: "bridge hub handover (Node only)", ready: true },
+  { file: "e2e-webkit.mjs", evidence: "WebKit page harness: the extension's page code in WebKit, not the Safari extension runtime",
+    ready: !!process.env.PLAYWRIGHT_CORE, need: "PLAYWRIGHT_CORE" },
+  { file: "e2e.mjs", evidence: `Chromium extension integration (${path.basename(chromium)})`, ready: fs.existsSync(chromium), need: "OPERA_EXE" },
+  { file: "e2e-firefox.mjs", evidence: "Playwright Firefox integration (temporary add-on)", ready: !!process.env.FIREFOX_EXE && fs.existsSync(process.env.FIREFOX_EXE), need: "FIREFOX_EXE" },
+];
+const rows = [];
+for (const s of suites) {
+  if (!s.ready) { rows.push([s.file, "skipped", `set ${s.need}`, s.evidence]); continue; }
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [path.join(here, s.file)], { cwd: path.join(here, ".."), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const out = (r.stdout || "") + (r.stderr || "");
+  const pass = (out.match(/^PASS /gm) || []).length, fail = (out.match(/^FAIL /gm) || []).length;
+  if (r.status !== 0) process.stdout.write(out.split("\n").filter((l) => l.startsWith("FAIL")).join("\n") + "\n");
+  rows.push([s.file, r.status === 0 ? "passed" : "FAILED", `${pass} passed, ${fail} failed, ${Math.round((Date.now() - t0) / 1000)} s`, s.evidence]);
+}
+console.log("\nsuite              result   checks                            evidence");
+for (const [f, res, n, ev] of rows) console.log(`${f.padEnd(18)} ${res.padEnd(8)} ${n.padEnd(33)} ${ev}`);
+console.log("\nNot covered by any suite: a real Safari extension (needs a Mac with Xcode).");
+process.exit(rows.some((r) => r[1] === "FAILED") ? 1 : 0);
