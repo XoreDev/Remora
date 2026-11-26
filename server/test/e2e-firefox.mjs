@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -156,6 +156,10 @@ try {
     }
   };
   Object.assign(harness, {
+    // The setup page is Remora's popup in a tab: its Pause button, pressed as the person would.
+    pause: (on) => popupEval(`(async () => { await new Promise((r) => setTimeout(r, 400)); const b = document.getElementById("pause"); if ((b.textContent === "Resume") !== ${on}) { b.click(); await new Promise((r) => setTimeout(r, 500)); } return document.getElementById("pauseNote").textContent; })()`),
+    badge: () => popupEval("browser.action.getBadgeText({})"),
+    popupUrl: `moz-extension://${ADDON_UUID}/popup.html`,
     grant: (tabId, o) => message({ type: "diag", action: "start", tabId, ...o }),
     stop: (tabId) => message({ type: "diag", action: "stop", tabId }),
     setShotDelay: (ms) => popupEval(`browser.runtime.getBackgroundPage().then((w) => { w.__remoraTestShotDelay = ${ms}; return true; })`),
@@ -192,6 +196,7 @@ try {
   await screenshotFocusSuite(hub, WEB_PORT, "firefox");
   await ownershipSuite(hub, WEB_PORT, PORT, "firefox");
   await setupCheckSuite(hub, PORT, "firefox", { drivers: ["dom"] });
+  await pauseSuite(hub, WEB_PORT, "firefox");
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);

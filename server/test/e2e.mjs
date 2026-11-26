@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -177,7 +177,24 @@ try {
       await sleep(250);
     }
   };
+  // The popup's Pause button, pressed in a popup page opened just for it (as the person would open the popup).
+  const pressPause = async (on) => {
+    const t = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}`, { method: "PUT" })).json();
+    await sleep(500);
+    const s = new WebSocket(t.webSocketDebuggerUrl);
+    const v = await new Promise((resolve, reject) => {
+      s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: `(async () => { await new Promise((r) => setTimeout(r, 400)); const b = document.getElementById("pause"); if ((b.textContent === "Resume") !== ${on}) { b.click(); await new Promise((r) => setTimeout(r, 500)); } return document.getElementById("pauseNote").textContent; })()`, returnByValue: true, awaitPromise: true } })));
+      s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) resolve(m.result?.result?.value); });
+      s.on("error", reject);
+    });
+    s.close();
+    await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${t.id}`).catch(() => {});
+    return v;
+  };
   Object.assign(harness, {
+    pause: pressPause,
+    badge: () => swEval("chrome.action.getBadgeText({})"),
+    popupUrl,
     grant: (tabId, o) => swEval(`remoraRecord(${tabId}, ${JSON.stringify(o)}).then(() => true)`),
     stop: (tabId) => swEval(`remoraStopRecording(${tabId}).then(() => true)`),
     debug: async () => JSON.parse(await swEval("JSON.stringify(remoraDiagDebug())")),
@@ -269,6 +286,7 @@ try {
   await screenshotFocusSuite(hub, WEB_PORT, "chromium dom capture", { driver: "dom" });
   await ownershipSuite(hub, WEB_PORT, PORT, "cdp", { popup: true });
   await setupCheckSuite(hub, PORT, "chromium", { drivers: ["cdp", "dom"] });
+  await pauseSuite(hub, WEB_PORT, "chromium");
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.

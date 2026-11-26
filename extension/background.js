@@ -19,6 +19,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ------------------------------------------------------------------ connection
 let ws = null;
 let state = { status: "disconnected", detail: "", since: Date.now() };
+// The user's Pause (see "pause" below for what it does).
+let pause = { paused: false, since: 0, stale: false, fresh: [] };
+const running = new Set(); // [reject, method, params] of each call in progress
+const pauseLoaded = (api.storage.session?.get("pause").catch(() => null) ?? Promise.resolve(null))
+  .then((c) => { if (c?.pause) pause = c.pause; renderBadge(); });
+const savePause = () => api.storage.session?.set({ pause }).catch(() => {});
 let reconnectTimer = null;
 let pingTimer = null;
 let connectGen = 0;
@@ -34,13 +40,16 @@ const MAX_RETRY = 15_000;
 function setState(status, detail = "") {
   if (state.status === status && state.detail === detail) return;
   state = { status, detail, since: Date.now() };
-  const badge = {
+  renderBadge();
+  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since } }).catch(() => {});
+}
+function renderBadge() {
+  const badge = pause?.paused ? ["II", "#9a6700"] : {
     connected: ["ON", "#1a7f37"], waiting: ["…", "#9a6700"],
     "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"], approval: ["?", "#9a6700"],
-  }[status];
+  }[state.status];
   api.action.setBadgeText({ text: badge ? badge[0] : "" });
   if (badge) api.action.setBadgeBackgroundColor({ color: badge[1] });
-  api.runtime.sendMessage({ type: "state", state }).catch(() => {});
 }
 
 function scheduleReconnect(ms = 3000) {
@@ -94,6 +103,7 @@ async function connect({ manual = false } = {}) {
     if (msg.type === "welcome") {
       if (ws !== sock) return;
       retryDelay = 1000;
+      pauseLoaded.then(sendPauseState);
       return setState("connected");
     }
     if (msg.type === "pong" || msg.id == null || !msg.method) return;
@@ -101,7 +111,7 @@ async function connect({ manual = false } = {}) {
     try {
       reply = { id: msg.id, result: await handle(msg.method, msg.params || {}) };
     } catch (e) {
-      reply = { id: msg.id, error: String(e?.message || e) };
+      reply = { id: msg.id, error: String(e?.message || e), ...(e?.unknown ? { unknown: true } : {}) };
     }
     if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(reply));
   };
@@ -168,7 +178,15 @@ api.storage.onChanged.addListener((changes) => {
   if (CONFIG_KEYS.some((k) => k in changes)) reconnect();
 });
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "getState") sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER });
+  if (msg?.type === "getState") {
+    pauseLoaded.then(() => sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since }));
+    return true;
+  }
+  if (msg?.type === "setPaused") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can pause" });
+    setPaused(!!msg.paused).then((p) => sendResponse({ paused: p.paused }), (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type === "reconnect") { reconnect(); sendResponse(true); }
   if (msg?.type === "pair") {
     pair().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e?.message || e) }));
@@ -504,7 +522,8 @@ async function attach(tabId) {
 
 function detachAll() {
   if (!HAS_DEBUGGER) return;
-  for (const tabId of [...attached]) api.debugger.detach({ tabId }).catch(() => {});
+  // onDetach doesn't fire for our own detach, so forget the tab here: the next action attaches again.
+  for (const tabId of [...attached]) { attached.delete(tabId); api.debugger.detach({ tabId }).catch(() => {}); }
 }
 
 // Debugger commands slower than 400 ms, with the tab's state at the time (for diagnosing slow input).
@@ -894,6 +913,7 @@ async function awaitNewText(tabId, limitMs, exclude = "") {
   let firstAt = 0, last = null;
   const mine = (t) => exclude && (exclude.includes(t) || t.includes(exclude));
   for (;;) {
+    if (pause.paused) break; // the call itself was already stopped; stop watching the page too
     stage = "waiting for new text";
     const r = await timeout(inject(tabId, watchCollect), 3000).catch(() => ({ lost: true }));
     if (r.lost) await timeout(inject(tabId, watchStart), 3000).catch(() => {}); // page reloaded or navigated
@@ -1062,6 +1082,7 @@ const handlers = {
       tabGroups: !!(api.tabGroups && api.tabs.group),
       dialogs: HAS_DEBUGGER ? "debugger" : "page hook",
       scripting: !!api.scripting?.executeScript,
+      paused: pause.paused,
     };
   },
   tabs_list: (p) => handlers.tabs({ ...p, action: "list" }),
@@ -1518,6 +1539,7 @@ const handlers = {
     const start = Date.now(), limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
     const what = [text != null && `text "${clip(text, 40)}"`, selector && `selector ${selector}`, url && `url ~ ${url}`].filter(Boolean).join(", ");
     while (Date.now() - start < limit) {
+      if (pause.paused) throw pausedError("wait", true);
       const t = await api.tabs.get(tab.id);
       const urlOk = url == null || ((t.url || "").includes(url) !== gone);
       let pageOk = true;
@@ -1537,20 +1559,83 @@ function fixUrl(url) {
 }
 
 // No command may hang silently: after 45s (the bridge gives up at 60s) report where it stopped.
+// ------------------------------------------------------------------ pause
+// The popup's Pause hands the browser back to the person (a login, a captcha, a payment). Until they press Resume
+// there, every call fails, and calls already running stop. Pausing also ends recordings, stops answering dialogs
+// and releases the debugger, like Disconnect. After Resume, a tab's refs and x/y from before are refused, and so
+// is typing or pressing keys, until that tab is read again (read_page, find or screenshot): the page, and which
+// field has focus, may have changed. Only the popup can pause or resume, never a call. Kept in storage.session,
+// so a restarted background still knows; a browser restart ends it.
+const PAUSE_EXEMPT = new Set(["readiness"]); // setup/check.mjs may still ask what's going on
+const PAUSE_READS = new Set(["readiness", "read_page", "find", "get_page_text", "console_messages", "network", "wait"]);
+const isRead = (method, p) => PAUSE_READS.has(method) || (method === "screenshot" && !p.focus) || (method === "tabs" && (p.action ?? "list") === "list");
+const FRESHENS = new Set(["read_page", "find", "screenshot"]); // reads that give the agent current refs or pixels
+const POSITIONAL = new Set(["click", "hover", "type", "key", "form_input", "scroll", "drag", "upload"]);
+
+function pausedError(method, wasRunning, p = {}) {
+  const e = new Error(wasRunning && !isRead(method, p)
+    ? `${method}: outcome unknown. Paused by the user while it was running, so it may or may not have happened. ` +
+      "Nothing runs until they press Resume in Remora's popup; then read the page again before acting."
+    : "Paused by the user: they're doing something in the browser themselves (signing in, a captcha or a payment, " +
+      "for example). Nothing runs until they press Resume in Remora's popup. Wait for them, or ask them; don't try " +
+      "to work around it.");
+  e.unknown = wasRunning && !isRead(method, p);
+  return e;
+}
+
+async function setPaused(on) {
+  await pauseLoaded;
+  if (on === pause.paused) return pause;
+  if (on) {
+    pause = { paused: true, since: Date.now(), stale: true, fresh: [] };
+    endAgentSession("Pause pressed");
+    detachAll();
+    for (const [rej, method, p] of running) rej(pausedError(method, true, p));
+    running.clear();
+  } else {
+    pause = { ...pause, paused: false, since: Date.now() };
+  }
+  await savePause();
+  renderBadge();
+  sendPauseState();
+  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since } }).catch(() => {});
+  return pause;
+}
+const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "state", paused: pause.paused }));
+self.remoraPause = setPaused; // debug hook for the e2e test (the popup is the only real caller)
+
 async function handle(method, params) {
   const h = handlers[method];
   if (!h) throw new Error(`Unknown method ${method}`);
+  await pauseLoaded;
+  if (pause.paused && !PAUSE_EXEMPT.has(method)) throw pausedError(method, false, params);
+  // After a pause: no acting on what the agent saw before it, in this tab, until it reads the tab again.
+  let tabForFresh = null;
+  if (pause.stale && (POSITIONAL.has(method) || FRESHENS.has(method) || params.ref != null || typeof params.to === "number" || typeof params.to === "string")) {
+    const tab = await resolveTab(params.tabId).catch(() => null);
+    if (tab && FRESHENS.has(method) && params.ref == null) tabForFresh = tab.id;
+    else if (tab && !pause.fresh.includes(tab.id)) {
+      throw new Error(`Remora was paused, and the page in tab ${tab.id} may have changed since (focus too). ` +
+        `Read it again first (read_page, find or screenshot of tab ${tab.id}), then act on the new refs.`);
+    }
+  }
   stage = "start";
-  let timer;
+  let timer, entry;
+  const stopped = new Promise((_, rej) => { entry = [rej, method, params]; });
+  running.add(entry);
   const waitS = method === "wait" ? (params.change || params.text != null || params.selector != null || params.url != null ? params.timeout ?? 10 : params.seconds ?? 1)
     : method === "type" ? params.waitReply || 0 : 0;
   const limit = 45_000 + Math.min(Math.max(Number(waitS) || 0, 0), 600) * 1000;
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       h(params),
+      stopped,
       new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${method} took over ${limit / 1000}s; stuck at: ${stage}`)), limit); }),
     ]);
+    if (tabForFresh != null && !pause.paused && !pause.fresh.includes(tabForFresh)) { pause.fresh.push(tabForFresh); savePause(); }
+    return result;
   } finally {
     clearTimeout(timer);
+    running.delete(entry);
   }
 }

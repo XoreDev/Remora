@@ -19,11 +19,31 @@ function render(s) {
   $("pair").hidden = !(s.status === "no-token" || s.status === "bad-token" || s.status === "approval");
   $("pair").disabled = s.status === "approval";
   $("pair").textContent = s.status === "approval" ? "Waiting for approval…" : "Get token";
+  renderPause(s);
   if (s.hasDebugger === false) {
     // No debugger in this browser (Firefox, Safari): only page events are available.
     for (const o of $("driver").options) o.disabled = o.value === "cdp";
   }
 }
+
+// Pause hands the browser to the person; only this popup can Resume. Shown while connected or paused.
+let paused = false;
+function renderPause(s) {
+  if ("paused" in s) paused = !!s.paused;
+  $("pauseBox").hidden = !paused && s.status !== "connected";
+  $("pauseBox").className = paused ? "paused" : "";
+  $("pause").textContent = paused ? "Resume" : "Pause: I'll do this part";
+  $("pauseNote").textContent = paused
+    ? `Paused${s.pausedSince ? " since " + new Date(s.pausedSince).toTimeString().slice(0, 5) : ""}. Your AI agent can't do anything in this browser until you press Resume.`
+    : "For a login, captcha or payment: your AI agent stops until you press Resume.";
+}
+$("pause").onclick = async () => {
+  $("pause").disabled = true;
+  const r = await api.runtime.sendMessage({ type: "setPaused", paused: !paused }).catch((e) => ({ error: e.message }));
+  $("pause").disabled = false;
+  if (r?.error) $("pauseNote").textContent = r.error;
+  render(await api.runtime.sendMessage({ type: "getState" }));
+};
 
 // Taken over by another browser: Connect takes it back (the setting is still "enabled").
 const offNow = () => !enabled || status === "replaced";

@@ -105,6 +105,21 @@ reply, and return it; up to 10 minutes in one call), `batch` (several steps in o
   at any other time the page's real dialog appears and the user answers it (nested actions such as `type` with
   `submit` share one answer).
 
+### Pause: hand control back to you
+
+For a step you have to do yourself (signing in, a captcha, a payment), press **Pause: I'll do this part** in
+Remora's popup. The toolbar badge shows **II**. Until you press **Resume** there:
+
+- every call your AI app makes fails with "Paused by the user", and a call that was running stops at once (a
+  `batch` stops at that step and doesn't run the rest; an action cut off this way says "outcome unknown");
+- recordings end, the debugger lets go of your tabs, and Remora answers no dialogs;
+- `status` tells the agent it's paused and to wait for you.
+
+Only the popup can pause or resume: the agent can't, and it can't run code in Remora's own pages. After Resume,
+anything based on what the agent saw before (a ref, x/y, or typing and keys into whatever field has focus now) is
+refused in a tab until it reads that tab again with `read_page`, `find` or `screenshot`. A pause lasts until you
+resume or restart the browser. `setup/check.mjs` reports a pause as its own step.
+
 ### Console and network recording
 
 Off by default, for every tab. The user turns it on for one tab in the popup (**Record this tab**, for 5 or 15

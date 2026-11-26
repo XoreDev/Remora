@@ -153,6 +153,22 @@ try {
     step(r, "siteAccess").ok && step(r, "capabilities").ok === false && /Automatic/.test(step(r, "capabilities").fix) && /Automatic/.test(r.out.problem), show(r));
   ext.sock.close();
 
+  ext = fakeExtension({ readiness: { paused: true } });
+  await until(() => ext.ready);
+  ext.sock.send(JSON.stringify({ type: "state", paused: true }));
+  await sleep(200);
+  r = await runCheckAsync();
+  check("paused by the user: notPaused fails, says Resume, nothing later is checked and no demo tab opens",
+    step(r, "connected").ok && step(r, "notPaused").ok === false && /Resume/.test(step(r, "notPaused").fix) && step(r, "siteAccess").ok === null && !ext.calls.some((c) => c.method === "tabs"), show(r));
+  const ps = await new Promise((resolve) => {
+    const c = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    c.on("open", () => c.send(JSON.stringify({ type: "hello", role: "client", token: TOKEN })));
+    c.on("message", (raw) => { const m = JSON.parse(raw); if (m.type === "welcome") c.send(JSON.stringify({ id: 1, method: "__status" })); if (m.id === 1) { c.close(); resolve(m.result); } });
+  });
+  check("the bridge's status shows the pause the extension reported, and what to do", ps.paused === true && /press Resume/.test(ps.pausedHelp), JSON.stringify(ps.extension));
+  ext.sock.send(JSON.stringify({ type: "state", paused: false }));
+  ext.sock.close();
+
   // ---------------------------------------------------------------- the demo round trip
   ext = fakeExtension({ readiness: { browser: "firefox", input: { drivers: ["dom"], chosen: "auto" }, tabGroups: false, dialogs: "page hook" } });
   await until(() => ext.ready);

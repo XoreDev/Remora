@@ -174,7 +174,7 @@ read to you from Remora's popup: another extension may be asking. If the user sa
 ## 9. Check it works
 
 Run `node <BRIDGE>/setup/check.mjs`. It checks each part in order and prints JSON: `checks` lists bridge, paired,
-connected, siteAccess, capabilities and demo, each with `ok` and, if it failed, the one `fix` for it (parts after a
+connected, notPaused, siteAccess, capabilities and demo, each with `ok` and, if it failed, the one `fix` for it (parts after a
 failure say "not checked"). The demo opens the bridge's own page (`http://127.0.0.1:<port>/demo`) in a background
 tab, clicks its button, reads the result and closes the tab, so nothing personal is visited. It exits 0 only when
 every part passes; otherwise `problem` and `fix` name the first failure. Tell the user before running it that a tab

@@ -70,11 +70,24 @@ Each: the user problem, the smallest useful version, cost, the privacy or compat
 | 6 | Explain this browser's limits | People don't know why something fails in Firefox/Safari | Popup shows real capabilities (trusted input or page events, dialogs, groups, site access) and hides controls that do nothing here (the tab-group switch in Opera); keyboard order and a live status line | S | None | Per browser, the popup shows the right list; hidden controls are gone; keyboard-only walkthrough |
 | 7 | Choose files to share | `upload` reads any path the agent names | The agent asks; the popup shows the file names and the destination page; the person picks or cancels; it expires | M | More clicks for uploads | Cancel causes zero file reads and zero bytes sent; paths don't appear in receipts or logs |
 
-**Chosen for 0.4: 2 (Hand control back to me), then 1 (Share just this tab).** Pause is small, has no tradeoff, and
+**Chosen for 0.4: 2 (Hand control back to me), then 1 (Share just this tab).** 2 is built: see below. Pause is small, has no tradeoff, and
 fixes the most common real problem (the person must do a step themselves while the agent keeps acting). Its
 "every queued call checks one flag in `handle()`" gate is the same choke point "Share just this tab" needs, so
 building Pause first lays the enforcement path that read-only sharing then extends with per-tab and per-tool rules.
 Feature 6 (limits) is small enough to ride along with either.
+
+### Built: 2. Hand control back to me (Pause)
+
+The popup's **Pause: I'll do this part** (badge **II**) is kept in `storage.session`. Every call fails in `handle()`
+with "Paused by the user" (only `readiness` is exempt, for the setup check). Calls already running are rejected at
+once (an action says "outcome unknown", so the bridge's `batch` stops there), and `wait` / `waitReply` stop polling.
+Pausing also ends recordings, disarms dialogs and detaches the debugger, like Disconnect. Only a message from
+Remora's own pages (`sender.url`) pauses or resumes, and extension pages aren't scriptable by the agent. After
+Resume, refs, x/y, `type` and `key` are refused per tab until `read_page`, `find` or `screenshot` (without a ref)
+reads that tab. The bridge records the pause from a `state` message and `status` shows it. Tested by `pauseSuite`
+(Chromium and Firefox: pause mid-batch, a 30 s wait cut off, every call refused, badge, status, refs and focus
+refused until a fresh read, the recording ended, the agent unable to resume) and the no-browser suites (the setup
+check's `notPaused` step, status, a batch step the extension marks unknown).
 
 ## Later
 

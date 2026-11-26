@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Is Remora ready? For SETUP.md step 9 and for troubleshooting. Each part is checked on its own, in order, and each
 // one that fails says the one thing that fixes it:
-//   bridge running -> paired -> extension connected -> site access -> capabilities -> demo (click and read a page)
+//   bridge running -> paired -> extension connected -> not paused -> site access -> capabilities -> demo (click and read a page)
 //   node setup/check.mjs            prints JSON; exit 0 only when everything needed works
 //   node setup/check.mjs --no-demo  skips the demo, which opens a background tab on the bridge's own local page
 //                                   (http://127.0.0.1:<port>/demo), presses its button, reads the result, closes it
@@ -23,7 +23,7 @@ const checks = [];
 const add = (name, ok, detail, fix) => checks.push({ check: name, ok, ...(detail != null ? { detail } : {}), ...(ok ? {} : { fix }) });
 // Prints everything checked so far, plus the parts that couldn't be checked because an earlier one failed.
 function done(extra = {}) {
-  const order = ["bridge", "paired", "connected", "siteAccess", "capabilities", ...(DEMO ? ["demo"] : [])];
+  const order = ["bridge", "paired", "connected", "notPaused", "siteAccess", "capabilities", ...(DEMO ? ["demo"] : [])];
   for (const name of order) if (!checks.some((c) => c.check === name)) checks.push({ check: name, ok: null, detail: "not checked: an earlier step failed" });
   const first = checks.find((c) => c.ok === false);
   const out = { ok: !first, ...(first ? { problem: `${first.check}: ${typeof first.detail === "string" ? first.detail : first.fix}`, fix: first.fix } : {}), checks, ...extra };
@@ -119,6 +119,11 @@ async function run() {
     return done(extra);
   }
   const rd = r.result;
+  if (rd.paused) {
+    add("notPaused", false, "the user paused Remora in its popup (to do something themselves)", "when they're done, they press Resume in Remora's popup");
+    return done(extra);
+  }
+  add("notPaused", true, "not paused");
   if (rd.siteAccess === false) {
     const how = rd.browser === "safari"
       ? "Safari: Settings > Extensions > Remora > Edit Websites, set Other Websites to Allow"

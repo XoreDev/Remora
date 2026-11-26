@@ -123,6 +123,8 @@ const NET = `<!doctype html><title>Net</title><script>console.log('net-page-load
 <button id="f" onclick="fetch('/api/data?n=' + Date.now()).then((r) => r.text()).then((t) => document.getElementById('out').textContent = t)">Fetch</button>
 <p id="out"></p>`;
 
+const COUNTER = `<title>Counter</title><button id="c" onclick="document.getElementById('n').textContent = +document.getElementById('n').textContent + 1">Count</button>
+<p>count <span id="n">0</span></p><input id="f" aria-label="Field">`;
 export function startWeb(port) {
   return http.createServer((req, res) => {
     const path = req.url.split("?")[0];
@@ -137,7 +139,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
+      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -764,4 +766,82 @@ export async function setupCheckSuite(hub, port, label, { drivers }) {
   await sleep(300);
   const after = textOf(await call(hub, "tabs", { action: "list" }));
   check(`setup check: the demo tab is closed again [${label}]`, after.split("\n").length === before && !after.includes("/demo?n="), after);
+}
+
+// Pause (the popup's "Pause: I'll do this part"): stops a batch mid-way, refuses every call until Resume, can't be
+// undone by the agent, and after Resume refuses refs, x/y and typing in a tab until that tab is read again.
+// harness.pause(on) presses the popup's button; harness.badge() reads the toolbar badge; harness.popupUrl.
+export async function pauseSuite(hub, webPort, label) {
+  const D = `[${label}]`;
+  const raw = async (name, args = {}) => { const r = await hub.callTool({ name, arguments: args }); return { text: textOf(r), isError: !!r.isError }; };
+  const tab = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/counter` })).tabId;
+  try {
+    const refs = textOf(await call(hub, "read_page", { tabId: tab }));
+    const count = refs.match(/\[(\d+)\] button "Count"/)?.[1];
+    const count0 = () => call(hub, "find", { tabId: tab, query: "count" }).then(textOf);
+    harness.grant && await harness.grant(tab, { minutes: 5 });
+
+    // Pause mid-batch: step 1 (a wait) is running when the user presses Pause.
+    const batch = raw("batch", { steps: [{ tool: "wait", args: { seconds: 8 } }, { tool: "click", args: { tabId: tab, ref: count } }, { tool: "click", args: { tabId: tab, ref: count } }] });
+    await sleep(700);
+    const note = await harness.pause(true);
+    const t0 = Date.now();
+    const b = await batch;
+    check(`Pause mid-batch: the running step stops at once, the rest aren't run ${D}`,
+      b.isError && /1\. wait failed: .*Paused by the user/.test(b.text) && /steps 2-3 not run/.test(b.text) && Date.now() - t0 < 1000, `${Date.now() - t0} ms after Pause: ${b.text}`);
+    check(`the popup says it's paused until Resume ${D}`, /Paused.*until you press Resume/.test(note || ""), note);
+    check(`the toolbar badge shows the pause ${D}`, (await harness.badge()) === "II");
+    for (const [name, args] of [["read_page", { tabId: tab }], ["click", { tabId: tab, ref: count }], ["tabs", { action: "list" }], ["javascript", { tabId: tab, code: "1" }]]) {
+      const r = await raw(name, args);
+      check(`while paused, ${name} is refused and says to wait for Resume ${D}`, r.isError && /Paused by the user/.test(r.text) && /Resume/.test(r.text), r.text);
+    }
+    const st = JSON.parse(textOf(await call(hub, "status")));
+    check(`status says paused, and what to do ${D}`, st.paused === true && /press Resume/.test(st.pausedHelp || ""), JSON.stringify({ paused: st.paused }));
+
+    // A long wait running when the user pauses ends right away.
+    await harness.pause(false);
+    await call(hub, "read_page", { tabId: tab });
+    const long = raw("wait", { tabId: tab, text: "never appears", timeout: 30 });
+    await sleep(700);
+    await harness.pause(true);
+    const t1 = Date.now();
+    const w = await long;
+    check(`a 30 s wait running at Pause ends at once ${D}`, w.isError && /Paused by the user/.test(w.text) && Date.now() - t1 < 1000, `${Date.now() - t1} ms: ${w.text}`);
+
+    const resumed = await harness.pause(false);
+    check(`Resume: the popup is back to normal, the badge too ${D}`, /For a login/.test(resumed || "") && (await harness.badge()) !== "II", resumed);
+    const st2 = JSON.parse(textOf(await call(hub, "status")));
+    check(`status no longer says paused ${D}`, !st2.paused);
+
+    // After Resume, nothing acts on what was seen before the pause until the tab is read again.
+    for (const [name, args] of [["click", { tabId: tab, ref: count }], ["click", { tabId: tab, x: 10, y: 10 }], ["type", { tabId: tab, text: "hi" }], ["key", { tabId: tab, keys: "Enter" }]]) {
+      const r = await raw(name, args);
+      check(`after Resume, ${name} ${args.ref ? "with an old ref" : args.x != null ? "at x/y" : "into the focused field"} is refused until a fresh read ${D}`,
+        r.isError && /Remora was paused/.test(r.text) && /Read it again first/.test(r.text), r.text);
+    }
+    const n = await count0();
+    check(`nothing from the stopped batch ran: count is still 0 ${D}`, /count 0/.test(n), n);
+    const fresh = textOf(await call(hub, "read_page", { tabId: tab }));
+    const ref2 = fresh.match(/\[(\d+)\] button "Count"/)?.[1];
+    const clicked = await raw("click", { tabId: tab, ref: ref2 });
+    check(`after a fresh read, a click works again ${D}`, !clicked.isError && /count 1/.test(await count0()), clicked.text);
+
+    // The pause ended the recording: the user starts it again if they want it.
+    if (harness.grant) {
+      const c = await raw("console_messages", { tabId: tab });
+      check(`Pause ended the tab's recording ${D}`, /Record this tab|not recording|isn't recording|Off/i.test(c.text) && !/\(recording\)/.test(textOf(await call(hub, "tabs", { action: "list" }))), c.text);
+    }
+
+    // The agent can't press Resume: Remora's own pages are off limits to it.
+    if (harness.popupUrl) {
+      const r = await raw("tabs", { action: "create", url: harness.popupUrl });
+      const pid = tabOf({ content: [{ type: "text", text: r.text }] })?.tabId;
+      const j = pid != null ? await raw("javascript", { tabId: pid, code: "document.getElementById('pause').click()" }) : { isError: true, text: r.text };
+      check(`the agent can't run code in Remora's popup to resume itself ${D}`, j.isError && /browser-internal|Cannot/.test(j.text), j.text);
+      if (pid != null) await call(hub, "tabs", { action: "close", tabId: pid }).catch(() => {});
+    }
+  } finally {
+    await harness.pause(false).catch(() => {});
+    await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
+  }
 }

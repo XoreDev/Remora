@@ -63,6 +63,7 @@ function fakeExtension(behave = () => "answer") {
     const how = ext.behave(m);
     const answer = () => s.readyState === WebSocket.OPEN && s.send(JSON.stringify({ id: m.id, result: `${m.method} done` }));
     if (how === "answer") answer();
+    else if (how === "unknown") s.send(JSON.stringify({ id: m.id, error: `${m.method}: outcome unknown. Paused by the user while it was running.`, unknown: true }));
     else if (typeof how === "number") setTimeout(answer, how);
   });
   s.on("error", () => {});
@@ -145,12 +146,18 @@ try {
     r.isError && /^1\. click done/.test(r.text) && /2\. click failed: click: outcome unknown/.test(r.text) && /step 3 not run: step 2 may or may not have happened/.test(r.text), r.text);
   check("batch: step 3 never reached the extension, and step 2 wasn't retried", count(ext3, "type") === 0 && count(ext3, "click") === 2);
 
+  // The extension stops a step itself (the user paused while it ran) and marks it unknown.
+  ext3.behave = (m) => (m.params?.ref === 2 ? "unknown" : "answer");
+  r = await hub.tool("batch", { steps: [{ tool: "click", args: { ref: 1 } }, { tool: "click", args: { ref: 2 } }, { tool: "key", args: { keys: "a" } }] });
+  check("batch: a step the extension reports as unknown stops the batch the same way",
+    /2\. click failed: click: outcome unknown\. Paused/.test(r.text) && /step 3 not run: step 2 may or may not have happened/.test(r.text) && count(ext3, "key") === 0, r.text);
+
   // ---------------------------------------------------------------- a relay client mid-call
   ext3.behave = () => "silent";
   let c = rawClient();
   await until(() => c.ready);
   c.sock.send(JSON.stringify({ id: 7, method: "click", params: { ref: 9, __owner: "relay1" } }));
-  await until(() => count(ext3, "click") === 3);
+  await until(() => count(ext3, "click") === 5);
   let st = await status(hub);
   check("relay call: pending on the hub with its owner", st.pendingCalls.some((p) => p.method === "click" && p.owner === "relay1"), JSON.stringify(st.pendingCalls));
   c.sock.close();
@@ -174,12 +181,12 @@ try {
   await until(() => relay.log.includes("relaying through existing hub"));
   await sleep(300);
   const viaRelay = relay.tool("click", { ref: 5 });
-  await until(() => count(ext3, "click") === 4);
+  await until(() => count(ext3, "click") === 6);
   hub.kill();
   r = await viaRelay;
   check("relay bridge, hub goes away mid-call: 'outcome unknown', naming the lost hub connection",
     /click: outcome unknown/.test(r.text) && /connection to the bridge hub was lost/.test(r.text), r.text);
-  check("relay bridge: the click wasn't retried through the next hub", count(ext3, "click") === 4);
+  check("relay bridge: the click wasn't retried through the next hub", count(ext3, "click") === 6);
 } catch (e) {
   results.failures++;
   console.log("FAIL  exception:", e.stack || e.message);

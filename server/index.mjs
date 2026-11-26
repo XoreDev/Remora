@@ -348,6 +348,14 @@ class Bridge {
         return;
       }
       if (msg.type === "ping") return sock.send(JSON.stringify({ type: "pong" }));
+      if (role === "extension" && msg.type === "state") {
+        // The user pressed Pause or Resume in the popup (sent again on every new connection).
+        if (this.ext === sock && this.extInfo) {
+          if (!!msg.paused !== !!this.extInfo.paused) log(msg.paused ? "paused by the user" : "resumed by the user");
+          this.extInfo.paused = !!msg.paused;
+        }
+        return;
+      }
       if (role === "extension") this.#onExtResponse(msg, sock.gen);
       else this.#onClientRequest(sock, msg);
     });
@@ -509,6 +517,11 @@ class Bridge {
   #localStatus() {
     return {
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      ...(this.ext && this.extInfo?.paused ? {
+        paused: true,
+        pausedHelp: "The user paused Remora to do something themselves (a login, a captcha, a payment). Every call fails " +
+          "until they press Resume in Remora's popup. Wait or ask them; after Resume, read the page again before acting.",
+      } : {}),
       pendingCalls: [...this.pending.values()].map((p) => ({ method: p.method, runningS: Math.round((Date.now() - p.at) / 1000), ...(p.owner ? { owner: p.owner } : {}) })),
       ...(pairs.status().problem ? { pairingProblem: pairs.status().problem } : {}),
       ...(this.pairRequests.size ? {
@@ -608,7 +621,8 @@ const INSTRUCTIONS =
   "Fewest calls: a chat reply is find name -> click -> find the message box -> type {ref, text, submit:true, waitReply:60}, " +
   "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s. " +
   "An error saying \"outcome unknown\" means the action was sent but its answer was lost: it may have happened, so check the page " +
-  "before repeating it.";
+  "before repeating it. \"Paused by the user\" means they took over (a login, captcha or payment): wait for them to press " +
+  "Resume, then read the page again (old refs are refused).";
 
 const T = {
   tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },

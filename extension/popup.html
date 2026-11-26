@@ -31,6 +31,12 @@
   code { background:var(--surface); padding:1px 4px; border-radius:4px; box-shadow:inset 0 0 0 1px var(--line); }
   [hidden] { display:none !important; }
   html, body { overflow-x:hidden; }
+  #pauseBox { display:grid; gap:6px; }
+  #pause { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
+  #pauseBox.paused { background:var(--surface); box-shadow:inset 0 0 0 1px var(--warn); border-radius:var(--radius); padding:10px; }
+  #pauseBox.paused #pause { background:var(--accent); color:var(--on-accent); box-shadow:none; }
+  #pauseNote { margin:0; color:var(--muted); font-size:12px; }
+  #pauseBox.paused #pauseNote { color:var(--fg); }
   #diag { border-top:1px solid var(--line); padding-top:10px; display:grid; gap:8px; }
   #diag .row { display:flex; gap:8px; }
   #diag .row select { flex:none; }
@@ -48,6 +54,10 @@
   <div id="detail"></div>
   <button id="pair" hidden>Get token</button>
   <button id="grant" hidden>Allow access to all sites</button>
+  <section id="pauseBox" aria-label="Pause">
+    <button id="pause" aria-describedby="pauseNote">Pause: I'll do this part</button>
+    <p id="pauseNote" role="status" aria-live="polite">For a login, captcha or payment: your AI agent stops until you press Resume.</p>
+  </section>
   <button id="toggle"></button>
   <label class="check"><input id="autoConnect" type="checkbox"> Connect automatically when the browser opens</label>
   <label class="check"><input id="groupTabs" type="checkbox"> Put the AI's tabs in a "Remora" tab group</label>
