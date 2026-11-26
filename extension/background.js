@@ -307,14 +307,17 @@ async function syncConsoleHook() {
   const { driver } = await api.storage.local.get("driver");
   const need = !HAS_DEBUGGER || driver === "dom";
   try {
-    const existing = await api.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] });
+    // Installs from before the rename registered the hook under its old id: drop it so pages don't get two.
+    const legacy = await api.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] });
+    if (legacy.length) await api.scripting.unregisterContentScripts({ ids: ["agent-bridge-console"] });
+    const existing = await api.scripting.getRegisteredContentScripts({ ids: ["remora-console"] });
     if (need && !existing.length) {
       await api.scripting.registerContentScripts([{
-        id: "agent-bridge-console", js: ["console-hook.js"], matches: ["<all_urls>"],
+        id: "remora-console", js: ["console-hook.js"], matches: ["<all_urls>"],
         runAt: "document_start", world: "MAIN", allFrames: false, persistAcrossSessions: true,
       }]);
     } else if (!need && existing.length) {
-      await api.scripting.unregisterContentScripts({ ids: ["agent-bridge-console"] });
+      await api.scripting.unregisterContentScripts({ ids: ["remora-console"] });
     }
   } catch (e) {
     console.warn("console hook registration failed:", e?.message || e);
@@ -684,7 +687,11 @@ const handlers = {
       const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
       if (!rect && s === 1 && Math.abs(vp.dpr - 1) < 0.01) data = dataUrl.slice(dataUrl.indexOf(",") + 1);
       else if (typeof OffscreenCanvas !== "undefined") {
-        const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+        // Decoded by hand: fetch(dataUrl) is blocked by the Firefox/Safari builds' connect-src policy.
+        const bin = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
         const k = bmp.width / vp.w; // image px per CSS px in the capture
         const canvas = new OffscreenCanvas(Math.round(cssW * s), Math.round(cssH * s));
         canvas.getContext("2d").drawImage(bmp, region.x * k, region.y * k, cssW * k, cssH * k, 0, 0, canvas.width, canvas.height);

@@ -1,5 +1,5 @@
 // End-to-end test in Firefox: throwaway profile + dist/firefox as a temporary add-on + real MCP server.
-// Firefox's own WebDriver BiDi (--remote-debugging-port) installs the add-on and seeds its token;
+// Firefox's own WebDriver BiDi (--remote-debugging-port) installs the add-on and presses Get token;
 // everything else goes through the bridge exactly as an agent would use it.
 // Usage (from remora/server):  FIREFOX_EXE=path\to\firefox.exe node test/e2e-firefox.mjs
 import { WebSocket } from "ws";
@@ -7,14 +7,14 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
 const PORT = 17397, WEB_PORT = 17396, BIDI_PORT = 9334;
 const ADDON_ID = "remora@xore.dev";
 const ADDON_UUID = "3c1d9a52-7e0b-4f39-9a64-2b8e5d0c7f11"; // pinned so the test knows the moz-extension:// host
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-ff-e2e-"));
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), "remora-ff-e2e-"));
 const DIST = path.join(ROOT, "dist", "firefox");
 
 execSync(`"${process.execPath}" "${path.join(ROOT, "build", "build.mjs")}" firefox`, { stdio: "inherit" });
@@ -82,7 +82,8 @@ try {
   const inst = await bidi.send("webExtension.install", { extensionData: { type: "path", path: DIST } });
   check("dist/firefox installs as a temporary add-on", inst.extension === ADDON_ID, inst.extension);
 
-  // The extension opens its setup page on first install; seed token/port there (it has the storage API).
+  // The extension opens its setup page on first install. Only the test port is seeded there; the token
+  // comes from the page's Get token button, like a real user.
   let ctx;
   for (let i = 0; i < 20 && !ctx; i++) {
     const { contexts } = await bidi.send("browsingContext.getTree", {});
@@ -91,18 +92,24 @@ try {
   }
   check("first install opens the setup page", !!ctx);
   if (!ctx) throw new Error("setup page did not open");
-  const seeded = await bidi.send("script.evaluate", {
-    expression: `browser.storage.local.set(${JSON.stringify({ token: TOKEN, port: PORT })}).then(() => browser.permissions.contains({ origins: ["<all_urls>"] }))`,
-    target: { context: ctx }, awaitPromise: true,
-  });
-  check("token seeded; all-sites access granted", seeded.result?.value === true, `<all_urls> granted: ${seeded.result?.value}`);
+  const popupEval = async (expression) => (await bidi.send("script.evaluate", { expression, target: { context: ctx }, awaitPromise: true })).result?.value;
+  const granted = await popupEval(`browser.storage.local.set(${JSON.stringify({ port: PORT })}).then(() => browser.permissions.contains({ origins: ["<all_urls>"] }))`);
+  check("all-sites access granted", granted === true, `<all_urls> granted: ${granted}`);
+  let pairShown;
+  for (let i = 0; i < 20; i++) { pairShown = await popupEval("String(document.getElementById('pair').hidden)"); if (pairShown === "false") break; await sleep(250); }
+  check("setup page offers Get token while no token is set", pairShown === "false", `pair hidden: ${pairShown}`);
 
+  await popupEval("document.getElementById('pair').click()");
   let status;
   for (let i = 0; i < 40; i++) {
     status = JSON.parse(textOf(await call(hub, "status")));
     if (status.extensionConnected) break;
     await sleep(500);
   }
+  const stored = await popupEval("browser.storage.local.get('token').then((c) => c.token)");
+  check("Get token saved the extension-only key, not the full token", stored === extToken() && stored !== TOKEN);
+  check("status lists the paired Firefox extension",
+    status.pairedExtensions?.some((p) => p.origin === `moz-extension://${ADDON_UUID}` && p.browser === "firefox"), JSON.stringify(status.pairedExtensions));
   let bgState = "";
   if (!status.extensionConnected) {
     const r = await bidi.send("script.evaluate", {

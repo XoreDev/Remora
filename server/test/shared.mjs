@@ -13,7 +13,7 @@ export const ROOT = path.resolve(here, "..", "..");
 export const SERVER = path.join(ROOT, "server", "index.mjs");
 // Tests use their own key folder, so they never touch (or pair against) the real ~/.remora.
 // Servers spawned by the tests inherit REMORA_DIR through process.env.
-export const BRIDGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bridge-keys-"));
+export const BRIDGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "remora-keys-"));
 process.env.REMORA_DIR = BRIDGE_DIR;
 export const TOKEN = (await import("node:crypto")).randomBytes(24).toString("hex");
 fs.writeFileSync(path.join(BRIDGE_DIR, "token"), TOKEN);

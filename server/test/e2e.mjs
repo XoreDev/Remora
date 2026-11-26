@@ -138,7 +138,7 @@ try {
   // finishes have no capture (the tool says to reload). Wait for it, as a user reloading would.
   let hooked = 0;
   for (let i = 0; i < 40 && !hooked; i++) {
-    hooked = await swEval(`chrome.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] }).then((r) => r.length)`);
+    hooked = await swEval(`chrome.scripting.getRegisteredContentScripts({ ids: ["remora-console"] }).then((r) => r.length)`);
     if (!hooked) await sleep(100);
   }
   check("switching to dom registers the console hook", hooked === 1);

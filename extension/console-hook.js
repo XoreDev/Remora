@@ -1,7 +1,7 @@
 // Runs in the page's own world at document_start when the dom driver is in use
 // (browsers without a debugger). Keeps the last 500 console lines and errors for console_messages.
 (() => {
-  const KEY = Symbol.for("agent-bridge.console");
+  const KEY = Symbol.for("remora.console");
   if (window[KEY]) return;
   const buf = [];
   const fmt = (v) => {

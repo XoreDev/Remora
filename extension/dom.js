@@ -437,7 +437,7 @@ export async function runUserCode(code) {
 
 // Main world: reads the buffer kept by console-hook.js.
 export function readConsole(clear) {
-  const g = window[Symbol.for("agent-bridge.console")];
+  const g = window[Symbol.for("remora.console")];
   return g ? g.dump(clear) : null;
 }
 

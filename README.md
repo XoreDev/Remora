@@ -133,7 +133,13 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/Safari path).
 
 `$env:FIREFOX_EXE = "<path to firefox.exe>"; node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
-`dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, and runs the same suite.
+`dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, presses the setup page's
+**Get token** button, and runs the same suite.
+
+Both browser builds come from Playwright, no system install needed: in a folder with `playwright-core`, run
+`node cli.js install firefox webkit`. They land in `%LOCALAPPDATA%\ms-playwright` (`firefox-*irefoxirefox.exe` for
+`FIREFOX_EXE`). On Windows Insider build 26300, Mozilla's own Firefox and Firefox ESR won't start ("Dependent Assembly
+mozglue could not be found"), but Playwright's Firefox does.
 
 `$env:PLAYWRIGHT_CORE = "<playwright-core folder>"; node test/e2e-webkit.mjs` runs the same suite against WebKit
 (Safari's engine) on Windows or Linux. It uses the extension's real page code but stands in for Safari's extension
