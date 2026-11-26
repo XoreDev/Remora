@@ -393,7 +393,17 @@ export function domInput(action, a) {
       return { ok: true, notes };
     }
     if (action === "type") {
-      const el = deepActive();
+      let el = deepActive();
+      // type with a ref: that field, even where the browser won't move focus into it (Firefox keeps focus
+      // in the parent page when a field there had it, so a field in an iframe can't take it).
+      const want = a.ref != null ? document.querySelector(`[data-remora-ref="${a.ref}"]`) : null;
+      if (want && el !== want) { want.focus({ preventScroll: true }); el = deepActive(); }
+      if (want && el !== want && isField(want)) {
+        const s = want.selectionStart ?? want.value.length, e = want.selectionEnd ?? want.value.length;
+        try { want.setRangeText(a.text, s, e, "end"); } catch { setNative(want, want.value + a.text); }
+        fireInput(want, "insertText", a.text);
+        return { ok: true, notes: [...notes, "typed into the field directly: the browser kept focus elsewhere"] };
+      }
       if (!el || el === document.body || el === document.documentElement) {
         return { ok: false, error: "Nothing is focused. Click a text field first." };
       }

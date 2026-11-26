@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { snapshotPage, focusedSensitive, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
 import { domInput, runUserCode, readConsole, readNetwork, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
@@ -556,7 +556,8 @@ async function answerDialog(tabId, accept, promptText) {
   const dl = dialogs.get(tabId);
   await api.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept, ...(promptText != null ? { promptText } : {}) });
   dialogs.delete(tabId);
-  return `answered ${dl.type} "${clip(dl.message, 200)}" with ${accept ? (promptText != null ? `OK "${promptText}"` : "OK") : "Cancel"}`;
+  // The prompt's answer isn't repeated back: it may be a code or a password.
+  return `answered ${dl.type} "${clip(dl.message, 200)}" with ${accept ? (promptText != null ? "OK and the text given" : "OK") : "Cancel"}`;
 }
 // Sets up the answer before an action; the function it returns reports the dialogs the action caused.
 async function armDialogs(tab, d, dialog) {
@@ -1049,12 +1050,15 @@ const handlers = {
         parts.push(`focused [${r.match(/\[([\d.]+)\]/)?.[1] ?? full}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
       }
       if (clear) await handlers.key({ tabId: tab.id, keys: "ctrl+a Backspace", driver: d, changes: false, frameId: tab.frameId });
+      // Into a password, one-time-code or card field: not even the length goes back.
+      const secret = await timeout(inject(at(tab), focusedSensitive, [ref != null ? normRef(ref) : null]), 2000).catch(() => false);
+      const what = secret ? "typed into a hidden-value field" : `typed ${text.length} chars`;
       if (d === "dom") {
-        const r = await dom(tab, "type", { text });
-        parts.push(`typed ${text.length} chars via dom${noteText(r)}`);
+        const r = await dom(tab, "type", { text, ref: ref != null ? normRef(ref) : null });
+        parts.push(`${what} via dom${noteText(r)}`);
       } else {
         await cdp(tab.id, "Input.insertText", { text });
-        parts.push(`typed ${text.length} chars via cdp`);
+        parts.push(`${what} via cdp`);
       }
       if (submit) {
         await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false, frameId: tab.frameId });

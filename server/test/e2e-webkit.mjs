@@ -12,9 +12,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, results, check, startWeb, driveSuite, cleanupKeys } from "./shared.mjs";
+import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, cleanupKeys } from "./shared.mjs";
 import { domInput, runUserCode, readConsole, viewportInfo } from "../../extension/dom.js";
-import { snapshotPage, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
+import { snapshotPage, focusedSensitive, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
 import { tabLine, describeChanges } from "../../extension/report.js";
 
 const PW = process.env.PLAYWRIGHT_CORE;
@@ -105,7 +105,8 @@ try {
     },
     type: async ({ tabId, text: t, changes }) => {
       const page = pageOf(tabId);
-      return text(await withChanges(page, changes, async () => `typed ${t.length} chars via dom${notes(await dom(page, "type", { text: t }))}`));
+      const what = (await exec(page, focusedSensitive)) ? "typed into a hidden-value field" : `typed ${t.length} chars`;
+      return text(await withChanges(page, changes, async () => `${what} via dom${notes(await dom(page, "type", { text: t }))}`));
     },
     key: async ({ tabId, keys, repeat = 1, changes }) => {
       const page = pageOf(tabId);
@@ -189,6 +190,7 @@ try {
   const ua = await (await context.newPage()).evaluate(() => navigator.userAgent);
   check("user agent is Safari-like (what platform.js and theme.js key on)", /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR)\//.test(ua), ua);
   await driveSuite(hub, "dom", WEB_PORT, "webkit");
+  await sensitiveSuite(hub, WEB_PORT, "webkit", { frames: false, sameWorld: true });
 } catch (e) {
   results.failures++;
   console.log("FAIL  exception:", e.message);

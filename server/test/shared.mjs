@@ -64,6 +64,20 @@ const EDGE = `<!doctype html><title>Edge cases</title>
 const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="this.textContent='inner clicked'">Inner button</button>
 <input id="fi" placeholder="Frame field">`;
 
+// Sensitive fields (synthetic values only): password, one-time code, card fields, a field that turns into a
+// password after it was read, and a password inside an iframe. A plain text field is the positive control.
+const SECRET = `<!doctype html><title>Sign in</title>
+<label>Nickname <input id="nick"></label>
+<label>Password <input id="pw" type="password"></label>
+<label>Code <input id="otp" inputmode="numeric" autocomplete="one-time-code"></label>
+<label>Card number <input id="cc" autocomplete="section-pay billing cc-number"></label>
+<label>Expiry month <select id="exp" autocomplete="billing cc-exp-month"><option value="">--</option><option>07</option><option>11</option></select></label>
+<label>Flip <input id="flip"></label>
+<button id="ask" onclick="document.getElementById('ans').textContent = 'got ' + (prompt('Enter the code') ? 'an answer' : 'nothing')">Ask code</button>
+<p id="ans"></p>
+<iframe src="/secretframe" style="width:400px;height:80px"></iframe>`;
+const SECRET_FRAME = `<!doctype html><title>Frame</title><label>Frame password <input id="fpw" type="password"></label>`;
+
 export function startWeb(port) {
   return http.createServer((req, res) => {
     const path = req.url.split("?")[0];
@@ -71,7 +85,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : PAGE);
+      : path === "/frame" ? FRAME : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -349,5 +363,88 @@ export async function networkSuite(hub, webPort, label) {
   const id = all.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/data/m)?.[1];
   const body = textOf(await call(hub, "network", { tabId, id }));
   check(`network id returns the response body ${D}`, body.includes('{"hello":"remora"}'), body);
+  await call(hub, "tabs", { action: "close", tabId });
+}
+
+// Values of password, one-time-code and card fields never come back in reads, searches, diffs, change
+// reports or receipts (top page and iframe), while an ordinary field still shows its value.
+// opts.frames: the browser runs the iframe part; opts.prompt: answering prompt() by typing (cdp);
+// opts.sameWorld: page code and the javascript tool share a world (the WebKit harness), so the diff cache
+// an older Remora left behind can be planted directly.
+export async function sensitiveSuite(hub, webPort, label, { frames = true, prompt = false, sameWorld = false } = {}) {
+  const D = `[${label}]`;
+  const SECRETS = ["Hunter2-pw-77", "424242", "4111111111111111", "Flip-secret-9", "Frame-pw-31", "Prompt-code-55"];
+  const seen = [];
+  const run = async (name, args) => { const t = textOf(await call(hub, name, args)); seen.push(`${name}: ${t}`); return t; };
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/secret` })).tabId;
+  await sleep(500);
+  const page0 = await run("read_page", { tabId, scope: "page" });
+  const ref = (re, txt = page0) => txt.match(re)?.[1];
+  const nick = ref(/\[(\d+)\] textbox "Nickname"/), pw = ref(/\[(\d+)\] textbox "Password"/), otp = ref(/\[(\d+)\] textbox "Code"/),
+    cc = ref(/\[(\d+)\] textbox "Card number"/), exp = ref(/\[(\d+)\] combobox "Expiry month/), flip = ref(/\[(\d+)\] textbox "Flip"/);
+  check(`sensitive fields keep their label, role and ref ${D}`, nick && pw && otp && cc && exp && flip, `${nick} ${pw} ${otp} ${cc} ${exp} ${flip}`);
+
+  await run("form_input", { tabId, ref: nick, value: "Plainname" });
+  const f1 = await run("form_input", { tabId, ref: pw, value: SECRETS[0] });
+  check(`form_input into a password: the receipt and report don't repeat the value ${D}`, !f1.includes(SECRETS[0]) && f1.includes("value hidden"), f1);
+  await run("click", { tabId, ref: otp });
+  const t1 = await run("type", { tabId, text: SECRETS[1] });
+  check(`type into a one-time-code field: no value and no length in the receipt ${D}`, !t1.includes(SECRETS[1]) && /hidden-value field/.test(t1) && !/\b6 chars/.test(t1), t1);
+  await run("click", { tabId, ref: cc });
+  await run("type", { tabId, text: SECRETS[2] });
+  await run("form_input", { tabId, ref: exp, value: "11" });
+
+  const page1 = await run("read_page", { tabId, scope: "page" });
+  check(`read_page shows the ordinary field's value (control) ${D}`, page1.includes(`textbox "Nickname" ="Plainname"`), page1);
+  check(`read_page marks filled sensitive fields without their values ${D}`,
+    page1.includes(`[${pw}] textbox "Password" (filled; value hidden)`) && page1.includes(`[${cc}] textbox "Card number" (filled; value hidden)`) &&
+    !/combobox "Expiry month[^\n]*="/.test(page1), page1);
+  const all = await run("read_page", { tabId, scope: "page", filter: "all" });
+  check(`read_page filter "all" has no sensitive value ${D}`, !SECRETS.some((x) => all.includes(x)), all);
+  // (Not in the leak scan: "No elements match" repeats the agent's own query, not anything from the page.)
+  const searched = textOf(await call(hub, "find", { tabId, query: SECRETS[0] }));
+  check(`find can't match on a sensitive value ${D}`, /No elements match/.test(searched), searched);
+  const ordinary = await run("find", { tabId, query: "Plainname" });
+  check(`find still matches an ordinary field's value (control) ${D}`, ordinary.includes(`[${nick}]`), ordinary);
+
+  // A field read in clear, then turned into a password: neither later reads nor the diff's "-" line show it.
+  // (While it's still a plain field its value is shown by design: those outputs aren't checked for leaks.)
+  const plainFrom = seen.length;
+  await run("form_input", { tabId, ref: flip, value: SECRETS[3] });
+  const before = await run("read_page", { tabId, scope: "page" });
+  check(`a plain field shows its value before it turns sensitive (control) ${D}`, before.includes(SECRETS[3]), before);
+  seen.splice(plainFrom);
+  await call(hub, "javascript", { tabId, code: "document.getElementById('flip').type = 'password'; 1" });
+  const diff = await run("read_page", { tabId, scope: "page", diff: true });
+  check(`diff after the type change doesn't bring back the cached value ${D}`, !diff.includes(SECRETS[3]) && diff.includes(`[${flip}]`), diff);
+  const after = await run("read_page", { tabId, scope: "page" });
+  check(`read_page after the type change hides it ${D}`, after.includes(`[${flip}] textbox "Flip" (filled; value hidden)`), after);
+  if (sameWorld) {
+    // Remora before 0.3.1 cached read_page lines as a plain array, values included.
+    await call(hub, "javascript", { tabId, code: `window.__remoraLastSnap = ['[${flip}] textbox "Flip" ="${SECRETS[3]}"']; 1` });
+    const legacy = await run("read_page", { tabId, scope: "page", diff: true });
+    check(`a diff against an older Remora's cache doesn't show the value ${D}`, !legacy.includes(SECRETS[3]) && legacy.includes(`- [${flip}] textbox "Flip"`), legacy);
+  }
+  await run("click", { tabId, ref: flip });
+  await run("key", { tabId, keys: "End" });
+  await run("type", { tabId, text: "x" });
+
+  if (prompt) {
+    const ask = ref(/\[(\d+)\] button "Ask code"/);
+    await run("click", { tabId, ref: ask });
+    const answered = await run("type", { tabId, text: SECRETS[5] });
+    check(`answering a prompt doesn't repeat the answer ${D}`, !answered.includes(SECRETS[5]) && /OK and the text given/.test(answered), answered);
+  }
+  if (frames) {
+    const fp = ref(/\[(\d+\.\d+)\] textbox "Frame password"/, await run("read_page", { tabId }));
+    check(`the iframe's password field is listed ${D}`, !!fp);
+    const ft = await run("type", { tabId, ref: fp, text: SECRETS[4] });
+    check(`type into an iframe password: the receipt doesn't repeat it ${D}`, !ft.includes(SECRETS[4]) && /hidden-value field/.test(ft), ft);
+    const fr = await run("read_page", { tabId });
+    check(`read_page of the iframe hides its value ${D}`, fr.includes(`[${fp}] textbox "Frame password" (filled; value hidden)`), fr);
+    await run("find", { tabId, query: "Frame password" });
+  }
+  const leaks = seen.filter((t) => SECRETS.some((x) => t.includes(x)));
+  check(`no output of the whole run contains a sensitive value ${D}`, !leaks.length, leaks.join("\n---\n").slice(0, 600));
   await call(hub, "tabs", { action: "close", tabId });
 }

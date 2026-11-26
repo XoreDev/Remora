@@ -17,6 +17,10 @@ When your AI app asks it to, the extension reads what's needed to do the task: t
 the text and controls of a page, screenshots of the visible page, console messages, the page's network requests,
 and the result of actions like clicks and typing.
 
+Values of password, one-time-code and payment-card fields are never sent in page reads, searches, change reports
+or action receipts (README, "Passwords, codes and card numbers", lists exactly which outputs). Screenshots and
+code your AI app runs in the page are separate: a screenshot shows what's on screen.
+
 That data goes to **one place only**: the bridge on your own computer, over a connection to `127.0.0.1` (your
 computer's internal address). It never goes over the internet from Remora. The extension refuses connections from
 web pages, and only talks to a bridge that holds the key you paired it with.

@@ -68,6 +68,15 @@ export function snapshotPage(opts) {
     } catch { return h.slice(0, 60); }
   };
 
+  // Fields whose value must never leave the page in a read: passwords, one-time codes and payment
+  // details (autocomplete tokens, which can be a list such as "section-pay billing cc-number"). Decided
+  // from the element's current type on every read, before the line is built, so search, the diff
+  // cache and change reports never see the value. Their label, role, ref and state stay.
+  const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+  const sensitive = (el) => (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) &&
+      (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
+  const bares = {};
   let next = window.__remoraNextRef || 1;
   const inter = new Set(document.querySelectorAll(INTERACTIVE));
   const all = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
@@ -84,7 +93,7 @@ export function snapshotPage(opts) {
     if (!visible(el)) continue;
     // find and change tracking look at the whole page / viewport respectively.
     if (scope === "viewport" && !q && !inView(el)) { if (inter.has(el)) outside++; continue; }
-    let line;
+    let line, bare = null; // bare: the line without the field's value (kept for the diff cache)
     if (inter.has(el)) {
       // Sites that clone elements copy our attribute too; each element must have its own ref.
       if (!el.dataset.remoraRef || usedRefs.has(el.dataset.remoraRef)) el.dataset.remoraRef = String(next++);
@@ -95,9 +104,16 @@ export function snapshotPage(opts) {
       if (mode !== "state" || !sigs[el.dataset.remoraRef]) sigs[el.dataset.remoraRef] = role + "|" + name;
       line = `[${el.dataset.remoraRef}] ${role} "${name}"`;
       if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
-      if (["textbox", "combobox", "searchbox"].includes(role) && el.value) line += ` ="${String(el.value).slice(0, 60)}"`;
-      if (el.type === "checkbox" || el.type === "radio") line += el.checked ? " [x]" : " [ ]";
-      if (el.disabled) line += " (disabled)";
+      let value = "";
+      if (sensitive(el)) {
+        // Whether it's filled is usable state; nothing about the value itself (not even its length).
+        if (el.value) line += " (filled; value hidden)";
+      } else if (["textbox", "combobox", "searchbox"].includes(role) && el.value) value = ` ="${clean(String(el.value)).slice(0, 60)}"`;
+      let rest = "";
+      if (el.type === "checkbox" || el.type === "radio") rest += el.checked ? " [x]" : " [ ]";
+      if (el.disabled) rest += " (disabled)";
+      if (value) bare = line + rest;
+      line += value + rest;
     } else {
       const text = el.tagName === "IMG" ? el.alt : clean(el.innerText);
       if (!text) continue;
@@ -106,13 +122,14 @@ export function snapshotPage(opts) {
     if (q && !line.toLowerCase().includes(q)) continue;
     if (scope !== "viewport" && !inView(el)) {
       if (mode === "state") { if (inter.has(el)) offscreen.push(el.dataset.remoraRef); }
-      else line += " (offscreen)";
+      else { line += " (offscreen)"; if (bare) bare += " (offscreen)"; }
     }
     if (seenLines.has(line)) continue; // nested elements often repeat the same text
     if (q && lines.length >= 25) { moreMatches++; continue; }
     if (size + line.length > maxChars) { truncated = true; break; }
     seenLines.add(line);
     lines.push(line);
+    if (bare) bares[line] = bare;
     size += line.length + 1;
   }
   window.__remoraNextRef = next;
@@ -140,14 +157,25 @@ export function snapshotPage(opts) {
 
   const head = `${document.title} | ${location.href}\nviewport ${vw}x${vh}, scrolled ${Math.round(scrollY)}/${document.documentElement.scrollHeight}`;
   if (mode === "diff") {
-    const prev = window.__remoraLastSnap || [];
-    window.__remoraLastSnap = lines;
+    // A field read in clear before (it was type=text) that is sensitive now: its cached line holds the old
+    // value, so a "- " line would show it. Use the line without the value instead. (Caches written by an
+    // older Remora are plain arrays without the value-free lines: cut the value out of those.)
+    const cache = window.__remoraLastSnap;
+    const prevLines = Array.isArray(cache) ? cache : cache?.lines || [], prevBares = cache?.bares || {};
+    const secretNow = (r) => { const e = document.querySelector(`[data-remora-ref="${r}"]`); return !!e && sensitive(e); };
+    const scrub = (l) => {
+      const r = l.match(/^\[(\d+)\]/)?.[1];
+      if (!r || !secretNow(r)) return l;
+      return prevBares[l] ?? l.replace(/ ="[\s\S]*"((?: \(disabled\))?(?: \(offscreen\))?)$/, "$1");
+    };
+    const prev = prevLines.map(scrub);
+    window.__remoraLastSnap = { lines, bares };
     const before = new Set(prev), now = new Set(lines);
     const added = lines.filter((l) => !before.has(l)), removed = prev.filter((l) => !now.has(l));
     if (!added.length && !removed.length) return `${head}\nno change since the last read_page`;
     return `${head}\nsince the last read_page:\n` + [...added.map((l) => "+ " + l), ...removed.map((l) => "- " + l)].join("\n");
   }
-  window.__remoraLastSnap = lines;
+  window.__remoraLastSnap = { lines, bares };
   const tail = [
     truncated ? "…truncated; narrow it with find" : "",
     moreMatches ? `+${moreMatches} more matches; use a more specific query` : "",
@@ -436,6 +464,19 @@ export function watchStop() {
   window.__remoraWatch?.mo.disconnect();
   window.__remoraWatch = null;
   return true;
+}
+
+// Is the field "type" writes to (the ref, else the focused element, inside shadow roots too) one whose value
+// Remora never repeats back? Same rule as snapshotPage's sensitive(), so the receipt can leave out even the
+// length of the text.
+export function focusedSensitive(ref) {
+  let a = ref != null ? document.querySelector(`[data-remora-ref="${ref}"]`) : document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a) return false;
+  const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+  return (a.tagName === "INPUT" && (a.type || "").toLowerCase() === "password") ||
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) &&
+      (a.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
 }
 
 // Records what refs looked like in a change report the agent was shown ([[ref, "role|name"], ...]).

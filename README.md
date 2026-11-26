@@ -105,6 +105,26 @@ rather than clicking the wrong thing. Waiting for replies runs in the extension,
 tabs (where page timers are throttled), and every page or debugger call is time-limited, so a frozen tab can't hang a
 command.
 
+## Passwords, codes and card numbers
+
+Values of sensitive fields never come back to the AI app from Remora's routine page reads. A field counts as
+sensitive when it's `type="password"`, or an input, select or textarea whose `autocomplete` list contains
+`current-password`, `new-password`, `one-time-code` or any `cc-…` token (`"section-pay billing cc-number"`
+counts). Such a field is still listed with its label, role, ref and state, and `(filled; value hidden)` when it
+has a value, so the agent can fill it and check it took.
+
+Covered: `read_page` (every scope and filter, iframes included), `find` (it can't match on the value either),
+`read_page diff:true` (including lines cached before a field turned into a password), the change reports after
+every action, and the receipts of `type` (no value, not even its length), `form_input` and answering a
+`prompt()`.
+
+Separate surfaces, not covered by this: **screenshots** (browsers mask passwords, but codes and card numbers show
+in the pixels), **`get_page_text`** (page text; a site that prints a value into the page shows it there),
+**`javascript`** (code the agent runs can read anything on the page), **`console_messages` and `network`**
+(whatever the page logs or sends, and only when you turn recording on), and the AI app's own record of what it
+typed (it sent that text, so it has it). Fields marked only by custom code, such as six single-digit boxes with no
+`autocomplete`, aren't recognized.
+
 ## Built to be light on tokens
 
 Everything a tool returns ends up in the AI's context, so the bridge is designed to say as little as possible:

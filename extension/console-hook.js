@@ -55,7 +55,7 @@
   window.prompt = function (message, def) {
     const ok = state.answer?.accept === true;
     const value = ok ? String(state.answer.text ?? def ?? "") : null;
-    note("prompt", message, ok ? `OK with "${value}"` : "Cancel");
+    note("prompt", message, ok ? "OK" : "Cancel"); // the answer itself is never repeated back
     return value;
   };
   Object.defineProperty(window, KEY, {
