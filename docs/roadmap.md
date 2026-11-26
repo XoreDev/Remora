@@ -33,7 +33,7 @@ the extension key not accepted, status and `setup/pair.mjs` say how to fix it, t
 through a temporary file renamed into place. Entries from before approvals existed still count as approved.
 Tested by `test/pairing.mjs` (fake file system and the bridge over its local socket) and both browser suites.
 
-### 4. Interrupted actions: done (0.3.1)
+### 4. Interrupted actions: done (0.4.0)
 
 Each pending call (`server/index.mjs`, `#track`) carries its method, owner, the extension connection's generation and
 a deadline, and ends when any of them does: the deadline (the relay's limit plus 2 s on the hub, so the relay reports
@@ -45,7 +45,7 @@ rest wasn't run. Nothing is retried. Status lists pending calls. Tested by `test
 fake extension that never answers, answers late, reconnects and disconnects mid-call; a relay client leaving
 mid-call; a relay bridge whose hub exits mid-call; a batch whose second step times out.
 
-### 5. Setup readiness: done (0.3.1)
+### 5. Setup readiness: done (0.4.0)
 
 `setup/check.mjs` checks, in order, bridge running, paired (approved, waiting with its code, or the list damaged),
 connected, site access, capabilities and a demo, each with `ok` and one fix; parts after a failure say "not

@@ -1,6 +1,6 @@
 {
   "name": "remora-server",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Remora: MCP server that lets an AI agent drive your own browser (Chrome, Edge, Brave, Opera, Firefox, Safari) through the Remora extension.",
