@@ -134,6 +134,10 @@ Browsers don't open their own pages from the command line, so don't try to open 
 
 ### 7b. Firefox
 
+If there's a signed `remora-*.xpi` next to `<BRIDGE>` or in it: copy its path (`Set-Clipboard` / `pbcopy`), and the
+USER opens it in Firefox (File → Open File, paste, Enter), clicks **Add**, and allows all sites. It survives
+restarts. Otherwise, the temporary add-on:
+
 1. You: `--copy page firefox`. USER: paste it into the address bar, press Enter.
 2. You: `--copy folder firefox`. USER: click **Load Temporary Add-on…**, paste the path into the file dialog, press Enter.
 3. USER: in the setup tab that opens, click **Allow access to all sites**.

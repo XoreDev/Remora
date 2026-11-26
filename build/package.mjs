@@ -6,7 +6,9 @@
 //   remora/dist/safari/    Safari: convert in Xcode
 //   remora/server/         the bridge (npm install here; node_modules isn't included)
 //   remora/setup/          browsers.mjs, check.mjs, pair.mjs
-// Usage: node build/package.mjs   -> dist/remora-<version>.zip
+// Usage: node build/package.mjs           -> dist/remora-<version>.zip
+//        node build/package.mjs firefox   -> dist/remora-firefox-<version>.zip, for Mozilla to sign
+//                                            (manifest.json at the top: docs/releasing.md)
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -28,10 +30,13 @@ const INCLUDE = [
   "server/index.mjs", "server/package.json", "server/pnpm-lock.yaml",
 ];
 const SKIP = (rel) => /(^|\/)remora\.svg$/.test(rel); // the icons' source; browsers use the PNGs
-const entries = INCLUDE.flatMap((rel) => {
-  const abs = path.join(root, rel);
-  return fs.statSync(abs).isDirectory() ? walk(abs) : [abs];
-}).map((abs) => path.relative(root, abs).split(path.sep).join("/")).filter((rel) => !SKIP(rel)).sort();
+const FIREFOX = process.argv[2] === "firefox";
+// Release: paths from the repo root, under remora/. Firefox upload: the add-on's own files at the top.
+const base = FIREFOX ? path.join(root, "dist", "firefox") : root;
+const prefix = FIREFOX ? "" : "remora/";
+const entries = (FIREFOX ? [base] : INCLUDE.map((rel) => path.join(root, rel))).flatMap((abs) =>
+  fs.statSync(abs).isDirectory() ? walk(abs) : [abs],
+).map((abs) => path.relative(base, abs).split(path.sep).join("/")).filter((rel) => !SKIP(rel)).sort();
 
 const CRC = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
 const crc32 = (buf) => { let c = -1; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ -1) >>> 0; };
@@ -41,9 +46,9 @@ const local = [], central = [];
 let offset = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 for (const rel of entries) {
-  const data = fs.readFileSync(path.join(root, rel));
+  const data = fs.readFileSync(path.join(base, rel));
   const packed = zlib.deflateRawSync(data, { level: 9 });
-  const name = Buffer.from(`remora/${rel}`, "utf8");
+  const name = Buffer.from(prefix + rel, "utf8");
   const crc = crc32(data);
   const h = Buffer.alloc(30);
   h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(8, 8);
@@ -62,6 +67,6 @@ const cd = Buffer.concat(central);
 const end = Buffer.alloc(22);
 end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
 end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
-const out = path.join(root, "dist", `remora-${version}.zip`);
+const out = path.join(root, "dist", FIREFOX ? `remora-firefox-${version}.zip` : `remora-${version}.zip`);
 fs.writeFileSync(out, Buffer.concat([...local, cd, end]));
 console.log(`dist/${path.basename(out)}: ${(fs.statSync(out).size / 1024).toFixed(0)} kB, ${entries.length} files`);

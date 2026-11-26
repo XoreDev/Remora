@@ -97,6 +97,12 @@ To start it with your computer, see step 5 of [SETUP.md](../SETUP.md).
 
 ### Firefox
 
+If your download came with `remora-<version>.xpi` (the version Mozilla signed): open it in Firefox (drag it onto a
+Firefox window, or File → Open File), click **Add**, and allow it to run on all sites when asked. It stays installed
+across restarts. Then go to step 5.
+
+Otherwise, load it as a temporary add-on:
+
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on…** and choose `dist/firefox/manifest.json` inside Remora.
 3. In the tab that opens, click **Allow access to all sites**.
