@@ -570,6 +570,8 @@ const TOOLS = [
   ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, tabId: T.tab }, ["code"])],
   ["console_messages", "Recent console output and errors.",
     obj({ tabId: T.tab, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool })],
+  ["network", 'Requests the page made: [id] method status type size time url. filter (URL part), types ("xhr,fetch"), onlyErrors; id: that response body.',
+    obj({ tabId: T.tab, filter: T.str, types: T.str, onlyErrors: T.bool, limit: T.num, clear: T.bool, id: T.str })],
   ["wait", "Wait seconds; until text/selector appears (gone: disappears) or the URL contains url; or change: until new text appears, returning it. timeout in s.",
     obj({ tabId: T.tab, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, timeout: T.num })],
   ["batch", 'Several calls in order, e.g. [{"tool":"click","args":{"ref":3}},{"tool":"type","args":{"text":"hi"}}]. Only the last reports changes; stops at the first error.',

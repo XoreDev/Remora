@@ -550,3 +550,8 @@ export async function dragDom(fromRef, toRef, x, y) {
   ptr("pointerup", under(b), b, 0);
   return { ok: true, how: "pointer events" };
 }
+
+export function readNetwork(clear) {
+  const g = window[Symbol.for("remora.network")];
+  return g ? g.dump(clear) : null;
+}

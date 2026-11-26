@@ -65,3 +65,69 @@
     },
   });
 })();
+
+// Network capture for the network tool when there's no debugger: fetch and XMLHttpRequest calls with
+// status, timing and (small, text) response bodies. Other resources come from the Performance API.
+(() => {
+  const KEY = Symbol.for("remora.network");
+  if (window[KEY]) return;
+  const log = [];
+  let seq = 0;
+  const BODY_MAX = 20000;
+  const add = (e) => { e.id = "p" + ++seq; log.push(e); if (log.length > 300) log.shift(); return e; };
+  const textish = (type) => /json|text|xml|javascript|form-urlencoded|graphql/i.test(type || "");
+  const abs = (u) => { try { return new URL(u, location.href).href; } catch { return String(u); } };
+  const origFetch = window.fetch;
+  if (origFetch) {
+    window.fetch = function (input, init) {
+      const url = abs(input instanceof Request ? input.url : input);
+      const method = String(init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+      const e = add({ method, url, type: "fetch", t0: performance.now() });
+      return origFetch.apply(this, arguments).then((res) => {
+        Object.assign(e, { status: res.status, mime: res.headers.get("content-type") || "", ms: Math.round(performance.now() - e.t0) });
+        const len = Number(res.headers.get("content-length")) || 0;
+        if (textish(e.mime) && (!len || len <= BODY_MAX)) res.clone().text().then((t) => { e.size = t.length; e.body = t.slice(0, BODY_MAX); }, () => {});
+        else e.size = len || undefined;
+        return res;
+      }, (err) => { Object.assign(e, { failed: String(err?.message || err), ms: Math.round(performance.now() - e.t0) }); throw err; });
+    };
+  }
+  const XHR = window.XMLHttpRequest?.prototype;
+  if (XHR) {
+    const open = XHR.open, send = XHR.send;
+    XHR.open = function (method, url) { this.__remoraNet = { method: String(method).toUpperCase(), url: abs(url), type: "xhr" }; return open.apply(this, arguments); };
+    XHR.send = function () {
+      const meta = this.__remoraNet;
+      if (meta) {
+        const e = add({ ...meta, t0: performance.now() });
+        this.addEventListener("loadend", () => {
+          e.ms = Math.round(performance.now() - e.t0);
+          if (!this.status) { e.failed = "network error"; return; }
+          e.status = this.status;
+          e.mime = this.getResponseHeader("content-type") || "";
+          if ((this.responseType === "" || this.responseType === "text") && textish(e.mime)) {
+            e.size = this.responseText.length;
+            if (e.size <= BODY_MAX) e.body = this.responseText;
+          }
+        });
+      }
+      return send.apply(this, arguments);
+    };
+  }
+  Object.defineProperty(window, KEY, {
+    value: {
+      dump(clear) {
+        const out = log.map(({ t0, ...e }) => e);
+        // Everything else the page loaded (images, scripts, styles): from resource timing.
+        const seen = new Set(out.map((e) => e.url));
+        for (const r of performance.getEntriesByType("resource")) {
+          if (seen.has(r.name) || r.initiatorType === "fetch" || r.initiatorType === "xmlhttprequest") continue;
+          out.push({ id: "r" + Math.round(r.startTime), method: "GET", url: r.name, type: r.initiatorType, status: r.responseStatus || undefined,
+            size: r.transferSize || r.encodedBodySize || undefined, ms: Math.round(r.duration), at: r.startTime });
+        }
+        if (clear) { log.length = 0; performance.clearResourceTimings(); }
+        return out;
+      },
+    },
+  });
+})();

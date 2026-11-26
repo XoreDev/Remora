@@ -9,7 +9,7 @@
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
 import { snapshotPage, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
-import { domInput, runUserCode, readConsole, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
+import { domInput, runUserCode, readConsole, readNetwork, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
 const DEFAULT_PORT = 17345;
@@ -460,6 +460,7 @@ async function attach(tabId) {
   attached.add(tabId);
   await cdp(tabId, "Runtime.enable").catch(() => {});
   await cdp(tabId, "Page.enable").catch(() => {}); // for javascriptDialogOpening
+  await cdp(tabId, "Network.enable", { maxTotalBufferSize: 10_000_000, maxResourceBufferSize: 2_000_000 }).catch(() => {});
   // Attaching shows the browser's "debugging this browser" bar, which shifts the page a moment later.
   // Positions taken before it settles miss (the click lands on the row below), so wait it out.
   const height = async () => (await cdp(tabId, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true }).catch(() => null))?.result?.value;
@@ -506,7 +507,27 @@ async function cdp(tabId, method, params = {}) {
   }
 }
 
-api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); autoAnswer.delete(id); });
+api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); autoAnswer.delete(id); netBuf.delete(id); });
+
+// ------------------------------------------------------------------ network (cdp)
+const netBuf = new Map(); // tabId -> Map requestId -> entry (last 300)
+const TYPE = { XHR: "xhr", Fetch: "fetch", Document: "document", Script: "script", Stylesheet: "css", Image: "img", Font: "font", Media: "media", WebSocket: "websocket", Other: "other" };
+function onNetwork(tabId, method, p) {
+  let m = netBuf.get(tabId);
+  if (!m) netBuf.set(tabId, (m = new Map()));
+  if (method === "Network.requestWillBeSent") {
+    if (p.request.url.startsWith("data:")) return;
+    m.set(p.requestId, { id: p.requestId, method: p.request.method, url: p.request.url, type: TYPE[p.type] || (p.type || "other").toLowerCase(), t0: p.timestamp });
+    if (m.size > 300) m.delete(m.keys().next().value);
+    return;
+  }
+  const e = m.get(p.requestId);
+  if (!e) return;
+  if (method === "Network.responseReceived") Object.assign(e, { status: p.response.status, mime: p.response.mimeType });
+  else if (method === "Network.loadingFinished") Object.assign(e, { size: p.encodedDataLength, ms: Math.round((p.timestamp - e.t0) * 1000) });
+  else if (method === "Network.loadingFailed") Object.assign(e, { failed: p.blockedReason || p.errorText || "failed", ms: Math.round((p.timestamp - e.t0) * 1000) });
+}
+const kb = (n) => (n == null ? "" : n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}kB` : `${(n / 1048576).toFixed(1)}MB`);
 api.debugger?.onDetach?.addListener((src) => dialogs.delete(src.tabId));
 
 // ------------------------------------------------------------------ page dialogs (alert/confirm/prompt)
@@ -563,6 +584,7 @@ if (HAS_DEBUGGER) {
   api.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
   api.debugger.onEvent.addListener((src, method, p) => {
     if (method === "Page.javascriptDialogOpening") return onDialogOpening(src.tabId, p);
+    if (method.startsWith("Network.")) return onNetwork(src.tabId, method, p);
     if (method === "Page.javascriptDialogClosed") return void dialogs.delete(src.tabId);
     let entry;
     if (method === "Runtime.consoleAPICalled") {
@@ -1184,6 +1206,40 @@ const handlers = {
     if (!out.length) return "No console messages captured yet (capture starts when the bridge first attaches to the tab).";
     return (buf.length > out.length ? `last ${out.length} of ${buf.length}\n` : "") +
       out.map((e) => `[${e.level}] ${clip(e.text, 300)}${e.url && e.level === "error" ? ` @ ${shortUrl(e.url)}` : ""}`).join("\n");
+  },
+
+  // Requests the page made: [id] METHOD status type size time url. id: one response body.
+  async network({ tabId, filter, onlyErrors, types, limit = 40, clear, id, driver }) {
+    const d = await pickDriver(driver);
+    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+    if (id != null) {
+      if (d === "dom" || String(id).startsWith("p")) {
+        const e = (await inject(at(tab), readNetwork, [false], "MAIN"))?.find((x) => x.id === String(id));
+        if (!e) throw new Error(`No request ${id}; call network again`);
+        if (e.body == null) return `${e.method} ${e.status ?? ""} ${e.url}\n(no body kept: only text responses up to 20 kB from fetch/XHR)`;
+        return `${e.method} ${e.status} ${e.url} (${e.mime || "?"})\n${clip(e.body, 8000)}`;
+      }
+      const e = netBuf.get(tab.id)?.get(String(id));
+      const r = await cdp(tab.id, "Network.getResponseBody", { requestId: String(id) }).catch((err) => ({ err: err.message }));
+      if (r.err) throw new Error(`No body for ${id}: ${r.err}`);
+      const body = r.base64Encoded ? `(binary, ${kb(Math.round(r.body.length * 0.75))})` : clip(r.body, 8000);
+      return `${e ? `${e.method} ${e.status ?? ""} ${e.url} (${e.mime || "?"})\n` : ""}${body}`;
+    }
+    let list;
+    if (d === "dom") {
+      list = await inject(at(tab), readNetwork, [!!clear], "MAIN");
+      if (list == null) return "No network capture on this page yet. It starts with the next page load (reload the tab to start it now).";
+    } else {
+      list = [...(netBuf.get(tab.id)?.values() || [])];
+      if (clear) netBuf.set(tab.id, new Map());
+    }
+    if (filter) list = list.filter((e) => e.url.includes(filter));
+    if (types) { const want = String(types).split(/[,\s]+/); list = list.filter((e) => want.includes(e.type)); }
+    if (onlyErrors) list = list.filter((e) => e.failed || e.status >= 400);
+    const out = list.slice(-limit);
+    if (!out.length) return list.length ? "No requests match." : `No requests captured yet${d === "cdp" ? " (capture starts when Remora first attaches to the tab: reload it to see its loading requests)" : ""}.`;
+    return (list.length > out.length ? `last ${out.length} of ${list.length}\n` : "") + out.map((e) =>
+      `[${e.id}] ${e.method} ${e.failed ? "FAILED " + clip(e.failed, 60) : e.status ?? "…"} ${e.type || ""} ${kb(e.size)} ${e.ms != null ? e.ms + "ms" : ""} ${shortUrl(e.url)}`.replace(/ +/g, " ")).join("\n");
   },
 
   // Seconds, or until text/selector appears (or is gone with gone: true), or the URL contains `url`.

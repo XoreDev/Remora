@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, networkSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -144,6 +144,7 @@ try {
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");
   await uploadDragSuite(hub, WEB_PORT, "cdp");
+  await networkSuite(hub, WEB_PORT, "cdp");
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.
@@ -163,6 +164,7 @@ try {
   check("switching to dom registers the console hook", hooked === 1);
   const tabId = await driveSuite(hub, "dom", WEB_PORT);
   await dialogSuite(hub, WEB_PORT, "dom", "chromium dom");
+  await networkSuite(hub, WEB_PORT, "chromium dom");
   await swEval(`chrome.storage.local.set({ driver: "auto" })`);
 
   // --- second Claude session relays through the hub

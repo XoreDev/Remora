@@ -66,8 +66,10 @@ const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="th
 
 export function startWeb(port) {
   return http.createServer((req, res) => {
-    res.writeHead(200, { "content-type": "text/html" });
     const path = req.url.split("?")[0];
+    if (path === "/api/data") { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"hello":"remora"}'); }
+    if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
+    res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
       : path === "/frame" ? FRAME : PAGE);
   }).listen(port, "127.0.0.1");
@@ -331,4 +333,21 @@ export async function agentTabsSuite(hub, webPort, label, groupCheck) {
   const closed = textOf(await call(hub, "tabs", { action: "close_mine" }));
   const after = textOf(await call(hub, "tabs", { action: "list" }));
   check(`close_mine closes them ${D}`, !new RegExp(`^[* ](${a}|${b}) `, "m").test(after) && /closed \d+ tab/.test(closed), closed);
+}
+
+// network: requests the page made, errors, a response body.
+export async function networkSuite(hub, webPort, label) {
+  const D = `[${label}]`;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/edge` })).tabId;
+  await call(hub, "network", { tabId, clear: true }); // starts capture where it starts on first use
+  await call(hub, "javascript", { tabId, code: "Promise.all([fetch('/api/data?x=1').then((r) => r.text()), fetch('/api/broken').then((r) => r.status)]).then(() => 'done')" });
+  await sleep(700);
+  const all = textOf(await call(hub, "network", { tabId, filter: "/api/" }));
+  check(`network lists the page's requests with status ${D}`, /GET 200 fetch .*\/api\/data/.test(all) && /GET 500 fetch .*\/api\/broken/.test(all), all);
+  const errs = textOf(await call(hub, "network", { tabId, onlyErrors: true, filter: "/api/" }));
+  check(`network onlyErrors keeps the failures ${D}`, /api\/broken/.test(errs) && !/api\/data/.test(errs), errs);
+  const id = all.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/data/m)?.[1];
+  const body = textOf(await call(hub, "network", { tabId, id }));
+  check(`network id returns the response body ${D}`, body.includes('{"hello":"remora"}'), body);
+  await call(hub, "tabs", { action: "close", tabId });
 }
