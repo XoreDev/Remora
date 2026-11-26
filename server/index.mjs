@@ -38,7 +38,7 @@ const CALL_TIMEOUT_MS = Number(env("CALL_TIMEOUT_MS")) || 60_000; // env: tests 
 
 // When a call is cut off after it was sent (timeout, the extension or hub connection dropped), a read can be
 // called again, but an action may already have happened: say so instead of implying it didn't.
-const READS = new Set(["read_page", "find", "get_page_text", "console_messages", "network", "wait", "__status", "__pairing"]);
+const READS = new Set(["readiness", "read_page", "find", "get_page_text", "console_messages", "network", "wait", "__status", "__pairing"]);
 const readOnly = (method, params = {}) =>
   READS.has(method) || (method === "screenshot" && !params.focus) || (method === "tabs" && (params.action ?? "list") === "list");
 const UNKNOWN = "outcome unknown";
@@ -115,6 +115,34 @@ const extensionOk = (t, origin) => same(t, TOKEN) || (same(t, EXT_TOKEN) && appr
 const pairs = pairingStore(PAIRED_FILE);
 const approved = (origin) => pairs.approved(origin);
 const pairedList = () => pairs.read().list;
+
+// ---------------------------------------------------------------- demo page
+// setup/check.mjs opens this in a background tab and clicks and reads it, so the check proves the whole path
+// without visiting a personal site. Static: no data, no scripts from elsewhere, nothing it can reach.
+const DEMO_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Remora check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font:16px system-ui,sans-serif;margin:2rem;color:#1b1b1f;background:#fafafa}
+@media (prefers-color-scheme:dark){body{color:#e8e8ec;background:#17171a}}
+button{font:inherit;padding:.5rem 1rem}#out{margin-top:1rem}</style></head><body>
+<h1>Remora check</h1><p>Remora's setup check opened this tab to click and read it. It closes by itself.</p>
+<button id="press">Press me</button><p id="out" role="status">Not pressed yet</p>
+<script>
+const n = new URLSearchParams(location.search).get("n") || "";
+document.getElementById("press").onclick = () => { document.getElementById("out").textContent = "Pressed " + n; };
+</script></body></html>`;
+function serveHttp(req, res) {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/demo") {
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      "x-content-type-options": "nosniff",
+    });
+    return res.end(DEMO_HTML);
+  }
+  res.writeHead(404);
+  res.end();
+}
 
 // ---------------------------------------------------------------- bridge
 class Bridge {
@@ -245,7 +273,7 @@ class Bridge {
 
   #listen() {
     return new Promise((resolve, reject) => {
-      const server = http.createServer((_, res) => { res.writeHead(404); res.end(); });
+      const server = http.createServer(serveHttp);
       server.once("error", reject);
       server.listen(PORT, "127.0.0.1", () => {
         server.off("error", reject);

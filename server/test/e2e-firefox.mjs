@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -48,9 +48,9 @@ function bidiConnect(url) {
     });
     s.on("open", () => resolve({
       // Every command is time-limited, so a stuck one fails the test instead of hanging it.
-      send: (method, params = {}) => new Promise((res, rej) => {
+      send: (method, params = {}, ms = 15_000) => new Promise((res, rej) => {
         const n = ++id;
-        const t = setTimeout(() => { pending.delete(n); rej(new Error(`BiDi ${method} got no answer in 15 s`)); }, 15_000);
+        const t = setTimeout(() => { pending.delete(n); rej(new Error(`BiDi ${method} got no answer in ${ms / 1000} s`)); }, ms);
         pending.set(n, { resolve: (v) => { clearTimeout(t); res(v); }, reject: (e) => { clearTimeout(t); rej(e); } });
         s.send(JSON.stringify({ id: n, method, params }));
       }),
@@ -76,16 +76,17 @@ try {
     // Test-only: lets BiDi run script in the extension's own setup page to seed the token.
     env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
   });
-  for (let i = 0; i < 60 && !bidi; i++) {
+  // A busy machine can take a while to start Firefox: up to 60 s.
+  for (let i = 0; i < 120 && !bidi; i++) {
     await sleep(500);
     try { bidi = await bidiConnect(`ws://127.0.0.1:${BIDI_PORT}/session`); } catch {}
   }
   check("Firefox starts with WebDriver BiDi", !!bidi);
   if (!bidi) throw new Error("Firefox remote agent not reachable");
   // "ignore": real dialogs stay open for the test to answer as a user would (the default dismisses them).
-  await bidi.send("session.new", { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: "ignore" } } } });
+  await bidi.send("session.new", { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: "ignore" } } } }, 60_000);
 
-  const inst = await bidi.send("webExtension.install", { extensionData: { type: "path", path: DIST } });
+  const inst = await bidi.send("webExtension.install", { extensionData: { type: "path", path: DIST } }, 60_000);
   check("dist/firefox installs as a temporary add-on", inst.extension === ADDON_ID, inst.extension);
 
   // The extension opens its setup page on first install. Only the test port is seeded there; the token
@@ -190,6 +191,7 @@ try {
   await nativeDialogSuite(hub, WEB_PORT, "firefox", { oldHook: true });
   await screenshotFocusSuite(hub, WEB_PORT, "firefox");
   await ownershipSuite(hub, WEB_PORT, PORT, "firefox");
+  await setupCheckSuite(hub, PORT, "firefox", { drivers: ["dom"] });
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);

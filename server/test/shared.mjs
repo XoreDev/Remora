@@ -743,3 +743,25 @@ export async function ownershipSuite(hub, webPort, port, label, { popup = false 
     await other.close().catch(() => {});
   }
 }
+
+// setup/check.mjs against the real browser: every step passes, and the demo opens the bridge's own page in a
+// background tab, clicks it, reads the result and closes the tab again.
+export async function setupCheckSuite(hub, port, label, { drivers }) {
+  const { spawn } = await import("node:child_process");
+  const before = textOf(await call(hub, "tabs", { action: "list" })).split("\n").length;
+  const r = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(ROOT, "setup", "check.mjs")], { env: { ...process.env, REMORA_PORT: String(port) } });
+    let s = "";
+    p.stdout.on("data", (d) => (s += d));
+    p.on("exit", (code) => { let out = null; try { out = JSON.parse(s); } catch {} resolve({ code, out, raw: s }); });
+  });
+  const step = (n) => r.out?.checks?.find((c) => c.check === n) || {};
+  check(`setup check: every step passes, exit 0 [${label}]`, r.code === 0 && r.out?.ok && r.out.checks.every((c) => c.ok), r.raw.slice(0, 600));
+  check(`setup check: site access granted and input drivers reported [${label}]`,
+    step("siteAccess").detail === "all sites" && (drivers.includes("cdp") ? /trusted input/ : /page events only/).test(step("capabilities").detail?.input || ""),
+    JSON.stringify(step("capabilities").detail));
+  check(`setup check: the demo clicked and read the bridge's local page [${label}]`, step("demo").ok === true, JSON.stringify(step("demo")));
+  await sleep(300);
+  const after = textOf(await call(hub, "tabs", { action: "list" }));
+  check(`setup check: the demo tab is closed again [${label}]`, after.split("\n").length === before && !after.includes("/demo?n="), after);
+}

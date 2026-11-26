@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -268,6 +268,7 @@ try {
   await screenshotFocusSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
   await screenshotFocusSuite(hub, WEB_PORT, "chromium dom capture", { driver: "dom" });
   await ownershipSuite(hub, WEB_PORT, PORT, "cdp", { popup: true });
+  await setupCheckSuite(hub, PORT, "chromium", { drivers: ["cdp", "dom"] });
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.

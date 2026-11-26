@@ -17,6 +17,7 @@ const chromium = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA || 
 const suites = [
   { file: "handover.mjs", evidence: "bridge hub handover (Node only)", ready: true },
   { file: "interrupted.mjs", evidence: "interrupted calls: fake extension and relay over the bridge's local socket (no browser)", ready: true },
+  { file: "readiness.mjs", evidence: "setup check: each state faked in turn, demo round trip with a fake extension (no browser)", ready: true },
   { file: "pairing.mjs", evidence: "pairing: approval list on a fake file system, bridge over its local socket (no browser)", ready: true },
   { file: "e2e-webkit.mjs", evidence: "WebKit page harness: the extension's page code in WebKit, not the Safari extension runtime",
     ready: !!process.env.PLAYWRIGHT_CORE, need: "PLAYWRIGHT_CORE" },

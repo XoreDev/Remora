@@ -5,7 +5,7 @@ opt-in recording). Each item says what's there now (with the code it's in), what
 "Source finding" = read in the code; "fixture" = shown by a local test page; "shipping browser" = seen in a real
 installed browser profile.
 
-## Now: the next repairs, in order (1 to 4 are done)
+## Now: the repairs (all five done)
 
 ### 1. Screenshots of the wrong tab: done (0.3.1)
 
@@ -45,15 +45,16 @@ rest wasn't run. Nothing is retried. Status lists pending calls. Tested by `test
 fake extension that never answers, answers late, reconnects and disconnects mid-call; a relay client leaving
 mid-call; a relay bridge whose hub exits mid-call; a batch whose second step times out.
 
-### 5. Setup readiness
+### 5. Setup readiness: done (0.3.1)
 
-- **Now (source finding):** `setup/check.mjs` says "ok" as soon as an extension socket is connected (line 40),
-  even if the browser hasn't granted site access (Firefox, Safari) or a capability the user expects is missing.
-- **Done when:** `check.mjs` reports separately: bridge running, paired, connected, site access granted (asked of
-  the extension), capabilities (debugger or page events, tab groups, dialogs), each with one concrete fix. A local
-  demo page (served by the bridge on 127.0.0.1) lets the check click and read something end to end without
-  visiting a personal site.
-- **Test:** each state faked in turn; the demo page round trip in Chromium and Firefox.
+`setup/check.mjs` checks, in order, bridge running, paired (approved, waiting with its code, or the list damaged),
+connected, site access, capabilities and a demo, each with `ok` and one fix; parts after a failure say "not
+checked". Site access and capabilities come from the extension (`readiness`: `permissions.contains(<all_urls>)`,
+debugger or page events, the Input setting, tab groups, how dialogs are answered); an older extension is told to
+reload. The bridge serves a static page at `http://127.0.0.1:<port>/demo` (strict CSP, nothing else served); the check
+opens it in a background tab it owns, finds and presses its button, reads a random value back and closes the tab.
+`--no-demo` skips that. Tested by `test/readiness.mjs` (each state faked, no browser) and `setupCheckSuite` in the
+Chromium and Firefox suites (the real check, demo included).
 
 ## Next: features (two chosen for 0.4)
 

@@ -173,8 +173,14 @@ read to you from Remora's popup: another extension may be asking. If the user sa
 
 ## 9. Check it works
 
-Run `node <BRIDGE>/setup/check.mjs`. It prints JSON and exits 0 when a browser is connected (`"ok": true`, with
-the browser and extension version). Otherwise it names the problem and the step that fixes it.
+Run `node <BRIDGE>/setup/check.mjs`. It checks each part in order and prints JSON: `checks` lists bridge, paired,
+connected, siteAccess, capabilities and demo, each with `ok` and, if it failed, the one `fix` for it (parts after a
+failure say "not checked"). The demo opens the bridge's own page (`http://127.0.0.1:<port>/demo`) in a background
+tab, clicks its button, reads the result and closes the tab, so nothing personal is visited. It exits 0 only when
+every part passes; otherwise `problem` and `fix` name the first failure. Tell the user before running it that a tab
+will open and close by itself; `--no-demo` skips that part. `capabilities` also says what this browser can do (trusted
+input or page events, tab groups, how dialogs are answered): pass that on when it explains a difference the user will
+notice.
 
 The MCP tools only appear in a new session of the AI app. Tell the user to restart the app (or open a new
 session) and ask it to "list my open tabs".

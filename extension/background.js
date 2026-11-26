@@ -1051,6 +1051,19 @@ const handlers = {
     throw new Error(`Unknown tabs action "${action}" (list, create, close, select, close_mine)`);
   },
   // Names used by bridge copies from before the tabs tool existed.
+  // For setup/check.mjs: what this browser lets Remora do, each part on its own.
+  async readiness() {
+    const siteAccess = await api.permissions.contains({ origins: ["<all_urls>"] }).catch(() => null);
+    const { driver = "auto" } = await api.storage.local.get(["driver"]);
+    return {
+      browser: BROWSER, version: api.runtime.getManifest().version,
+      siteAccess, // false: the user hasn't allowed all sites (Firefox and Safari ask; Chromium can be limited too)
+      input: { drivers: HAS_DEBUGGER ? ["cdp", "dom"] : ["dom"], chosen: driver },
+      tabGroups: !!(api.tabGroups && api.tabs.group),
+      dialogs: HAS_DEBUGGER ? "debugger" : "page hook",
+      scripting: !!api.scripting?.executeScript,
+    };
+  },
   tabs_list: (p) => handlers.tabs({ ...p, action: "list" }),
   tabs_create: (p) => handlers.tabs({ ...p, action: "create" }),
   tabs_close: (p) => handlers.tabs({ ...p, action: "close" }),

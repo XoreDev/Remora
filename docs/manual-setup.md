@@ -178,8 +178,10 @@ Keep in mind it acts as you, on sites where you're signed in. Disconnect when yo
 
 ## When something's wrong
 
-Run `node <BRIDGE>/setup/check.mjs`. It says whether the bridge is running and a browser is connected, and what to
-do if not.
+Run `node <BRIDGE>/setup/check.mjs`. It checks each part in turn (bridge running, paired, connected, site access,
+what your browser can do) and gives one fix for the first part that fails. Last, it opens a small page that Remora's
+bridge serves on your own computer in a background tab, presses its button, reads the result and closes the tab:
+proof that clicking and reading work, without visiting any real site. `--no-demo` skips that.
 
 | The popup says | Do this |
 |---|---|

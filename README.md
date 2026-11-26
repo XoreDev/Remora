@@ -70,7 +70,9 @@ keep, and load its `extension` folder in developer mode (Firefox: `dist/firefox`
 - **Let your AI do it:** tell it "set up Remora using SETUP.md". It finds your browsers, asks which one you want,
   and does everything except the few clicks the browser keeps for you (it puts what you need on your clipboard).
 - **By hand:** [docs/manual-setup.md](docs/manual-setup.md), about 10 minutes.
-- **Check it:** `node setup/check.mjs` says whether the bridge is running and a browser is connected.
+- **Check it:** `node setup/check.mjs` checks bridge, pairing, connection, site access and what the browser can do,
+  each with one fix, then clicks and reads a local demo page the bridge serves (in a background tab it closes;
+  `--no-demo` skips it).
 
 ## Always-on mode
 
@@ -204,7 +206,7 @@ connected) says so plainly.
 
 `cd server; pnpm test` runs every suite below one after another and prints what each result is evidence of
 (Chromium extension integration, Playwright Firefox integration, WebKit page harness, bridge handover, pairing,
-interrupted calls with a fake extension); a suite
+interrupted calls with a fake extension, the setup check with each state faked); a suite
 whose browser isn't set up is listed as skipped, not passed. Each uses a throwaway profile, temporary keys and its
 own ports. `pnpm run perf` (needs `PLAYWRIGHT_CORE`) measures Remora's page-side costs in WebKit: p50/p95 latency,
 bytes, elements scanned, retained bytes (see docs/roadmap.md, Later). A real Safari extension needs a Mac.
