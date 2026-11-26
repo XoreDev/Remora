@@ -353,6 +353,9 @@ class Bridge {
         if (this.ext === sock && this.extInfo) {
           if (!!msg.paused !== !!this.extInfo.paused) log(msg.paused ? "paused by the user" : "resumed by the user");
           this.extInfo.paused = !!msg.paused;
+          const was = this.extInfo.share?.tabId, now = msg.share?.tabId;
+          if (was !== now) log(now ? `the user shares only tab ${now} (${msg.share.host}), read-only` : "sharing ended");
+          this.extInfo.share = msg.share || null;
         }
         return;
       }
@@ -522,6 +525,12 @@ class Bridge {
         pausedHelp: "The user paused Remora to do something themselves (a login, a captcha, a payment). Every call fails " +
           "until they press Resume in Remora's popup. Wait or ask them; after Resume, read the page again before acting.",
       } : {}),
+      ...(this.ext && this.extInfo?.share ? {
+        sharing: this.extInfo.share,
+        sharingHelp: `The user shares only tab ${this.extInfo.share.tabId} (${this.extInfo.share.host}), read-only, until ` +
+          `${new Date(this.extInfo.share.until).toTimeString().slice(0, 5)}. Only reads of that tab work (read_page, find, get_page_text, ` +
+          "screenshot, wait; console and network if they record it). For anything else, ask the user.",
+      } : {}),
       pendingCalls: [...this.pending.values()].map((p) => ({ method: p.method, runningS: Math.round((Date.now() - p.at) / 1000), ...(p.owner ? { owner: p.owner } : {}) })),
       ...(pairs.status().problem ? { pairingProblem: pairs.status().problem } : {}),
       ...(this.pairRequests.size ? {
@@ -622,7 +631,7 @@ const INSTRUCTIONS =
   "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s. " +
   "An error saying \"outcome unknown\" means the action was sent but its answer was lost: it may have happened, so check the page " +
   "before repeating it. \"Paused by the user\" means they took over (a login, captcha or payment): wait for them to press " +
-  "Resume, then read the page again (old refs are refused).";
+  "Resume, then read the page again (old refs are refused). If status shows sharing, only reads of that one tab work.";
 
 const T = {
   tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },

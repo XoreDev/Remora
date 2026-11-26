@@ -169,6 +169,25 @@ try {
   ext.sock.send(JSON.stringify({ type: "state", paused: false }));
   ext.sock.close();
 
+  const sharing = { tabId: 41, host: "example.com", until: Date.now() + 15 * 60_000 };
+  ext = fakeExtension({ readiness: { share: sharing } });
+  await until(() => ext.ready);
+  ext.sock.send(JSON.stringify({ type: "state", paused: false, share: sharing }));
+  await sleep(200);
+  r = await runCheckAsync();
+  check("one tab shared: notPaused says so, the demo isn't attempted (no tab opened) and says --no-demo",
+    /shares only tab 41 \(example\.com\)/.test(step(r, "notPaused").detail) && step(r, "demo").ok === false && /--no-demo/.test(step(r, "demo").fix) &&
+    !ext.calls.some((c) => c.method === "tabs"), show(r));
+  r = await runCheckAsync(["--no-demo"]);
+  check("one tab shared, --no-demo: everything else passes", r.code === 0, show(r));
+  const ss = await new Promise((resolve) => {
+    const c = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    c.on("open", () => c.send(JSON.stringify({ type: "hello", role: "client", token: TOKEN })));
+    c.on("message", (raw) => { const m = JSON.parse(raw); if (m.type === "welcome") c.send(JSON.stringify({ id: 1, method: "__status" })); if (m.id === 1) { c.close(); resolve(m.result); } });
+  });
+  check("the bridge's status shows the share and what the agent may do", ss.sharing?.tabId === 41 && /Only reads of that tab work/.test(ss.sharingHelp || ""), JSON.stringify(ss.sharing));
+  ext.sock.close();
+
   // ---------------------------------------------------------------- the demo round trip
   ext = fakeExtension({ readiness: { browser: "firefox", input: { drivers: ["dom"], chosen: "auto" }, tabGroups: false, dialogs: "page hook" } });
   await until(() => ext.ready);

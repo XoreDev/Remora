@@ -125,6 +125,10 @@ const NET = `<!doctype html><title>Net</title><script>console.log('net-page-load
 
 const COUNTER = `<title>Counter</title><button id="c" onclick="document.getElementById('n').textContent = +document.getElementById('n').textContent + 1">Count</button>
 <p>count <span id="n">0</span></p><input id="f" aria-label="Field">`;
+// Two iframes: one from this site, one from another (localhost is another origin than 127.0.0.1).
+const MIXED = (port) => `<title>Mixed</title><p>Mixed page</p>
+<iframe src="/frame" style="width:300px;height:80px"></iframe>
+<iframe src="http://localhost:${port}/frame" style="width:300px;height:80px"></iframe>`;
 export function startWeb(port) {
   return http.createServer((req, res) => {
     const path = req.url.split("?")[0];
@@ -139,7 +143,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : PAGE);
+      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : path === "/mixed" ? MIXED(port) : PAGE);
   }).listen(port, "127.0.0.1");
 }
 

@@ -8,6 +8,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { shareSuite } from "./share.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -178,20 +179,36 @@ try {
     }
   };
   // The popup's Pause button, pressed in a popup page opened just for it (as the person would open the popup).
-  const pressPause = async (on) => {
-    const t = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}`, { method: "PUT" })).json();
+  let shotN = 0;
+  const inPopup = async (query, expression, shotName = "") => {
+    const t = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}${query}`, { method: "PUT" })).json();
     await sleep(500);
     const s = new WebSocket(t.webSocketDebuggerUrl);
-    const v = await new Promise((resolve, reject) => {
-      s.on("open", () => s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: `(async () => { await new Promise((r) => setTimeout(r, 400)); const b = document.getElementById("pause"); if ((b.textContent === "Resume") !== ${on}) { b.click(); await new Promise((r) => setTimeout(r, 500)); } return document.getElementById("pauseNote").textContent; })()`, returnByValue: true, awaitPromise: true } })));
-      s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) resolve(m.result?.result?.value); });
-      s.on("error", reject);
+    const send = (id, method, params) => new Promise((resolve, reject) => {
+      const on = (raw) => { const m = JSON.parse(raw); if (m.id === id) { s.off("message", on); resolve(m.result); } };
+      s.on("message", on);
+      s.send(JSON.stringify({ id, method, params }));
+      s.once("error", reject);
     });
+    await new Promise((r, j) => { s.once("open", r); s.once("error", j); });
+    const v = (await send(1, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }))?.result?.value;
+    if (process.env.REMORA_POPUP_SHOTS && shotName) {
+      await send(2, "Emulation.setDeviceMetricsOverride", { width: 300, height: 640, deviceScaleFactor: 2, mobile: false });
+      const img = await send(3, "Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+      fs.writeFileSync(path.join(process.env.REMORA_POPUP_SHOTS, `${String(++shotN).padStart(2, "0")}-${shotName}.png`), Buffer.from(img.data, "base64"));
+    }
     s.close();
     await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${t.id}`).catch(() => {});
     return v;
   };
+  const SHARE_PRESS = (id, minutes) => `(async () => { await new Promise((r) => setTimeout(r, 400));
+    if (${id == null} ) { if (!document.getElementById("shareOff").hidden) document.getElementById("shareOff").click(); }
+    else { document.getElementById("shareMinutes").value = "${minutes}"; document.getElementById("shareOn").click(); }
+    await new Promise((r) => setTimeout(r, 600)); return document.getElementById("shareNote").textContent; })()`;
+  const pressPause = (on) => inPopup("", `(async () => { await new Promise((r) => setTimeout(r, 400)); const b = document.getElementById("pause"); if ((b.textContent === "Resume") !== ${on}) { b.click(); await new Promise((r) => setTimeout(r, 500)); } return document.getElementById("pauseNote").textContent; })()`, on ? "paused" : "resumed");
   Object.assign(harness, {
+    share: (tabId, minutes = 15) => inPopup(`?tab=${tabId}`, SHARE_PRESS(tabId, minutes), "sharing"),
+    stopShare: () => inPopup("", SHARE_PRESS(null), "share-stopped"),
     pause: pressPause,
     badge: () => swEval("chrome.action.getBadgeText({})"),
     popupUrl,
@@ -219,6 +236,7 @@ try {
       // The popup's Disconnect: the setEnabled message, which ends recording and releases the debugger.
       disconnect: async () => { await swEval("remoraSetEnabled(false)"); await waitConnected(false); },
       reconnect: async () => { await swEval("remoraSetEnabled(true)"); await waitConnected(true); },
+      navigate: (tabId, url) => swEval(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(url)} }).then(() => true)`),
       async openTab(url) {
         await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${url}`, { method: "PUT" });
         for (let i = 0; i < 20; i++) {
@@ -287,6 +305,7 @@ try {
   await ownershipSuite(hub, WEB_PORT, PORT, "cdp", { popup: true });
   await setupCheckSuite(hub, PORT, "chromium", { drivers: ["cdp", "dom"] });
   await pauseSuite(hub, WEB_PORT, "chromium");
+  await shareSuite(hub, WEB_PORT, "chromium");
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.

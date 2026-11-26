@@ -120,6 +120,20 @@ anything based on what the agent saw before (a ref, x/y, or typing and keys into
 refused in a tab until it reads that tab again with `read_page`, `find` or `screenshot`. A pause lasts until you
 resume or restart the browser. `setup/check.mjs` reports a pause as its own step.
 
+### Share only this tab
+
+For help with one page without handing over the whole browser: open the popup on that tab, pick how long (5 min,
+15 min or 1 hour) and press **Share only this tab**. The badge shows **TAB**. Until it ends, your AI app can only
+**read** that tab: `read_page`, `find`, `get_page_text`, `screenshot`, `wait`, and its console and network if you
+record it. Everything else is refused, inside a `batch` too: every other tab, and every click, keystroke, form, drag,
+upload, `javascript`, navigation and tab change. `tabs list` shows only that tab, calls without a `tabId` go to it (not
+to whichever tab is in front), and reads leave out iframes from other sites (a screenshot still shows what's on
+screen). `status` tells the agent what's shared.
+
+It ends when its time is up, when you press **Stop sharing** or **Pause**, when you close the tab, or when the tab goes
+to another site. Ending never gives more access: Remora pauses and says why, and you choose to share again or
+press **Resume** for every tab. A disconnect, reconnect or browser restart doesn't widen it either.
+
 ### Console and network recording
 
 Off by default, for every tab. The user turns it on for one tab in the popup (**Record this tab**, for 5 or 15

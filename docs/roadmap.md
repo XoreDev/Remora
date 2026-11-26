@@ -70,7 +70,7 @@ Each: the user problem, the smallest useful version, cost, the privacy or compat
 | 6 | Explain this browser's limits | People don't know why something fails in Firefox/Safari | Popup shows real capabilities (trusted input or page events, dialogs, groups, site access) and hides controls that do nothing here (the tab-group switch in Opera); keyboard order and a live status line | S | None | Per browser, the popup shows the right list; hidden controls are gone; keyboard-only walkthrough |
 | 7 | Choose files to share | `upload` reads any path the agent names | The agent asks; the popup shows the file names and the destination page; the person picks or cancels; it expires | M | More clicks for uploads | Cancel causes zero file reads and zero bytes sent; paths don't appear in receipts or logs |
 
-**Chosen for 0.4: 2 (Hand control back to me), then 1 (Share just this tab).** 2 is built: see below. Pause is small, has no tradeoff, and
+**Chosen for 0.4: 2 (Hand control back to me), then 1 (Share just this tab).** Both are built: see below. Pause is small, has no tradeoff, and
 fixes the most common real problem (the person must do a step themselves while the agent keeps acting). Its
 "every queued call checks one flag in `handle()`" gate is the same choke point "Share just this tab" needs, so
 building Pause first lays the enforcement path that read-only sharing then extends with per-tab and per-tool rules.
@@ -88,6 +88,27 @@ reads that tab. The bridge records the pause from a `state` message and `status`
 (Chromium and Firefox: pause mid-batch, a 30 s wait cut off, every call refused, badge, status, refs and focus
 refused until a fresh read, the recording ended, the agent unable to resume) and the no-browser suites (the setup
 check's `notPaused` step, status, a batch step the extension marks unknown).
+
+### Built: 1. Share just this tab
+
+The popup's **Share only this tab** (5 / 15 / 60 min, badge **TAB**) is kept in `storage.local`. While it lasts,
+`handle()` lets only reads of that tab through (`read_page`, `find`, `get_page_text`, `screenshot` without
+`focus`, `wait`, `console_messages`, `network`, `tabs list` filtered to that tab). It refuses every other tab and
+every other tool, batch steps included, and sends a call without a `tabId` to the shared tab. `snapshotFrames`
+leaves out iframes from other origins and says so. Starting a share stops running calls, disarms dialogs and detaches
+the debugger. The share ends on time (an alarm, and every call checks), on Stop, on Pause, when the tab closes, or
+when the tab's origin changes. Ending pauses Remora with the reason, so access never widens by itself; Resume is the
+only way back to every tab. Only Remora's own pages can start or stop it. `status` (from the extension's `state`
+message) and `setup/check.mjs` show it. Tested by `test/share.mjs` in Chromium (the popup's buttons) and Firefox (its
+message):
+- reads allowed, and a call without a `tabId` goes to the shared tab;
+- the cross-origin iframe left out;
+- other tabs, every mutating tool and a batch step refused;
+- Disconnect/Connect not widening it;
+- the tab going to another origin ending it into a pause with the reason;
+- share again, Stop, Resume.
+
+`test/readiness.mjs` covers the setup check and status.
 
 ## Later
 

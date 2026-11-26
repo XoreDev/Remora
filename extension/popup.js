@@ -20,6 +20,10 @@ function render(s) {
   $("pair").disabled = s.status === "approval";
   $("pair").textContent = s.status === "approval" ? "Waiting for approval…" : "Get token";
   renderPause(s);
+  renderShare(s);
+  // The header says what the agent can do right now: nothing while paused, one tab's reads while sharing.
+  if (paused && s.status === "connected") { $("dot").className = "dot approval"; $("status").textContent = "Paused"; }
+  else if (sharing && s.status === "connected") $("status").textContent = "Connected: one tab, read-only";
   if (s.hasDebugger === false) {
     // No debugger in this browser (Firefox, Safari): only page events are available.
     for (const o of $("driver").options) o.disabled = o.value === "cdp";
@@ -34,7 +38,7 @@ function renderPause(s) {
   $("pauseBox").className = paused ? "paused" : "";
   $("pause").textContent = paused ? "Resume" : "Pause: I'll do this part";
   $("pauseNote").textContent = paused
-    ? `Paused${s.pausedSince ? " since " + new Date(s.pausedSince).toTimeString().slice(0, 5) : ""}. Your AI agent can't do anything in this browser until you press Resume.`
+    ? `${s.pausedReason ? s.pausedReason + " " : ""}Paused${s.pausedSince ? " since " + new Date(s.pausedSince).toTimeString().slice(0, 5) : ""}. Your AI agent can't do anything in this browser until you press Resume (all tabs again).`
     : "For a login, captcha or payment: your AI agent stops until you press Resume.";
 }
 $("pause").onclick = async () => {
@@ -44,6 +48,31 @@ $("pause").onclick = async () => {
   if (r?.error) $("pauseNote").textContent = r.error;
   render(await api.runtime.sendMessage({ type: "getState" }));
 };
+
+// Share only this tab, read-only, for a while. Ending it (time, Stop, another site) pauses Remora: never wider.
+let sharing = null;
+async function renderShare(s) {
+  if ("share" in s) sharing = s.share || null;
+  const tab = diagTab || (await loadDiagTab());
+  const usable = tab && /^(https?|file):/.test(tab.url || "");
+  $("shareBox").hidden = !sharing && !(usable && (s.status === "connected" || paused));
+  $("shareBox").className = sharing ? "on" : "";
+  $("shareStart").hidden = !!sharing;
+  $("shareOff").hidden = !sharing;
+  $("shareNote").textContent = sharing
+    ? `Sharing only ${sharing.tabId === tab?.id ? "this tab" : "tab " + sharing.tabId} (${sharing.host}), read-only, until ${new Date(sharing.until).toTimeString().slice(0, 5)}. Every other tab and every click or keystroke is refused.`
+    : "Read-only: your AI agent can read this tab and nothing else (no clicks, typing or other tabs).";
+}
+async function shareMessage(m) {
+  const r = await api.runtime.sendMessage({ type: "share", ...m }).catch((e) => ({ error: e.message }));
+  render(await api.runtime.sendMessage({ type: "getState" }));
+  if (r?.error) $("shareNote").textContent = r.error;
+}
+$("shareOn").onclick = async () => {
+  const tab = diagTab || (await loadDiagTab());
+  if (tab) shareMessage({ action: "start", tabId: tab.id, minutes: Number($("shareMinutes").value) });
+};
+$("shareOff").onclick = () => shareMessage({ action: "stop" });
 
 // Taken over by another browser: Connect takes it back (the setting is still "enabled").
 const offNow = () => !enabled || status === "replaced";

@@ -123,7 +123,9 @@ async function run() {
     add("notPaused", false, "the user paused Remora in its popup (to do something themselves)", "when they're done, they press Resume in Remora's popup");
     return done(extra);
   }
-  add("notPaused", true, "not paused");
+  add("notPaused", true, rd.share
+    ? `not paused; the user shares only tab ${rd.share.tabId} (${rd.share.host}), read-only`
+    : "not paused");
   if (rd.siteAccess === false) {
     const how = rd.browser === "safari"
       ? "Safari: Settings > Extensions > Remora > Edit Websites, set Other Websites to Allow"
@@ -154,7 +156,10 @@ async function run() {
   }
   add("capabilities", true, caps);
 
-  if (DEMO) await demo();
+  if (DEMO && rd.share) {
+    add("demo", false, "the user shares only one tab, read-only, so the check can't open its demo tab",
+      "run with --no-demo, or ask the user to stop sharing and press Resume in Remora's popup");
+  } else if (DEMO) await demo();
   done(extra);
 }
 

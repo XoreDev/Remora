@@ -25,6 +25,9 @@ const running = new Set(); // [reject, method, params] of each call in progress
 const pauseLoaded = (api.storage.session?.get("pause").catch(() => null) ?? Promise.resolve(null))
   .then((c) => { if (c?.pause) pause = c.pause; renderBadge(); });
 const savePause = () => api.storage.session?.set({ pause }).catch(() => {});
+// The user's "Share only this tab" (see "share just this tab" below). In storage.local: a restart can't widen it.
+let share = null; // { tabId, origin, until, startedAt }
+const shareLoaded = api.storage.local.get("share").catch(() => ({})).then(async (c) => { share = c.share || null; renderBadge(); if (share) await checkShare(); });
 let reconnectTimer = null;
 let pingTimer = null;
 let connectGen = 0;
@@ -41,10 +44,10 @@ function setState(status, detail = "") {
   if (state.status === status && state.detail === detail) return;
   state = { status, detail, since: Date.now() };
   renderBadge();
-  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since } }).catch(() => {});
+  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo() } }).catch(() => {});
 }
 function renderBadge() {
-  const badge = pause?.paused ? ["II", "#9a6700"] : {
+  const badge = pause?.paused ? ["II", "#9a6700"] : share ? ["TAB", "#0b6bcb"] : {
     connected: ["ON", "#1a7f37"], waiting: ["…", "#9a6700"],
     "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"], approval: ["?", "#9a6700"],
   }[state.status];
@@ -179,7 +182,15 @@ api.storage.onChanged.addListener((changes) => {
 });
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getState") {
-    pauseLoaded.then(() => sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since }));
+    Promise.all([pauseLoaded, shareLoaded]).then(() => sendResponse({
+      ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(),
+    }));
+    return true;
+  }
+  if (msg?.type === "share") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can share a tab" });
+    const run = msg.action === "start" ? startShare(Number(msg.tabId), msg.minutes) : endShare("the user stopped it");
+    run.then(() => sendResponse({ share: shareInfo(), paused: pause.paused }), (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
   if (msg?.type === "setPaused") {
@@ -396,7 +407,9 @@ async function snapshotFrames(tab, opts) {
     probes = await timeout(api.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: frameProbe }), 3000);
   } catch { return top; }
   const frames = probes.filter((p) => p.frameId && p.result);
-  const shown = frames.filter((p) => p.result.visible || opts.scope === "page");
+  let shown = frames.filter((p) => p.result.visible || opts.scope === "page");
+  const foreign = share ? shown.filter((p) => originOf(p.result.url) !== share.origin).length : 0;
+  if (foreign) shown = shown.filter((p) => originOf(p.result.url) === share.origin);
   const parts = [top];
   let budget = Math.max(2000, (opts.maxChars || 12000) / 2);
   for (const p of shown) {
@@ -412,6 +425,7 @@ async function snapshotFrames(tab, opts) {
   }
   const hidden = frames.length - shown.length;
   if (hidden) parts.push(`${hidden} iframe(s) off screen or hidden (scope "page" includes them)`);
+  if (foreign) parts.push(`${foreign} iframe(s) from other sites left out (only ${hostOf(share.origin)} is shared)`);
   // A query that only matched inside a frame: drop the top page's "no match" line.
   if (opts.query && parts.length > 1 && /No elements match/.test(top)) parts[0] = top.replace(/\nNo elements match "[^"]*"\./, "");
   return parts.join("\n");
@@ -1031,6 +1045,7 @@ const handlers = {
   async tabs({ action = "list", tabId, url, query, active = true, __owner: me = "" }) {
     if (action === "list") {
       let all = await api.tabs.query({});
+      if (share) all = all.filter((t) => t.id === share.tabId);
       if (query) {
         const q = query.toLowerCase();
         all = all.filter((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
@@ -1083,6 +1098,7 @@ const handlers = {
       dialogs: HAS_DEBUGGER ? "debugger" : "page hook",
       scripting: !!api.scripting?.executeScript,
       paused: pause.paused,
+      share: shareInfo(),
     };
   },
   tabs_list: (p) => handlers.tabs({ ...p, action: "list" }),
@@ -1583,32 +1599,113 @@ function pausedError(method, wasRunning, p = {}) {
   return e;
 }
 
-async function setPaused(on) {
+async function setPaused(on, reason = "") {
   await pauseLoaded;
   if (on === pause.paused) return pause;
   if (on) {
-    pause = { paused: true, since: Date.now(), stale: true, fresh: [] };
+    if (share) await clearShare();
+    pause = { paused: true, since: Date.now(), stale: true, fresh: [], reason };
     endAgentSession("Pause pressed");
     detachAll();
     for (const [rej, method, p] of running) rej(pausedError(method, true, p));
     running.clear();
   } else {
-    pause = { ...pause, paused: false, since: Date.now() };
+    pause = { ...pause, paused: false, since: Date.now(), reason: "" };
   }
   await savePause();
-  renderBadge();
-  sendPauseState();
-  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since } }).catch(() => {});
+  announce();
   return pause;
 }
-const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "state", paused: pause.paused }));
+const shareInfo = () => share && { tabId: share.tabId, host: hostOf(share.origin), until: share.until };
+const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "state", paused: pause.paused, share: shareInfo() }));
+
+// ------------------------------------------------------------------ share just this tab
+// The popup's "Share only this tab (read-only)": until it ends, the agent may only read that one tab (read_page,
+// find, get_page_text, screenshot, wait, and its console and network if the user records it). Every other tab and
+// every other tool is refused in handle(), so batch steps are too; tabs list shows only that tab, and reads leave out
+// iframes from other sites. Calls without a tabId go to the shared tab, not whichever tab is in front. It ends when its
+// time is up, the user stops it or presses Pause, the tab closes, or the tab goes to another site (origin). Ending
+// never widens access: Remora pauses with the reason, and the person chooses (Resume for all tabs, or share again).
+// Kept in storage.local, so a reconnect or a browser restart can't widen it either (the tab is gone after a restart).
+const SHARE_READS = new Set(["read_page", "find", "get_page_text", "console_messages", "network", "wait", "screenshot"]);
+const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
+const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "");
+const saveShare = () => (share ? api.storage.local.set({ share }) : api.storage.local.remove("share")).catch(() => {});
+
+async function startShare(tabId, minutes = 15) {
+  await Promise.all([pauseLoaded, shareLoaded]);
+  const tab = await api.tabs.get(tabId);
+  assertScriptable(tab);
+  if (!/^(https?|file):/.test(tab.url || "")) throw new Error("Only a normal web page can be shared.");
+  const m = Math.min(Math.max(Number(minutes) || 15, 1), 120);
+  share = { tabId, origin: originOf(tab.url), startedAt: Date.now(), until: Date.now() + m * 60_000 };
+  await saveShare();
+  api.alarms.create("remora-share-end", { when: share.until });
+  // Nothing from before keeps running: calls stop, dialogs aren't answered, the debugger lets go of every tab.
+  for (const [rej] of running) rej(new Error("Stopped: the user now shares only one tab, read-only."));
+  running.clear();
+  disarmAllDialogs();
+  detachAll();
+  if (pause.paused) { pause = { ...pause, paused: false, since: Date.now(), reason: "" }; await savePause(); }
+  announce();
+  return share;
+}
+async function clearShare() {
+  share = null;
+  await saveShare();
+  api.alarms.clear("remora-share-end").catch?.(() => {});
+}
+async function endShare(why) {
+  if (!share) return;
+  const was = share;
+  await clearShare();
+  await setPaused(true, `Sharing ${hostOf(was.origin)} ended: ${why}.`);
+}
+// Ends the share if its time is up, its tab is gone, or the tab is on another site now.
+async function checkShare() {
+  if (!share) return;
+  if (Date.now() >= share.until) return endShare("its time was up");
+  const tab = await api.tabs.get(share.tabId).catch(() => null);
+  if (!tab) return endShare("the tab was closed");
+  const now = originOf(tab.pendingUrl || tab.url || "");
+  if (now && now !== share.origin) return endShare(`the tab went to ${hostOf(now)}`);
+}
+api.tabs.onUpdated.addListener((id, info) => { if (share && id === share.tabId && info.url) checkShare(); });
+api.tabs.onRemoved.addListener((id) => { if (share && id === share.tabId) endShare("the tab was closed"); });
+api.alarms.onAlarm.addListener((a) => { if (a.name === "remora-share-end") checkShare(); });
+
+// What one call may do while a tab is shared: reads of that tab only. Returns the params to run with.
+function shareGate(method, params) {
+  const until = new Date(share.until).toTimeString().slice(0, 5);
+  const what = `the user shares only tab ${share.tabId} (${hostOf(share.origin)}), read-only, until ${until}`;
+  if (method === "tabs" && (params.action ?? "list") === "list") return params;
+  if (!SHARE_READS.has(method)) {
+    throw new Error(`${method} isn't allowed: ${what}. Reading it works (read_page, find, get_page_text, screenshot, wait); ` +
+      "for anything else, ask the user.");
+  }
+  if (method === "screenshot" && params.focus) throw new Error(`screenshot focus isn't allowed: ${what}. Ask the user to show that tab.`);
+  if (params.tabId != null && Number(params.tabId) !== share.tabId) throw new Error(`Tab ${params.tabId} isn't shared: ${what}.`);
+  return { ...params, tabId: share.tabId };
+}
+function announce() {
+  renderBadge();
+  sendPauseState();
+  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo() } }).catch(() => {});
+}
 self.remoraPause = setPaused; // debug hook for the e2e test (the popup is the only real caller)
 
-async function handle(method, params) {
+async function handle(method, params0) {
+  let params = params0;
   const h = handlers[method];
   if (!h) throw new Error(`Unknown method ${method}`);
   await pauseLoaded;
   if (pause.paused && !PAUSE_EXEMPT.has(method)) throw pausedError(method, false, params);
+  await shareLoaded;
+  if (share && !PAUSE_EXEMPT.has(method)) {
+    await checkShare(); // may end it: then Remora is paused
+    if (!share) throw pausedError(method, false, params);
+    params = shareGate(method, params);
+  }
   // After a pause: no acting on what the agent saw before it, in this tab, until it reads the tab again.
   let tabForFresh = null;
   if (pause.stale && (POSITIONAL.has(method) || FRESHENS.has(method) || params.ref != null || typeof params.to === "number" || typeof params.to === "string")) {
