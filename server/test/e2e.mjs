@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -133,6 +133,7 @@ try {
 
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");
+  await uploadDragSuite(hub, WEB_PORT, "cdp");
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);

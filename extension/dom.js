@@ -444,3 +444,109 @@ export function readConsole(clear) {
 export function viewportInfo() {
   return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1, scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight };
 }
+
+// upload: files ({ name, type, data: base64 }) into a file input, or dropped on a drop zone.
+// Sites usually hide the real <input type=file> behind a button, so a ref to the button finds its input.
+export function putFiles(ref, files) {
+  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
+  if (!el) return { ok: false, error: `ref ${ref} not found on the page; call read_page or find again` };
+  const isFile = (e) => e && e.tagName === "INPUT" && e.type === "file";
+  const labelled = el.control || el.closest("label")?.control;
+  let input = isFile(el) ? el : el.querySelector?.("input[type=file]") || (isFile(labelled) ? labelled : null);
+  if (!input && el.tagName !== "INPUT") {
+    // Sites open a hidden (or not even attached) file input from a button by calling its click() or
+    // showPicker(). Click the button with those hooked: the input it reaches for is the one.
+    const proto = HTMLInputElement.prototype, click = proto.click, show = proto.showPicker;
+    proto.click = function () { if (this.type === "file") { input = this; return; } return click.call(this); };
+    if (show) proto.showPicker = function () { if (this.type === "file") { input = this; return; } return show.call(this); };
+    try { el.click(); } catch {} finally { proto.click = click; if (show) proto.showPicker = show; }
+  }
+  for (let a = el.parentElement, i = 0; !input && a && i < 3; a = a.parentElement, i++) {
+    const found = a.querySelectorAll("input[type=file]");
+    if (found.length === 1) input = found[0];
+  }
+  const dt = new DataTransfer();
+  for (const f of files) {
+    const bin = atob(f.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    dt.items.add(new File([bytes], f.name, { type: f.type, lastModified: Date.now() }));
+  }
+  if (input) {
+    if (!input.multiple && files.length > 1) return { ok: false, error: "this file input takes one file" };
+    if (input.disabled) return { ok: false, error: "the file input is disabled" };
+    input.files = dt.files;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true, how: input === el ? "into the file input" : "into its file input" };
+  }
+  // No file input: drop them, like dragging files from the desktop.
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  el.dispatchEvent(new DragEvent("dragenter", at));
+  el.dispatchEvent(new DragEvent("dragover", at));
+  el.dispatchEvent(new DragEvent("drop", at));
+  return { ok: true, how: "dropped on it" };
+}
+
+// drag: where to press and release, and whether the source uses native HTML drag and drop
+// (draggable elements: real mouse input starts a browser drag the page never sees as mouse moves).
+export function dragPoints(fromRef, toRef, x, y) {
+  const src = document.querySelector(`[data-remora-ref="${fromRef}"]`);
+  if (!src) return { ok: false, error: `ref ${fromRef} not found on the page; call read_page or find again` };
+  src.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  const center = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  let to;
+  if (toRef != null) {
+    const dst = document.querySelector(`[data-remora-ref="${toRef}"]`);
+    if (!dst) return { ok: false, error: `ref ${toRef} not found on the page; call read_page or find again` };
+    to = center(dst);
+  } else to = { x, y };
+  const html5 = !!src.closest('[draggable="true"]');
+  return { ok: true, from: center(src), to, html5 };
+}
+
+// Page-event drag: HTML5 drag events for draggable sources, pointer + mouse events otherwise.
+export async function dragDom(fromRef, toRef, x, y) {
+  const src = document.querySelector(`[data-remora-ref="${fromRef}"]`);
+  if (!src) return { ok: false, error: `ref ${fromRef} not found` };
+  const center = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const a = center(src);
+  const dst = toRef != null ? document.querySelector(`[data-remora-ref="${toRef}"]`) : null;
+  if (toRef != null && !dst) return { ok: false, error: `ref ${toRef} not found` };
+  const b = dst ? center(dst) : { x, y };
+  const tick = () => new Promise((r) => setTimeout(r, 16));
+  const under = (p) => document.elementFromPoint(p.x, p.y) || document.body;
+  const steps = 12;
+  const lerp = (i) => ({ x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps });
+
+  const dragSrc = src.closest('[draggable="true"]');
+  if (dragSrc) {
+    const dt = new DataTransfer();
+    const ev = (type, target, p) => target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX: p.x, clientY: p.y }));
+    ev("dragstart", dragSrc, a);
+    let over = null;
+    for (let i = 1; i <= steps; i++) {
+      const p = lerp(i), t = dst && i === steps ? dst : under(p);
+      ev("drag", dragSrc, p);
+      if (t !== over) { if (over) ev("dragleave", over, p); ev("dragenter", t, p); over = t; }
+      ev("dragover", t, p);
+      await tick();
+    }
+    const target = dst || over;
+    const accepted = !ev("drop", target, b); // a drop target calls preventDefault
+    ev("dragend", dragSrc, b);
+    return { ok: true, how: "HTML drag events", accepted };
+  }
+  const common = { bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
+  const ptr = (type, target, p, buttons) => {
+    target.dispatchEvent(new PointerEvent(type, { ...common, clientX: p.x, clientY: p.y, buttons, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+    const mouse = { pointerdown: "mousedown", pointermove: "mousemove", pointerup: "mouseup" }[type];
+    target.dispatchEvent(new MouseEvent(mouse, { ...common, clientX: p.x, clientY: p.y, buttons }));
+  };
+  ptr("pointerdown", src, a, 1);
+  await tick();
+  for (let i = 1; i <= steps; i++) { const p = lerp(i); ptr("pointermove", under(p), p, 1); await tick(); }
+  ptr("pointerup", under(b), b, 0);
+  return { ok: true, how: "pointer events" };
+}

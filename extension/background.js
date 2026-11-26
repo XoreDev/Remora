@@ -9,7 +9,7 @@
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
 import { snapshotPage, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
-import { domInput, runUserCode, readConsole, viewportInfo } from "./dom.js";
+import { domInput, runUserCode, readConsole, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
 const DEFAULT_PORT = 17345;
@@ -1033,6 +1033,59 @@ const handlers = {
     await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x: p.x, y: p.y, deltaX: dx, deltaY: dy });
     await sleep(250); // wheel scrolling is applied asynchronously; return once the page has moved
     return `scrolled ${direction} ${amount}${await where()} via cdp`;
+  },
+
+  async drag({ tabId, ref, to, x, y, coords, driver, changes }) {
+    if (ref == null) throw new Error("drag needs ref (what to drag)");
+    const dt = await driverTab(tabId, driver, ref);
+    const { tab } = dt;
+    let d = dt.d;
+    ref = dt.ref;
+    let toRef = null, p = null;
+    if (to != null) {
+      const tp = splitRef(to);
+      if ((tp.frameId ? realFrame(tab.id, tp.frameId) : 0) !== (tab.frameId || 0)) throw new Error("drag works within one frame: ref and to must be in the same one");
+      toRef = tp.ref;
+    } else {
+      if (tab.frameId) throw new Error("inside an iframe, drag to a ref (to), not to x/y");
+      p = toCss(tab, x, y, coords);
+      if (!p) throw new Error("Pass to (a ref) or both x and y");
+    }
+    ({ ref } = await checkRef(tab, ref));
+    if (toRef != null) toRef = (await checkRef(tab, toRef)).ref;
+    const where = toRef != null ? `[${lbl(tab, toRef)}]` : `(${Math.round(p.x)}, ${Math.round(p.y)})`;
+    return withChanges(tab, changes, async () => {
+      const pts = await inject(at(tab), dragPoints, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null]);
+      if (!pts?.ok) throw new Error(pts?.error || "drag failed");
+      // Native HTML drag sources: synthesized drag events (real mouse input would start a browser drag).
+      if (d === "dom" || pts.html5) {
+        const r = await inject(at(tab), dragDom, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null], "MAIN", 15_000);
+        if (!r?.ok) throw new Error(r?.error || "drag failed");
+        return `dragged [${lbl(tab, ref)}] to ${where} via dom (${r.how}${r.accepted === false ? "; the target didn't accept the drop" : ""})`;
+      }
+      const { from: a, to: b } = pts;
+      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
+      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: a.x, y: a.y, button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 12; i++) {
+        await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x + ((b.x - a.x) * i) / 12, y: a.y + ((b.y - a.y) * i) / 12, button: "left", buttons: 1 });
+        await sleep(16);
+      }
+      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", buttons: 0, clickCount: 1 });
+      return `dragged [${lbl(tab, ref)}] to ${where} via cdp`;
+    }, null, { d });
+  },
+
+  async upload({ ref, files, tabId, changes }) {
+    if (!Array.isArray(files) || !files.length) throw new Error("upload needs at least one file");
+    const ft = refTab(await scriptableTab(tabId), ref);
+    const tab = ft.tab;
+    ({ ref } = await checkRef(tab, ft.ref));
+    return withChanges(tab, changes, async () => {
+      const r = await inject(at(tab), putFiles, [normRef(ref), files], "MAIN", 30_000);
+      if (!r?.ok) throw new Error(r?.error || "upload failed");
+      const names = files.map((f) => `${f.name} (${f.size} B)`).join(", ");
+      return `${names} ${r.how} [${lbl(tab, ref)}]`;
+    });
   },
 
   async form_input({ ref, value, tabId, changes }) {

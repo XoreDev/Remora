@@ -47,6 +47,18 @@ const EDGE = `<!doctype html><title>Edge cases</title>
 <button id="ask" onclick="document.getElementById('ans').textContent = 'answer:' + confirm('Delete it?')">Ask me</button>
 <p id="ans"></p>
 <input type="file" id="file" onchange="document.getElementById('ans').textContent = 'file:' + this.files[0]?.name">
+<button id="pick" onclick="document.getElementById('hf').click()">Choose photo</button>
+<input type="file" id="hf" style="display:none" onchange="document.getElementById('ans').textContent = 'hidden:' + this.files[0].name + ':' + this.files[0].size">
+<div id="dz" tabindex="0" style="padding:6px;border:1px dashed" ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.getElementById('ans').textContent = 'dropped:' + event.dataTransfer.files[0].name">Drop files here</div>
+<div id="card" draggable="true" tabindex="0" style="padding:6px;width:120px;background:#eee" ondragstart="event.dataTransfer.setData('text/plain', 'card-1')">Card one</div>
+<div id="bin" tabindex="0" style="padding:6px;margin-left:300px;width:150px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.getElementById('ans').textContent = 'binned:' + event.dataTransfer.getData('text/plain')">Done column</div>
+<div style="position:relative;width:300px;height:20px;background:#ddd;margin:6px 0"><div id="knob" role="slider" tabindex="0" aria-label="Volume" style="position:absolute;left:0;width:20px;height:20px;background:#333;touch-action:none"></div></div>
+<script>
+{ const k = document.getElementById('knob'); let sx = null, left = 0;
+  k.addEventListener('pointerdown', (e) => { sx = e.clientX - left; });
+  addEventListener('pointermove', (e) => { if (sx == null) return; left = Math.max(0, Math.min(280, e.clientX - sx)); k.style.left = left + 'px'; });
+  addEventListener('pointerup', () => { if (sx != null) document.getElementById('ans').textContent = 'slid:' + Math.round(left); sx = null; }); }
+</script>
 <iframe id="fr" src="/frame" style="width:400px;height:120px"></iframe>
 <iframe id="xfr" src="http://localhost:PORT/frame?x" style="width:400px;height:120px"></iframe>`;
 const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="this.textContent='inner clicked'">Inner button</button>
@@ -269,3 +281,38 @@ export async function frameSuite(hub, webPort, label) {
   check(`type into a field inside an iframe ${D}`, typed.includes(`="in frame"`), typed);
   await call(hub, "tabs", { action: "close", tabId });
 }
+
+// upload and drag on the /edge page.
+export async function uploadDragSuite(hub, webPort, label) {
+  const D = `[${label}]`;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/edge` })).tabId;
+  const ans = async () => textOf(await call(hub, "javascript", { tabId, code: "document.getElementById('ans').textContent" }));
+  const refOf = async (q, re) => textOf(await call(hub, "find", { tabId, query: q })).match(re)?.[1];
+  const file = path.join(os.tmpdir(), `remora-upload-${process.pid}.txt`);
+  fs.writeFileSync(file, "hello from remora");
+  try {
+    const fileRef = await refOf("file", /\[(\d+)\] file ""/);
+    const up1 = textOf(await call(hub, "upload", { tabId, ref: fileRef, paths: [file] }));
+    check(`upload into a file input ${D}`, (await ans()) === `file:${path.basename(file)}`, up1.split("\n")[0]);
+    const pick = await refOf("Choose photo", /\[(\d+)\] button "Choose photo"/);
+    const up2 = textOf(await call(hub, "upload", { tabId, ref: pick, paths: [file] }));
+    check(`upload through the button in front of a hidden input ${D}`, (await ans()) === `hidden:${path.basename(file)}:17`, `${await ans()} | ${up2.split("\n")[0]}`);
+    const dz = await refOf("Drop files here", /\[(\d+)\] div "Drop files here"/);
+    const up3 = textOf(await call(hub, "upload", { tabId, ref: dz, paths: [file] }));
+    check(`upload drops files on a drop zone ${D}`, (await ans()) === `dropped:${path.basename(file)}`, `${await ans()} | ${up3.split("\n")[0]}`);
+    const bad = await hub.callTool({ name: "upload", arguments: { tabId, ref: fileRef, paths: [file + ".missing"] } });
+    check(`upload of a missing file says so ${D}`, bad.isError && /not found/.test(textOf(bad)), textOf(bad));
+    const card = await refOf("Card one", /\[(\d+)\] div "Card one"/), bin = await refOf("Done column", /\[(\d+)\] div "Done column"/);
+    const dr = textOf(await call(hub, "drag", { tabId, ref: card, to: bin }));
+    check(`drag a draggable card onto a drop target ${D}`, (await ans()) === "binned:card-1", `${await ans()} | ${dr.split("\n")[0]}`);
+    const knob = await refOf("Volume", /\[(\d+)\] slider "Volume"/);
+    const kx = JSON.parse(await js(hub, tabId, "JSON.stringify((({left, top, width, height}) => ({ x: left + width / 2, y: top + height / 2 }))(document.getElementById('knob').getBoundingClientRect()))"));
+    const sl = textOf(await call(hub, "drag", { tabId, ref: knob, x: kx.x + 150, y: kx.y, coords: "css" }));
+    const slid = Number((await ans()).split(":")[1]);
+    check(`drag a slider knob by pointer ${D}`, Math.abs(slid - 150) <= 3, `${await ans()} | ${sl.split("\n")[0]}`);
+  } finally {
+    fs.rmSync(file, { force: true });
+    await call(hub, "tabs", { action: "close", tabId }).catch(() => {});
+  }
+}
+const js = async (hub, tabId, code) => textOf(await call(hub, "javascript", { tabId, code }));

@@ -563,6 +563,10 @@ const TOOLS = [
     obj({ ...at, direction: { enum: ["up", "down", "left", "right"] }, amount: T.num })],
   ["form_input", "Set an input, select, checkbox or textarea by ref.",
     obj({ ref: T.ref, value: { type: ["string", "number", "boolean"] }, tabId: T.tab }, ["ref", "value"])],
+  ["drag", "Drag a ref onto another ref (to), or to x/y: sortable lists, kanban cards, sliders, map pins.",
+    obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, tabId: T.tab }, ["ref"])],
+  ["upload", "Put files from this computer (absolute paths) into a file input, or the button that opens one, or drop them on a drop zone ref.",
+    obj({ ref: T.ref, paths: { type: "array", items: T.str }, tabId: T.tab }, ["ref", "paths"])],
   ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, tabId: T.tab }, ["code"])],
   ["console_messages", "Recent console output and errors.",
     obj({ tabId: T.tab, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool })],
@@ -572,7 +576,31 @@ const TOOLS = [
     obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"])],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
-const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input"]);
+const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input", "upload", "drag"]);
+
+const MAX_UPLOAD = 25 * 1024 * 1024;
+const MIME = {
+  txt: "text/plain", csv: "text/csv", html: "text/html", json: "application/json", pdf: "application/pdf", zip: "application/zip",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", heic: "image/heic",
+  mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+function readUploads(paths) {
+  if (!Array.isArray(paths) || !paths.length) throw new Error("upload needs paths: [absolute file paths]");
+  let total = 0;
+  return paths.map((p) => {
+    if (!path.isAbsolute(p)) throw new Error(`${p}: use an absolute path`);
+    let st;
+    try { st = fs.statSync(p); } catch { throw new Error(`${p}: file not found`); }
+    if (!st.isFile()) throw new Error(`${p}: not a file`);
+    total += st.size;
+    if (total > MAX_UPLOAD) throw new Error(`uploads are limited to ${MAX_UPLOAD / 1024 / 1024} MB per call`);
+    const ext = path.extname(p).slice(1).toLowerCase();
+    return { name: path.basename(p), type: MIME[ext] || "application/octet-stream", size: st.size, data: fs.readFileSync(p).toString("base64") };
+  });
+}
 
 const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
 
@@ -580,6 +608,10 @@ async function runTool(name, args) {
   if (!TOOL_NAMES.has(name)) throw new Error(`Unknown tool ${name}`);
   if (name === "status") return text(await bridge.call("__status"));
   if (name === "batch") return runBatch(args.steps);
+  if (name === "upload") {
+    const { paths, ...rest } = args;
+    return text(await bridge.call("upload", { ...rest, files: readUploads(paths) }));
+  }
   if (name === "screenshot") {
     const r = await bridge.call("screenshot", args);
     if (r.unchanged) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);

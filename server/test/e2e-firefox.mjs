@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -124,6 +124,7 @@ try {
 
   await dialogSuite(hub, WEB_PORT, "dom", "firefox");
   await frameSuite(hub, WEB_PORT, "firefox");
+  await uploadDragSuite(hub, WEB_PORT, "firefox");
   const tabId = await driveSuite(hub, "dom", WEB_PORT, "firefox");
 
   const cdpErr = await hub.callTool({ name: "click", arguments: { tabId, x: 10, y: 10, driver: "cdp" } });
