@@ -42,10 +42,18 @@ const PAGE = `<!doctype html><title>Remora test</title>
 <a href="/bottom">Bottom link</a>
 <script>console.warn('page-loaded'); setTimeout(() => { throw new Error('boom-test') }, 50);</script>`;
 
+// Edge cases: native dialogs, an iframe, a file input.
+const EDGE = `<!doctype html><title>Edge cases</title>
+<button id="ask" onclick="document.getElementById('ans').textContent = 'answer:' + confirm('Delete it?')">Ask me</button>
+<p id="ans"></p>
+<input type="file" id="file" onchange="document.getElementById('ans').textContent = 'file:' + this.files[0]?.name">
+<iframe id="fr" src="/frame" style="width:400px;height:120px"></iframe>`;
+const FRAME = `<!doctype html><title>Frame</title><button id="inner" onclick="this.textContent='inner clicked'">Inner button</button>`;
+
 export function startWeb(port) {
   return http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(req.url === "/two" ? "<title>Two</title><p>second page</p>" : PAGE);
+    res.end(req.url === "/two" ? "<title>Two</title><p>second page</p>" : req.url === "/edge" ? EDGE : req.url === "/frame" ? FRAME : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -214,4 +222,26 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const back = tabOf(await call(hub, "navigate", { tabId, url: "back" }));
   check(`navigate + back ${D}`, back.title === "Remora test", back.title);
   return tabId;
+}
+
+// Page dialogs (alert/confirm/prompt) on the /edge page. `d` is the driver in use.
+export async function dialogSuite(hub, webPort, d, label = d) {
+  const D = `[${label}]`;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/edge` })).tabId;
+  const ans = async () => textOf(await call(hub, "javascript", { tabId, code: "document.getElementById('ans').textContent" }));
+  const ask = textOf(await call(hub, "find", { tabId, query: "Ask me" })).match(/\[(\d+)\] button "Ask me"/)?.[1];
+  const t0 = Date.now();
+  const r1 = textOf(await call(hub, "click", { tabId, ref: ask }));
+  const lastLine = (s) => s.split("\n").slice(-1)[0];
+  check(`a click that opens confirm() returns at once and names it ${D}`, Date.now() - t0 < 8000 && /confirm.*"Delete it\?"/.test(r1), `${Date.now() - t0} ms: ${lastLine(r1)}`);
+  if (d === "cdp") {
+    const blocked = await hub.callTool({ name: "get_page_text", arguments: { tabId } });
+    check(`other calls say a dialog is open instead of hanging ${D}`, blocked.isError && /dialog is open/.test(textOf(blocked)), textOf(blocked));
+    const esc = textOf(await call(hub, "key", { tabId, keys: "Escape" }));
+    check(`key Escape answers Cancel ${D}`, /answered confirm .* with Cancel/.test(esc), esc.split("\n")[0]);
+  }
+  check(`confirm was answered Cancel ${D}`, (await ans()) === "answer:false", await ans());
+  const r2 = textOf(await call(hub, "click", { tabId, ref: ask, dialog: "accept" }));
+  check(`dialog:"accept" answers OK ${D}`, (await ans()) === "answer:true" && /answered OK/.test(r2), lastLine(r2));
+  await call(hub, "tabs", { action: "close", tabId });
 }

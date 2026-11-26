@@ -34,3 +34,34 @@
     value: { dump(clear) { const out = buf.slice(); if (clear) buf.length = 0; return out; } },
   });
 })();
+
+// Native alert/confirm/prompt freeze the page, and without a debugger an extension can't answer them.
+// Replaced while the dom driver is in use: they answer at once (Cancel unless the action passed
+// dialog:"accept") and are reported with the action's result.
+(() => {
+  const KEY = Symbol.for("remora.dialog");
+  if (window[KEY]) return;
+  const state = { answer: null, seen: [] };
+  const note = (type, message, answered) => {
+    state.seen.push({ type, message: String(message ?? "").slice(0, 500), answered });
+    if (state.seen.length > 20) state.seen.shift();
+  };
+  window.alert = function (message) { note("alert", message, "OK"); };
+  window.confirm = function (message) {
+    const ok = state.answer?.accept === true;
+    note("confirm", message, ok ? "OK" : "Cancel");
+    return ok;
+  };
+  window.prompt = function (message, def) {
+    const ok = state.answer?.accept === true;
+    const value = ok ? String(state.answer.text ?? def ?? "") : null;
+    note("prompt", message, ok ? `OK with "${value}"` : "Cancel");
+    return value;
+  };
+  Object.defineProperty(window, KEY, {
+    value: {
+      arm(answer) { state.answer = answer; state.seen.length = 0; },
+      take() { const out = state.seen.slice(); state.seen.length = 0; state.answer = null; return out; },
+    },
+  });
+})();

@@ -441,7 +441,8 @@ const INSTRUCTIONS =
   "Drives the user's real browser. tabId defaults to the active tab. Elements are [N] refs from read_page/find. " +
   "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
   "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
-  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events). " +
+  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events), " +
+  "dialog:\"accept\"|\"dismiss\" (answers an alert/confirm/prompt the action opens; otherwise the result says how to answer it). " +
   "Fewest calls: a chat reply is find name -> click -> find the message box -> type {ref, text, submit:true, waitReply:60}, " +
   "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s.";
 

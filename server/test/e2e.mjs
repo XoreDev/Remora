@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 const PORT = 17399, CDP_PORT = 9333, WEB_PORT = 17398;
@@ -131,6 +131,7 @@ try {
   });
   check("a non-extension program can't pair", pairNoOrigin === 4004, `result ${pairNoOrigin}`);
 
+  await dialogSuite(hub, WEB_PORT, "cdp");
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);
@@ -143,6 +144,7 @@ try {
   }
   check("switching to dom registers the console hook", hooked === 1);
   const tabId = await driveSuite(hub, "dom", WEB_PORT);
+  await dialogSuite(hub, WEB_PORT, "dom", "chromium dom");
   await swEval(`chrome.storage.local.set({ driver: "auto" })`);
 
   // --- second Claude session relays through the hub

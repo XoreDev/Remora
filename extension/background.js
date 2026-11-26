@@ -238,6 +238,7 @@ let stage = "";
 // never answers, and that must not hang the command.
 async function inject(tabId, func, args = [], world, limitMs = 10_000) {
   stage = `page script ${func.name}`;
+  if (dialogs.has(tabId)) throw new Error(dialogText(dialogs.get(tabId)));
   let timer;
   try {
     const [r] = await Promise.race([
@@ -354,6 +355,7 @@ async function attach(tabId) {
   }
   attached.add(tabId);
   await cdp(tabId, "Runtime.enable").catch(() => {});
+  await cdp(tabId, "Page.enable").catch(() => {}); // for javascriptDialogOpening
   // Attaching shows the browser's "debugging this browser" bar, which shifts the page a moment later.
   // Positions taken before it settles miss (the click lands on the row below), so wait it out.
   const height = async () => (await cdp(tabId, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true }).catch(() => null))?.result?.value;
@@ -375,16 +377,21 @@ function detachAll() {
 const slowLog = [];
 async function cdp(tabId, method, params = {}) {
   stage = `debugger ${method}`;
+  // An open dialog blocks the page: input and script wait until it's answered.
+  if (dialogs.has(tabId)) throw new Error(dialogText(dialogs.get(tabId)));
   const t0 = Date.now();
-  let timer;
+  let timer, onDialog;
   try {
     // Bounded like page calls: under heavy load or in a tab that isn't rendering, input can stall.
     return await Promise.race([
       api.debugger.sendCommand({ tabId }, method, params),
       new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`debugger ${method} didn't finish within 10s (the tab may be in the background or the computer very busy); driver "dom" avoids this`)), 10_000); }),
+      // The command that opened a dialog only finishes once it's answered: return now instead.
+      new Promise((res) => { onDialog = res; dialogWaiters.set(tabId, (dialogWaiters.get(tabId) || new Set()).add(res)); }),
     ]);
   } finally {
     clearTimeout(timer);
+    dialogWaiters.get(tabId)?.delete(onDialog);
     const ms = Date.now() - t0;
     if (ms > 400) {
       const t = await api.tabs.get(tabId).catch(() => null);
@@ -395,10 +402,64 @@ async function cdp(tabId, method, params = {}) {
   }
 }
 
-api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); });
+api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); autoAnswer.delete(id); });
+api.debugger?.onDetach?.addListener((src) => dialogs.delete(src.tabId));
+
+// ------------------------------------------------------------------ page dialogs (alert/confirm/prompt)
+// cdp: the dialog stays open for the agent to answer (key Enter/Escape, or type for a prompt), unless
+// the action passed dialog:"accept"/"dismiss". dom: console-hook.js answers in the page (see there).
+const dialogs = new Map();        // tabId -> { type, message, defaultPrompt }
+const dialogWaiters = new Map();  // tabId -> Set of resolvers for debugger commands it blocked
+const autoAnswer = new Map();     // tabId -> { accept } for the action in progress
+const answered = new Map();       // tabId -> [lines] dialogs answered automatically during the action
+const dialogText = (dl) => `A ${dl.type} dialog is open on this tab: "${clip(dl.message, 300)}". Answer it first: ` +
+  (dl.type === "prompt" ? "type the answer (it's submitted), or key Escape to cancel." : dl.type === "alert" ? "key Enter." : "key Enter for OK, Escape for Cancel.");
+function onDialogOpening(tabId, p) {
+  const dl = { type: p.type === "beforeunload" ? "leave-page" : p.type, message: p.message, defaultPrompt: p.defaultPrompt };
+  const auto = autoAnswer.get(tabId);
+  if (auto) {
+    const accept = dl.type === "alert" || auto.accept;
+    api.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept }).catch(() => {});
+    if (!answered.has(tabId)) answered.set(tabId, []);
+    answered.get(tabId).push(`page showed ${dl.type} "${clip(dl.message, 200)}"; answered ${accept ? "OK" : "Cancel"}`);
+    return;
+  }
+  dialogs.set(tabId, dl);
+  for (const res of dialogWaiters.get(tabId) || []) res({});
+}
+async function answerDialog(tabId, accept, promptText) {
+  const dl = dialogs.get(tabId);
+  await api.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept, ...(promptText != null ? { promptText } : {}) });
+  dialogs.delete(tabId);
+  return `answered ${dl.type} "${clip(dl.message, 200)}" with ${accept ? (promptText != null ? `OK "${promptText}"` : "OK") : "Cancel"}`;
+}
+// Sets up the answer before an action; the function it returns reports the dialogs the action caused.
+async function armDialogs(tab, d, dialog) {
+  const answer = dialog === "accept" || dialog === "dismiss" ? { accept: dialog === "accept" } : null;
+  if (d === "dom") {
+    // Also covers pages that loaded before the hook was registered.
+    await api.scripting.executeScript({ target: { tabId: tab.id }, files: ["console-hook.js"], world: "MAIN" }).catch(() => {});
+    await inject(tab.id, (a) => window[Symbol.for("remora.dialog")]?.arm(a), [answer], "MAIN").catch(() => {});
+    return async () => {
+      const seen = await timeout(inject(tab.id, () => window[Symbol.for("remora.dialog")]?.take() || [], [], "MAIN"), 2000).catch(() => []);
+      return seen.map((s) => `\npage showed ${s.type} "${clip(s.message, 200)}"; answered ${s.answered}` +
+        (s.type !== "alert" && !answer ? ' (pass dialog:"accept" to answer OK)' : "")).join("");
+    };
+  }
+  if (answer) autoAnswer.set(tab.id, answer); else autoAnswer.delete(tab.id);
+  answered.delete(tab.id);
+  return async () => {
+    autoAnswer.delete(tab.id);
+    const auto = (answered.get(tab.id) || []).map((l) => "\n" + l).join("");
+    answered.delete(tab.id);
+    return auto + (dialogs.has(tab.id) ? "\n" + dialogText(dialogs.get(tab.id)) : "");
+  };
+}
 if (HAS_DEBUGGER) {
   api.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
   api.debugger.onEvent.addListener((src, method, p) => {
+    if (method === "Page.javascriptDialogOpening") return onDialogOpening(src.tabId, p);
+    if (method === "Page.javascriptDialogClosed") return void dialogs.delete(src.tabId);
     let entry;
     if (method === "Runtime.consoleAPICalled") {
       entry = {
@@ -501,8 +562,9 @@ const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout((
 // within: a ref whose pane (e.g. the chat around a message box) the report is limited to.
 const pageState = (tabId, within) => timeout(inject(tabId, snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7, within }]), 4000);
 
-async function withChanges(tab, changes, run, within = null) {
-  if (changes === false) return run();
+async function withChanges(tab, changes, run, within = null, { d = HAS_DEBUGGER ? "cdp" : "dom", dialog } = {}) {
+  const dialogsAfter = await armDialogs(tab, d, dialog);
+  if (changes === false) { const r = await run(); return r + await dialogsAfter(); }
   const before = await pageState(tab.id, within).catch(() => null);
   const created = [];
   const onCreated = (t) => created.push(t);
@@ -510,6 +572,7 @@ async function withChanges(tab, changes, run, within = null) {
   let result;
   try {
     result = await run();
+    if (dialogs.has(tab.id)) return result + await dialogsAfter(); // the page is frozen until it's answered
     await sleep(80);
     const t = await api.tabs.get(tab.id).catch(() => null);
     if (t && (t.status === "loading" || (before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
@@ -518,7 +581,7 @@ async function withChanges(tab, changes, run, within = null) {
     api.tabs.onCreated.removeListener(onCreated);
   }
   const after = await pageState(tab.id, within).catch(() => null);
-  const report = describeChanges(before, after, created);
+  const report = describeChanges(before, after, created) + await dialogsAfter();
   // The agent now knows these elements as reported: remember that for the ref check.
   const shown = [...report.matchAll(/^[+~] \[(\d+)\] (\S+) "(.*?)"(?: |$)/gm)].map((m) => [m[1], `${m[2]}|${m[3]}`]);
   if (shown.length) await timeout(inject(tab.id, rememberSigs, [shown]), 2000).catch(() => {});
@@ -724,7 +787,7 @@ const handlers = {
     };
   },
 
-  async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes }) {
+  async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes, dialog }) {
     const { d, tab } = await driverTab(tabId, driver);
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
@@ -758,7 +821,7 @@ const handlers = {
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
       }
       return `clicked ${ref != null ? `[${normRef(ref)}] ` : ""}at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp${note}`;
-    });
+    }, null, { d, dialog });
   },
 
   async hover({ tabId, ref, x, y, coords, driver, changes }) {
@@ -774,16 +837,19 @@ const handlers = {
       const p = ref != null ? await point(tab, { ref }) : p0;
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
       return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
-    });
+    }, null, { d });
   },
 
   // One call for the usual sequence: focus a field (ref), clear it, type, press Enter (submit).
-  async type({ text, ref, clear = false, submit = false, waitReply = 0, tabId, driver, changes }) {
-    const { d, tab } = await driverTab(tabId, driver);
+  async type({ text, ref, clear = false, submit = false, waitReply = 0, tabId, driver, changes, dialog }) {
+    const tab0 = await scriptableTab(tabId);
+    // A prompt() is open: the text is its answer.
+    if (dialogs.get(tab0.id)?.type === "prompt") return answerDialog(tab0.id, true, text);
+    const { d, tab } = await driverTab(tab0.id, driver);
     if (waitReply > 0) {
       // Watch from before sending; our own message is excluded by its text.
       await timeout(inject(tab.id, watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
-      const sent = await handlers.type({ text, ref, clear, submit, tabId: tab.id, driver: d, changes });
+      const sent = await handlers.type({ text, ref, clear, submit, tabId: tab.id, driver: d, changes, dialog });
       const limit = Math.min(waitReply, 600) * 1000;
       return `${sent}\n${newTextReport(await awaitNewText(tab.id, limit, text), limit, "reply")}`;
     }
@@ -806,17 +872,24 @@ const handlers = {
         parts.push("pressed Enter");
       }
       return parts.join(", ");
-    }, ref != null ? normRef(ref) : null);
+    }, ref != null ? normRef(ref) : null, { d, dialog });
   },
 
-  async key({ keys, repeat = 1, tabId, driver, changes }) {
-    const { d, tab } = await driverTab(tabId, driver);
+  async key({ keys, repeat = 1, tabId, driver, changes, dialog }) {
+    const tab0 = await scriptableTab(tabId);
     const combos = keys.trim().split(/\s+/);
+    // A dialog is open: Enter answers OK, Escape Cancel.
+    if (dialogs.has(tab0.id) && /^(enter|return|escape|esc)$/i.test(combos[0])) {
+      const said = await answerDialog(tab0.id, /^(enter|return)$/i.test(combos[0]));
+      if (combos.length === 1) return withChanges(tab0, changes, async () => said, null, { d: "cdp" });
+      return `${said}\n${await handlers.key({ keys: combos.slice(1).join(" "), repeat, tabId: tab0.id, driver, changes, dialog })}`;
+    }
+    const { d, tab } = await driverTab(tab0.id, driver);
     return withChanges(tab, changes, async () => {
       if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}`;
       for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
       return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via cdp`;
-    });
+    }, null, { d, dialog });
   },
 
   async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, driver }) {
