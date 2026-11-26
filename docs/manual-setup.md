@@ -167,8 +167,11 @@ Click the Remora icon for its controls:
 The toolbar badge shows the state: **ON** connected, **…** waiting for the bridge, **KEY** needs Get token.
 
 What the AI can do: list, open, switch and close tabs; read pages; click, type, press keys, scroll, hover and fill
-forms; drag things; upload files you name; take screenshots; read the page's console and network requests; run
-JavaScript in a page; wait for something to appear; answer pop-ups like "Are you sure?"; work inside embedded frames.
+forms; drag things; upload files you name; take screenshots; run JavaScript in a page; wait for something to appear;
+answer pop-ups like "Are you sure?" during its own actions; work inside embedded frames. It can read a tab's console
+and network requests only after you press **Record this tab** in the popup for that tab (it stops by itself after the
+time you pick, or when you press Stop or Disconnect). Outside its own actions, pop-ups work as usual and you answer
+them.
 The tabs it opens go in a "Remora" tab group (where your browser has them; switch it off in the popup), so you can
 see them and close them together. It can't open the browser's own pages (settings, extensions, the web stores).
 

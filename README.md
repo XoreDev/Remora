@@ -86,7 +86,8 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 `get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
 default, `ref` for one element), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
 call; `waitReply` also returns the answer), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
-`console_messages`, `network` (requests with status, size and time; `onlyErrors`; `id` for a response body),
+`console_messages`, `network` (requests with status, size and time; `onlyErrors`; `id` for a response body; both
+only for a tab the user records, see below),
 `upload` (local files into a file input, the button in front of a hidden one, or a drop zone), `drag` (onto a ref
 or to x/y), `wait` (seconds; until text / selector / URL; or `change:true`: until new text appears, such as a
 reply, and return it; up to 10 minutes in one call), `batch` (several steps in one call).
@@ -95,7 +96,28 @@ reply, and return it; up to 10 minutes in one call), `batch` (several steps in o
   like `[2.5]`, and every tool that takes a ref works on them.
 - **Pop-up dialogs** (`alert`, `confirm`, `prompt`): the action returns at once and names the dialog; answer with
   `key Enter`/`Escape` or `type`, or pass `dialog:"accept"` on the action. Firefox and Safari answer them in the page
-  (Cancel unless `dialog:"accept"`) and report what was asked.
+  (Cancel unless `dialog:"accept"`) and report what was asked. Only while that action runs, and only in its page:
+  at any other time the page's real dialog appears and the user answers it (nested actions such as `type` with
+  `submit` share one answer).
+
+### Console and network recording
+
+Off by default, for every tab. The user turns it on for one tab in the popup (**Record this tab**, for 5 or 15
+minutes or an hour, optionally **Also keep response bodies**); the agent can't, and calling `console_messages` or
+`network` while it's off returns a short "isn't recorded" message saying so, without recording anything. Listing
+gives metadata (request lines, console messages); a response body needs the bodies option. It ends on time, on
+**Stop recording**, on Disconnect, when another browser takes over, and when the tab closes; `tabs list` marks a
+recorded tab `(recording)`.
+
+- Chromium (debugger): the tab's Runtime and Network events, only while recorded. The browser itself keeps response
+  bodies up to 2 MB each and 10 MB per tab.
+- Firefox, Safari, or the "Page events" input method: `diagnostics.js` goes into that tab's pages only. It records
+  fetch and XHR calls (bodies read from a copy of the response, at most 20 kB each, 1 MB in all, so a large or
+  endless response is never read to the end) and lists other resources from Resource Timing. Clearing keeps the
+  site's own Resource Timing. It starts as each page loads, so a page's first few milliseconds can be missed.
+- Remora 0.3.0 put a hook in every page that answered pop-ups by itself and recorded traffic. Updating removes it
+  and gives pages that still run it their real pop-ups back right away; its passive recording in those pages stops
+  when they reload, and nothing reads it.
 - **Its own tabs**: tabs the agent opens go in a "Remora" tab group (Chromium except Opera, Firefox 138+), show
   `(yours)` in `tabs list`, and `tabs close_mine` closes them all.
 
@@ -159,6 +181,7 @@ model round trip, so fewer calls is what cuts the agent's thinking time between 
 - Browser-internal pages (`chrome://`, `about:`, extension stores) can't be controlled.
 - Inside iframes, input uses page events (not the debugger), and element screenshots aren't supported.
 - `network` in Firefox and Safari sees fetch and XHR calls fully; other resources (images, scripts) without bodies.
+  Console and network need the user's recording (above).
 - Uploads: 25 MB per call.
 - Only one browser is connected at a time: the last one to connect takes over until you press Connect in the other.
 

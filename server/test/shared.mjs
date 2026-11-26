@@ -78,14 +78,34 @@ const SECRET = `<!doctype html><title>Sign in</title>
 <iframe src="/secretframe" style="width:400px;height:80px"></iframe>`;
 const SECRET_FRAME = `<!doctype html><title>Frame</title><label>Frame password <input id="fpw" type="password"></label>`;
 
+// Native dialogs: buttons the "user" presses with the browser's own automation, and the agent's actions.
+const DIALOGS = `<!doctype html><title>Dialogs</title>
+<button id="c" onclick="document.getElementById('ans').textContent = 'answer:' + confirm('Really?')">Confirm</button>
+<button id="slow" onclick="const t = Date.now(); while (Date.now() - t < 2500) {} this.textContent = 'Slow done'">Slow</button>
+<button id="wrap" onclick="const prev = window.confirm; window.confirm = function (m) { window.__wrapped = (window.__wrapped || 0) + 1; return prev.call(window, m); }; this.textContent = 'Wrapped'">Wrap</button>
+<form onsubmit="event.preventDefault(); document.getElementById('ans').textContent = 'submit:' + confirm('Send it?')"><label>Message <input id="msg"></label></form>
+<p id="ans"></p>
+<iframe src="/frame" style="width:300px;height:80px"></iframe>`;
+// Recording: a page that logs while it loads and fetches on a click.
+const NET = `<!doctype html><title>Net</title><script>console.log('net-page-loaded')</script>
+<button id="f" onclick="fetch('/api/data?n=' + Date.now()).then((r) => r.text()).then((t) => document.getElementById('out').textContent = t)">Fetch</button>
+<p id="out"></p>`;
+
 export function startWeb(port) {
   return http.createServer((req, res) => {
     const path = req.url.split("?")[0];
     if (path === "/api/data") { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"hello":"remora"}'); }
+    if (path === "/api/big") {
+      // 3 MB of text with no Content-Length (chunked): a recorder must not read all of it.
+      res.writeHead(200, { "content-type": "text/plain" });
+      const chunk = "x".repeat(100_000);
+      for (let i = 0; i < 30; i++) res.write(chunk);
+      return res.end();
+    }
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
+      : path === "/frame" ? FRAME : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -233,9 +253,14 @@ export async function driveSuite(hub, d, webPort, label = d) {
   const diff = textOf(await call(hub, "read_page", { tabId, diff: true }));
   check(`read_page diff shows only what changed ${D}`, /since the last read_page|no change since/.test(diff) && !diff.includes('"Go to page two"'), diff);
 
+  // Console capture needs the user's recording (diagSuite tests its rules): turned on here as the popup does.
+  await harness.grant(tabId, { minutes: 5 });
+  await js("console.log('button-clicked'); setTimeout(() => { throw new Error('boom-test'); }, 0); 1");
+  await sleep(500);
   const logs = textOf(await call(hub, "console_messages", { tabId }));
-  check(`console_messages captures console.log ${D}`, logs.includes("button-clicked"), logs.includes("button-clicked") ? "" : logs.slice(0, 200));
-  check(`console_messages captures uncaught errors with message ${D}`, logs.includes("boom-test"));
+  check(`console_messages captures console.log while recording ${D}`, logs.includes("button-clicked"), logs.includes("button-clicked") ? "" : logs.slice(0, 200));
+  check(`console_messages captures uncaught errors with message ${D}`, logs.includes("boom-test"), logs.slice(0, 300));
+  await harness.stop(tabId);
 
   check(`get_page_text ${D}`, textOf(await call(hub, "get_page_text", { tabId })).includes("Bridge test page"));
   const page1 = textOf(await call(hub, "get_page_text", { tabId, maxChars: 20 }));
@@ -349,23 +374,6 @@ export async function agentTabsSuite(hub, webPort, label, groupCheck) {
   check(`close_mine closes them ${D}`, !new RegExp(`^[* ](${a}|${b}) `, "m").test(after) && /closed \d+ tab/.test(closed), closed);
 }
 
-// network: requests the page made, errors, a response body.
-export async function networkSuite(hub, webPort, label) {
-  const D = `[${label}]`;
-  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/edge` })).tabId;
-  await call(hub, "network", { tabId, clear: true }); // starts capture where it starts on first use
-  await call(hub, "javascript", { tabId, code: "Promise.all([fetch('/api/data?x=1').then((r) => r.text()), fetch('/api/broken').then((r) => r.status)]).then(() => 'done')" });
-  await sleep(700);
-  const all = textOf(await call(hub, "network", { tabId, filter: "/api/" }));
-  check(`network lists the page's requests with status ${D}`, /GET 200 fetch .*\/api\/data/.test(all) && /GET 500 fetch .*\/api\/broken/.test(all), all);
-  const errs = textOf(await call(hub, "network", { tabId, onlyErrors: true, filter: "/api/" }));
-  check(`network onlyErrors keeps the failures ${D}`, /api\/broken/.test(errs) && !/api\/data/.test(errs), errs);
-  const id = all.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/data/m)?.[1];
-  const body = textOf(await call(hub, "network", { tabId, id }));
-  check(`network id returns the response body ${D}`, body.includes('{"hello":"remora"}'), body);
-  await call(hub, "tabs", { action: "close", tabId });
-}
-
 // Values of password, one-time-code and card fields never come back in reads, searches, diffs, change
 // reports or receipts (top page and iframe), while an ordinary field still shows its value.
 // opts.frames: the browser runs the iframe part; opts.prompt: answering prompt() by typing (cdp);
@@ -446,5 +454,170 @@ export async function sensitiveSuite(hub, webPort, label, { frames = true, promp
   }
   const leaks = seen.filter((t) => SECRETS.some((x) => t.includes(x)));
   check(`no output of the whole run contains a sensitive value ${D}`, !leaks.length, leaks.join("\n---\n").slice(0, 600));
+  await call(hub, "tabs", { action: "close", tabId });
+}
+
+// ---------------------------------------------------------------- Patch 2: native dialogs, opt-in recording
+// The harness of each browser fills these in: grant/stop (the popup's Record this tab), debug (the
+// background's buffers, where reachable), and `user`, which plays the person at the keyboard: it clicks a
+// page button with the browser's own automation (not Remora) and answers the real dialog if one opens.
+//   user.answer(tabId, selector, accept) -> { native, ans }   native: a real dialog opened
+//   user.disconnect(), user.reconnect()                       the popup's Disconnect / Connect
+//   user.plantOldHook(tabId), user.retireOldHook()            a page still running 0.3.0's hook, and the repair
+export const harness = {};
+
+// Ordinary input and reading while nothing is recorded records nothing; recording covers only the tab and
+// time the user chose; metadata by default, bodies only when chosen; a large response is sampled, not read
+// to the end; clearing keeps the site's own Resource Timing; it ends on Stop, on time, and on Disconnect.
+export async function diagSuite(hub, webPort, label, { backend }) {
+  const D = `[${label}]`;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/net` })).tabId;
+  const js = async (code) => textOf(await call(hub, "javascript", { tabId, code }));
+  const recorder = () => js("String(window[Symbol.for('remora.diag')] ? window[Symbol.for('remora.diag')].status().on : 'none')");
+  const fetchBtn = textOf(await call(hub, "find", { tabId, query: "Fetch" })).match(/\[(\d+)\] button "Fetch"/)?.[1];
+  await call(hub, "click", { tabId, ref: fetchBtn });
+  await call(hub, "wait", { tabId, text: "hello", timeout: 5 });
+  const off = textOf(await call(hub, "network", { tabId }));
+  check(`network while not recording says so, and how to turn it on ${D}`, /isn't recorded/.test(off) && /Only the user can turn it on/.test(off), off);
+  const offC = textOf(await call(hub, "console_messages", { tabId }));
+  check(`console_messages while not recording says so ${D}`, /isn't recorded/.test(offC), offC);
+  check(`ordinary input and reads put no recorder in the page ${D}`, (await recorder()) === "none", await recorder());
+  if (harness.debug) {
+    const d = await harness.debug();
+    const held = (d.net.find(([t]) => t === tabId)?.[1] || 0) + (d.console.find(([t]) => t === tabId)?.[1] || 0);
+    check(`ordinary input records nothing in the background either ${D}`, !d.grants[tabId] && held === 0, JSON.stringify(d));
+  }
+
+  await harness.grant(tabId, { minutes: 15 });
+  const tl = textOf(await call(hub, "tabs", { action: "list" }));
+  check(`tabs list marks the recorded tab ${D}`, new RegExp(`^[* ]${tabId} .*\\(recording\\)`, "m").test(tl), tl);
+  await js("Promise.all([fetch('/api/data?x=1').then((r) => r.text()), fetch('/api/broken').then((r) => r.status)]).then(() => { console.log('diag-log-1'); return 'done'; })");
+  await sleep(700);
+  const all = textOf(await call(hub, "network", { tabId, filter: "/api/" }));
+  check(`recording lists the tab's requests with status ${D}`, /GET 200 fetch .*\/api\/data/.test(all) && /GET 500 fetch .*\/api\/broken/.test(all), all);
+  const errs = textOf(await call(hub, "network", { tabId, onlyErrors: true, filter: "/api/" }));
+  check(`network onlyErrors keeps the failures ${D}`, /api\/broken/.test(errs) && !/api\/data/.test(errs), errs);
+  const logs = textOf(await call(hub, "console_messages", { tabId }));
+  check(`recording keeps console messages ${D}`, logs.includes("diag-log-1"), logs);
+  const id1 = all.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/data/m)?.[1];
+  const nob = textOf(await call(hub, "network", { tabId, id: id1 }));
+  check(`without "keep bodies" a body isn't given out ${D}`, /bodies aren't part of this recording/.test(nob) && !nob.includes("hello"), nob);
+
+  await harness.grant(tabId, { minutes: 15, bodies: true });
+  const got = await js("Promise.all([fetch('/api/data?x=2').then((r) => r.text()), fetch('/api/big').then((r) => r.text()).then((t) => t.length)]).then((a) => String(a[1]))");
+  check(`the page still gets all of a large response ${D}`, got === "3000000", got);
+  await sleep(700);
+  const list2 = textOf(await call(hub, "network", { tabId, filter: "/api/" }));
+  const id2 = list2.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/data\?x=2/m)?.[1], big = list2.match(/^\[([^\]]+)\] GET 200 fetch .*\/api\/big/m)?.[1];
+  const body = textOf(await call(hub, "network", { tabId, id: id2 }));
+  check(`with "keep bodies" network id returns the body ${D}`, body.includes('{"hello":"remora"}'), body);
+  const bigBody = textOf(await call(hub, "network", { tabId, id: big }));
+  check(`a large body of unknown length comes back bounded ${D}`, !!big && bigBody.length < 9000, `${big} ${bigBody.length} chars`);
+  if (backend === "dom") {
+    const stats = JSON.parse(await js("JSON.stringify(window[Symbol.for('remora.diag')].status())"));
+    check(`the page keeps at most 20 kB of that body ${D}`, stats.bodyBytes <= 20_000 + 100 && /first 20 kB/.test(bigBody), JSON.stringify(stats));
+  }
+  const rt0 = Number(await js("String(performance.getEntriesByType('resource').length)"));
+  await call(hub, "network", { tabId, clear: true });
+  const rt1 = Number(await js("String(performance.getEntriesByType('resource').length)"));
+  check(`clearing keeps the site's own Resource Timing ${D}`, rt0 > 0 && rt1 === rt0, `${rt0} -> ${rt1}`);
+  check(`after clear: nothing listed ${D}`, /No requests since recording began/.test(textOf(await call(hub, "network", { tabId, filter: "/api/" }))));
+
+  // A new page in the recorded tab is recorded too.
+  await call(hub, "navigate", { tabId, url: `http://127.0.0.1:${webPort}/net?again` });
+  await js("console.log('after-navigation'); 1");
+  await sleep(300);
+  const nav = textOf(await call(hub, "console_messages", { tabId }));
+  check(`recording follows the tab to its next page ${D}`, nav.includes("after-navigation"), nav);
+  console.log(`note  load-time console line ${nav.includes("net-page-loaded") ? "was" : "wasn't"} caught after navigating ${D}`);
+
+  await harness.stop(tabId);
+  const stopped = textOf(await call(hub, "network", { tabId }));
+  check(`Stop ends it, and the tool says when and why ${D}`, /isn't recorded/.test(stopped) && /the user stopped it/.test(stopped), stopped);
+  if (backend === "dom") check(`Stop takes the recorder out of the page ${D}`, (await recorder()) === "false", await recorder());
+
+  await harness.grant(tabId, { minutes: 0.03 });
+  await sleep(2600);
+  const expired = textOf(await call(hub, "console_messages", { tabId }));
+  check(`recording ends when its time is up ${D}`, /time ran out/.test(expired), expired);
+  if (backend === "dom") check(`and the page stops recording by itself at that time ${D}`, (await recorder()) === "false", await recorder());
+
+  await harness.grant(tabId, { minutes: 15 });
+  await harness.user.disconnect();
+  await harness.user.reconnect();
+  const afterDisc = textOf(await call(hub, "network", { tabId }));
+  check(`Disconnect ends recording in an open tab ${D}`, /isn't recorded/.test(afterDisc) && /Disconnect/.test(afterDisc), afterDisc);
+  if (backend === "dom") check(`Disconnect takes the recorder out of the page ${D}`, (await recorder()) === "false", await recorder());
+  if (harness.debug) {
+    const d = await harness.debug();
+    check(`nothing is kept in the background after Disconnect ${D}`, !Object.keys(d.grants).length && !d.net.length && !d.console.length, JSON.stringify(d));
+  }
+  await call(hub, "tabs", { action: "close", tabId });
+}
+
+// Real alert/confirm/prompt whenever no Remora action asked to answer them: before any action, while the
+// agent does something else, after an action failed, after nested actions, when the page wraps the
+// functions during an action, after a page-events action in an iframe, and after Disconnect mid-action.
+export async function nativeDialogSuite(hub, webPort, label, { disconnect = true, oldHook = false } = {}) {
+  const D = `[${label}]`;
+  const user = harness.user;
+  const tabId = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/dialogs?u=${encodeURIComponent(label)}` })).tabId;
+  await sleep(500);
+  const js = async (code) => textOf(await call(hub, "javascript", { tabId, code }));
+  const page = textOf(await call(hub, "read_page", { tabId }));
+  const ref = (re) => page.match(re)?.[1];
+  const c = ref(/\[(\d+)\] button "Confirm"/), slow = ref(/\[(\d+)\] button "Slow"/), wrap = ref(/\[(\d+)\] button "Wrap"/), msg = ref(/\[(\d+)\] textbox "Message"/);
+  const native = async (what, accept) => {
+    const r = await user.answer(tabId, "#c", accept);
+    check(`${what}: a real dialog opens and gets the user's answer ${D}`, r.native && r.ans === `answer:${accept}`, JSON.stringify(r));
+  };
+  await native("before any action", true);
+
+  const acted = textOf(await call(hub, "click", { tabId, ref: c, dialog: "accept" }));
+  check(`an action with dialog:"accept" still answers its own dialog ${D}`, (await js("document.getElementById('ans').textContent")) === "answer:true" && /answered OK/.test(acted), acted.split("\n").pop());
+  await native("after that action", false);
+
+  const bad = await hub.callTool({ name: "click", arguments: { tabId, ref: "99999", dialog: "accept" } });
+  check(`a failing action with dialog:"accept" fails ${D}`, bad.isError, textOf(bad));
+  await native("after the failed action", false);
+
+  const other = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/two`, active: false })).tabId;
+  const waiting = call(hub, "wait", { tabId: other, seconds: 3 });
+  await call(hub, "read_page", { tabId });
+  await native("while the agent works in another tab", true);
+  await waiting;
+  await call(hub, "tabs", { action: "close", tabId: other });
+
+  const sent = textOf(await call(hub, "type", { tabId, ref: msg, text: "hi", submit: true, dialog: "accept" }));
+  check(`type -> click -> key with dialog:"accept" answers the form's confirm ${D}`, (await js("document.getElementById('ans').textContent")) === "submit:true", sent.split("\n").slice(-2).join(" | "));
+  await native("after the nested actions", false);
+
+  await call(hub, "click", { tabId, ref: wrap, dialog: "accept" });
+  const r = await user.answer(tabId, "#c", false);
+  const wrapped = await js("String(window.__wrapped || 0)");
+  check(`a wrapper the page added during an action keeps working, over the real dialog ${D}`, r.native && r.ans === "answer:false" && wrapped === "1", `${JSON.stringify(r)} wrapped=${wrapped}`);
+
+  const inner = textOf(await call(hub, "find", { tabId, query: "Inner button" })).match(/\[(\d+\.\d+)\] button "Inner button"/)?.[1];
+  if (inner) {
+    await call(hub, "click", { tabId, ref: inner });
+    await native("after a page-events action inside an iframe", true);
+  } else check(`the iframe's button is found ${D}`, false);
+
+  if (disconnect) {
+    const slowClick = call(hub, "click", { tabId, ref: slow, dialog: "accept" }).catch((e) => e.message);
+    await sleep(700);
+    await user.disconnect();
+    await slowClick;
+    await user.reconnect();
+    await native("after Disconnect in the middle of an action", false);
+  }
+
+  if (oldHook) {
+    await user.plantOldHook(tabId);
+    const before = await user.answer(tabId, "#c", true);
+    check(`(precondition) a page running 0.3.0's hook answers confirm by itself ${D}`, !before.native && before.ans === "answer:false", JSON.stringify(before));
+    const n = await user.retireOldHook();
+    await native(`after the update repairs that page (${n} repaired)`, true);
+  }
   await call(hub, "tabs", { action: "close", tabId });
 }

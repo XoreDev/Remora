@@ -2,7 +2,7 @@
 //
 // Playwright's WebKit build has no extension APIs, so this can't load the Safari extension. Instead a
 // small stand-in for background.js runs the extension's real page code (dom.js, page.js,
-// console-hook.js) and its real change reports (report.js) in WebKit the way the extension injects
+// diagnostics.js) and its real change reports (report.js) in WebKit the way the extension injects
 // them, and the shared suite drives it like any browser.
 // What it covers: event dispatch, text insertion, selection, focus, scrolling, change reports, waiting,
 // console capture in WebKit. What it doesn't: Safari's extension runtime (manifest, permissions,
@@ -12,16 +12,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, cleanupKeys } from "./shared.mjs";
-import { domInput, runUserCode, readConsole, viewportInfo } from "../../extension/dom.js";
-import { snapshotPage, focusedSensitive, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
+import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, cleanupKeys, harness } from "./shared.mjs";
+import { domInput, runUserCode, viewportInfo } from "../../extension/dom.js";
+import { snapshotPage, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
 import { tabLine, describeChanges } from "../../extension/report.js";
 
 const PW = process.env.PLAYWRIGHT_CORE;
 if (!PW || !fs.existsSync(path.join(PW, "index.mjs"))) { console.error("Set PLAYWRIGHT_CORE to the playwright-core folder"); process.exit(2); }
 const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
 const WEB_PORT = 17395;
-const HOOK = fs.readFileSync(path.join(ROOT, "extension", "console-hook.js"), "utf8");
+const RECORDER = fs.readFileSync(path.join(ROOT, "extension", "diagnostics.js"), "utf8");
+const OLD_HOOK = (await import("node:child_process")).execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Same as chrome.scripting.executeScript({ func, args }): the function's source runs in the page.
@@ -39,7 +40,6 @@ try {
   browser = await webkit.launch();
   // 1024 px wide: the default screenshot width, so images aren't scaled here.
   const context = await browser.newContext({ viewport: { width: 1024, height: 700 } });
-  await context.addInitScript(HOOK); // like the MAIN-world content script at document_start
   const pages = new Map();
   const lastShot = new Map();
   let nextId = 1;
@@ -137,8 +137,9 @@ try {
       return text(r.undef ? "undefined" : r.value);
     },
     async console_messages({ tabId }) {
-      const buf = await exec(pageOf(tabId), readConsole, false);
-      return text(buf?.length ? buf.map((e) => `[${e.level}] ${e.text}`).join("\n") : "No console messages");
+      const r = await pageOf(tabId).evaluate(() => window[Symbol.for("remora.diag")]?.console({}) ?? null);
+      if (!r) return text("The console isn't recorded for this tab.");
+      return text(r.list.length ? r.list.map((e) => `[${e.level}] ${e.text}`).join("\n") : "No console messages since recording began.");
     },
     async wait({ tabId, text: t, selector, gone = false, timeout = 10 }) {
       const start = Date.now();
@@ -189,7 +190,64 @@ try {
   check("WebKit launches", true, `WebKit ${browser.version()}`);
   const ua = await (await context.newPage()).evaluate(() => navigator.userAgent);
   check("user agent is Safari-like (what platform.js and theme.js key on)", /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR)\//.test(ua), ua);
+  // The popup's Record this tab, as the background does it for the dom backend: inject, then start.
+  harness.grant = async (tabId, { minutes = 15, bodies = false } = {}) => {
+    const page = pageOf(tabId);
+    await page.evaluate(RECORDER);
+    await page.evaluate(([until, b]) => window[Symbol.for("remora.diag")].start({ until, bodies: b }), [Date.now() + minutes * 60_000, bodies]);
+  };
+  harness.stop = (tabId) => pageOf(tabId).evaluate(() => window[Symbol.for("remora.diag")]?.stop());
   await driveSuite(hub, "dom", WEB_PORT, "webkit");
+
+  // Page side of action-scoped dialogs in WebKit: Playwright's dialog event is the real dialog a user sees.
+  {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/dialogs`);
+    const userAnswers = async (accept) => {
+      let opened = false;
+      const h = (d) => { opened = true; accept ? d.accept() : d.dismiss(); };
+      page.once("dialog", h);
+      await page.evaluate(() => setTimeout(() => document.getElementById("c").click(), 0));
+      await sleep(400);
+      page.off("dialog", h);
+      return { native: opened, ans: await page.evaluate(() => document.getElementById("ans").textContent) };
+    };
+    const real = (r, accept) => r.native && r.ans === `answer:${accept}`;
+    check("[webkit] idle page: a real confirm, the user's answer", real(await userAnswers(true), true));
+    await exec(page, dialogArm, "t1", { accept: true }, 60_000);
+    await page.evaluate(() => document.getElementById("c").click());
+    const seen = await exec(page, dialogDisarm, "t1");
+    check("[webkit] armed action: answered in the page and reported", (await page.evaluate(() => document.getElementById("ans").textContent)) === "answer:true" &&
+      seen.length === 1 && seen[0].answered === "OK", JSON.stringify(seen));
+    check("[webkit] after disarm: real dialog again", real(await userAnswers(false), false));
+    check("[webkit] disarming twice is harmless", (await exec(page, dialogDisarm, "t1")).length === 0);
+    // Nested: outer explicit answer, inner without: the outer answer holds; both see the dialog.
+    await exec(page, dialogArm, "outer", { accept: true }, 60_000);
+    await exec(page, dialogArm, "inner", null, 60_000);
+    await page.evaluate(() => document.getElementById("c").click());
+    const inner = await exec(page, dialogDisarm, "inner");
+    const stillArmed = await page.evaluate(() => confirm.name === "confirm" && String(confirm).includes("live()"));
+    const outer = await exec(page, dialogDisarm, "outer");
+    check("[webkit] nested arms: the outer answer holds and both report it", inner.length === 1 && outer.length === 1 && outer[0].answered === "OK" && stillArmed);
+    // The page wraps confirm during an action: after disarm its wrapper runs, over the real dialog.
+    await exec(page, dialogArm, "w", null, 60_000);
+    await page.evaluate(() => { const prev = window.confirm; window.confirm = function (m) { window.__wrapped = (window.__wrapped || 0) + 1; return prev.call(window, m); }; });
+    await exec(page, dialogDisarm, "w");
+    const w = await userAnswers(true);
+    check("[webkit] a wrapper the page added during an action keeps working", real(w, true) && (await page.evaluate(() => window.__wrapped)) === 1, JSON.stringify(w));
+    // An arm that is never disarmed (the extension was killed) expires by itself.
+    await exec(page, dialogArm, "lost", null, 300);
+    await sleep(500);
+    check("[webkit] an abandoned arm expires by itself", real(await userAnswers(true), true));
+    await exec(page, dialogArm, "x", null, 60_000);
+    check("[webkit] disarm-all (Disconnect) ends every arm", (await exec(page, dialogDisarmAll)) === 1 && real(await userAnswers(false), false));
+    // A page that still runs 0.3.0's hook gets its real dialogs back.
+    await page.evaluate(OLD_HOOK);
+    const hooked = await userAnswers(true);
+    check("[webkit] (precondition) 0.3.0's hook answers by itself", !hooked.native && hooked.ans === "answer:false", JSON.stringify(hooked));
+    check("[webkit] restoreDialogs repairs it", (await exec(page, restoreDialogs)) === true && real(await userAnswers(true), true));
+    await page.close();
+  }
   await sensitiveSuite(hub, WEB_PORT, "webkit", { frames: false, sameWorld: true });
 } catch (e) {
   results.failures++;

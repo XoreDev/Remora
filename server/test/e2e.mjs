@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, networkSuite, sensitiveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, harness } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -144,11 +144,106 @@ try {
   });
   check("a non-extension program can't pair", pairNoOrigin === 4004, `result ${pairNoOrigin}`);
 
+  // --- the harness: recording as the popup does it, and a "user" who answers real dialogs through the
+  // browser's own debugging port (a separate connection, not Remora's).
+  const OLD_HOOK = execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8" });
+  const pageSession = async (tabId) => {
+    const url = await swEval(`chrome.tabs.get(${tabId}).then((t) => t.url)`);
+    const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+    const t = list.find((x) => x.type === "page" && x.url === url);
+    if (!t) throw new Error("no page target for " + url);
+    const s = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((r, j) => { s.on("open", r); s.on("error", j); });
+    let n = 0;
+    const waiting = new Map(), handlers = new Map();
+    s.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
+      else if (m.method) handlers.get(m.method)?.(m.params);
+    });
+    return {
+      send: (method, params = {}) => new Promise((r) => { const id = ++n; waiting.set(id, r); s.send(JSON.stringify({ id, method, params })); }),
+      on: (method, fn) => handlers.set(method, fn),
+      close: () => s.close(),
+    };
+  };
+  const waitConnected = async (want) => {
+    for (let i = 0; i < 40; i++) {
+      const st = JSON.parse(textOf(await call(hub, "status")));
+      if (st.extensionConnected === want && (await swEval("remoraState().status")) === (want ? "connected" : "off")) return;
+      await sleep(250);
+    }
+  };
+  Object.assign(harness, {
+    grant: (tabId, o) => swEval(`remoraRecord(${tabId}, ${JSON.stringify(o)}).then(() => true)`),
+    stop: (tabId) => swEval(`remoraStopRecording(${tabId}).then(() => true)`),
+    debug: async () => JSON.parse(await swEval("JSON.stringify(remoraDiagDebug())")),
+    user: {
+      async answer(tabId, selector, accept) {
+        const c = await pageSession(tabId);
+        let opened = null;
+        c.on("Page.javascriptDialogOpening", (p) => (opened = p));
+        await c.send("Page.enable");
+        await c.send("Runtime.evaluate", { expression: `setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click(), 0); 1` });
+        for (let i = 0; i < 30 && !opened; i++) await sleep(100);
+        if (opened) await c.send("Page.handleJavaScriptDialog", { accept });
+        await sleep(250);
+        const ans = (await c.send("Runtime.evaluate", { expression: "document.getElementById('ans').textContent", returnByValue: true })).result?.result?.value;
+        c.close();
+        return { native: !!opened, ans, browserShowsIt: opened?.hasBrowserHandler };
+      },
+      // The popup's Disconnect: the setEnabled message, which ends recording and releases the debugger.
+      disconnect: async () => { await swEval("remoraSetEnabled(false)"); await waitConnected(false); },
+      reconnect: async () => { await swEval("remoraSetEnabled(true)"); await waitConnected(true); },
+      async plantOldHook(tabId) {
+        const c = await pageSession(tabId);
+        await c.send("Runtime.evaluate", { expression: OLD_HOOK });
+        c.close();
+      },
+      retireOldHook: () => swEval("remoraRetireOldHook()"),
+    },
+  });
+
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");
   await uploadDragSuite(hub, WEB_PORT, "cdp");
-  await networkSuite(hub, WEB_PORT, "cdp");
+  await diagSuite(hub, WEB_PORT, "cdp", { backend: "cdp" });
+  {
+    // The popup's own recording controls, on a page tab (?tab= points the popup at it).
+    const net = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${WEB_PORT}/net` })).tabId;
+    const pt = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${popupUrl}?tab=${net}`, { method: "PUT" })).json();
+    await sleep(1000);
+    const popupCmd = (method, params) => new Promise((resolve, reject) => {
+      const s = new WebSocket(pt.webSocketDebuggerUrl, { maxPayload: 64 * 1024 * 1024 });
+      s.on("open", () => s.send(JSON.stringify({ id: 1, method, params })));
+      s.on("message", (raw) => { const m = JSON.parse(raw); if (m.id === 1) { s.close(); resolve(m.result); } });
+      s.on("error", reject);
+    });
+    const inPopup = async (expression) => (await popupCmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }))?.result?.value;
+    // REMORA_SHOTS=<folder>: also save what the popup looks like (off, then recording).
+    const shot = async (name) => {
+      if (!process.env.REMORA_SHOTS) return;
+      await popupCmd("Emulation.setDeviceMetricsOverride", { width: 300, height: 760, deviceScaleFactor: 1, mobile: false });
+      const r = await popupCmd("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(process.env.REMORA_SHOTS, name), Buffer.from(r.data, "base64"));
+    };
+    const shown = () => inPopup("document.getElementById('diagState').textContent");
+    check("popup: recording is off for a page tab by default", (await shown()) === "Off for this tab.", await shown());
+    await shot("popup-record-off.png");
+    check("popup: the status line is announced to screen readers", (await inPopup("document.getElementById('diagState').getAttribute('aria-live')")) === "polite");
+    await inPopup("document.getElementById('diagMinutes').value = '5'; document.getElementById('diagOn').click(); true");
+    await sleep(800);
+    check("popup: Record this tab starts it, with the time left", /^Recording this tab: 5 min left.$/.test(await shown()), await shown());
+    await shot("popup-recording.png");
+    check("popup: the agent can read that tab while it's on", !/isn't recorded/.test(textOf(await call(hub, "network", { tabId: net }))));
+    await inPopup("document.getElementById('diagOff').click(); true");
+    await sleep(800);
+    check("popup: Stop recording ends it", (await shown()) === "Off for this tab." && /the user stopped it/.test(textOf(await call(hub, "network", { tabId: net }))), await shown());
+    await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${pt.id}`).catch(() => {});
+    await call(hub, "tabs", { action: "close", tabId: net });
+  }
   await sensitiveSuite(hub, WEB_PORT, "cdp", { prompt: true });
+  await nativeDialogSuite(hub, WEB_PORT, "cdp", { oldHook: true });
   await agentTabsSuite(hub, WEB_PORT, "cdp", async (a, b) => {
     const r = JSON.parse(await swEval(`Promise.all([chrome.tabs.get(${a}), chrome.tabs.get(${b})]).then(async ([x, y]) => JSON.stringify({ x: x.groupId, y: y.groupId, title: x.groupId > -1 ? (await chrome.tabGroups.get(x.groupId)).title : null }))`));
     // Opera has tabs.group but ignores it; every other Chromium browser groups them.
@@ -158,18 +253,15 @@ try {
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);
-  // Switching to dom registers the console hook in the background; pages loaded before that
-  // finishes have no capture (the tool says to reload). Wait for it, as a user reloading would.
-  let hooked = 0;
-  for (let i = 0; i < 40 && !hooked; i++) {
-    hooked = await swEval(`chrome.scripting.getRegisteredContentScripts({ ids: ["remora-console"] }).then((r) => r.length)`);
-    if (!hooked) await sleep(100);
-  }
-  check("switching to dom registers the console hook", hooked === 1);
+  // Nothing is registered to run in every page, with either input method (0.3.0 registered a hook here).
+  await sleep(300);
+  const registered = await swEval("chrome.scripting.getRegisteredContentScripts().then((r) => r.length)");
+  check("no script is registered to run in every page", registered === 0, `${registered} registered`);
   const tabId = await driveSuite(hub, "dom", WEB_PORT);
   await dialogSuite(hub, WEB_PORT, "dom", "chromium dom");
-  await networkSuite(hub, WEB_PORT, "chromium dom");
+  await diagSuite(hub, WEB_PORT, "chromium dom", { backend: "dom" });
   await sensitiveSuite(hub, WEB_PORT, "chromium dom");
+  await nativeDialogSuite(hub, WEB_PORT, "chromium dom", { oldHook: true });
   await swEval(`chrome.storage.local.set({ driver: "auto" })`);
 
   // --- second Claude session relays through the hub

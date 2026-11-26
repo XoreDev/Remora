@@ -8,8 +8,8 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, focusedSensitive, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
-import { domInput, runUserCode, readConsole, readNetwork, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
+import { snapshotPage, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { domInput, runUserCode, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
 const DEFAULT_PORT = 17345;
@@ -110,9 +110,11 @@ async function connect({ manual = false } = {}) {
     if (ws !== sock) return;
     clearInterval(pingTimer);
     ws = null;
-    if (ev.code === 4001) return setState("bad-token", "Token rejected by the bridge server");
+    disarmAllDialogs();
+    if (ev.code === 4001) { endAgentSession("pairing removed"); return setState("bad-token", "Token rejected by the bridge server"); }
     if (ev.code === 4002) {
       api.storage.session?.set({ replaced: true }).catch(() => {});
+      endAgentSession("another browser took over");
       return setState("replaced", REPLACED_DETAIL);
     }
     setState("waiting", "Bridge not running yet. Retrying automatically.");
@@ -123,7 +125,7 @@ async function connect({ manual = false } = {}) {
 }
 
 api.alarms.create("remora-reconnect", { periodInMinutes: 0.5 });
-api.alarms.onAlarm.addListener((a) => a.name === "remora-reconnect" && connect());
+api.alarms.onAlarm.addListener((a) => { if (a.name === "remora-reconnect") { connect(); expireGrants(); } });
 // "Connect automatically when the browser opens" (autoConnect, default on). Applied once per
 // browser session: on, it connects even if Disconnect was pressed last time; off, it starts
 // disconnected until Connect is pressed. storage.session is empty again after every browser start,
@@ -144,7 +146,7 @@ async function applyStartupPolicy() {
 api.runtime.onStartup.addListener(() => applyStartupPolicy().finally(connect));
 api.runtime.onInstalled.addListener(async ({ reason }) => {
   connect();
-  syncConsoleHook();
+  retireOldHook();
   // First install with no token: open the settings page in a tab so the user has somewhere to paste it
   // (and, on Firefox/Safari, to grant site access).
   if (reason === "install" && !(await getConfig()).token) {
@@ -161,8 +163,9 @@ function reconnect() {
   connect({ manual: true });
 }
 api.storage.onChanged.addListener((changes) => {
+  // Disconnect however it was set (popup, settings sync): recordings end and the debugger lets go.
+  if (changes.enabled && changes.enabled.newValue === false) { endAgentSession("Disconnect pressed"); detachAll(); }
   if (CONFIG_KEYS.some((k) => k in changes)) reconnect();
-  if ("driver" in changes) syncConsoleHook();
 });
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getState") sendResponse({ ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER });
@@ -171,13 +174,26 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     pair().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e?.message || e) }));
     return true;
   }
+  if (msg?.type === "diag") {
+    diagMessage(msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg?.type === "retireOldHook") {
+    retireOldHook().then(sendResponse, () => sendResponse(0));
+    return true;
+  }
   if (msg?.type === "setEnabled") {
-    // Persisted: Disconnect survives browser restarts until Connect is pressed.
-    if (!msg.enabled) detachAll();
-    api.storage.local.set({ enabled: !!msg.enabled }).then(() => sendResponse(true));
+    setEnabled(msg.enabled).then(() => sendResponse(true));
     return true;
   }
 });
+// The popup's Connect / Disconnect. Persisted: Disconnect survives browser restarts until Connect is pressed.
+// Disconnect also ends every recording and releases the debugger.
+async function setEnabled(enabled) {
+  if (!enabled) { endAgentSession("Disconnect pressed"); detachAll(); } // (storage.onChanged repeats it: harmless)
+  await api.storage.local.set({ enabled: !!enabled });
+}
+
 // "Get token" button: ask the local bridge for the extension-only key. The browser sends this
 // extension's origin with the request, which is how the bridge knows it isn't a web page.
 // If another extension was approved before, the bridge holds the request until the user approves the
@@ -233,9 +249,19 @@ self.remoraReconnect = reconnect;
 self.remoraAutoConnect = () => connect(); // what the retry alarm does
 self.remoraPair = () => { pair().catch(() => {}); return true; }; // the popup's Get token
 self.remoraState = () => state;
+self.remoraRecord = (tabId, opts = {}) => startDiag(tabId, opts); // the popup's Record this tab
+self.remoraStopRecording = (tabId) => endDiag(tabId, "the user stopped it"); // what the popup's Stop says
+self.remoraRetireOldHook = () => retireOldHook();
+self.remoraSetEnabled = (on) => setEnabled(on).then(() => true);
+self.remoraDiagDebug = () => ({
+  grants, ended,
+  net: [...netBuf].map(([t, m]) => [t, m.size]), console: [...consoleBuf].map(([t, b]) => [t, b.length]),
+  armedTabs: [...armedTabs], cdpArms: [...cdpArms].map(([t, a]) => [t, a.length]),
+});
 // Without storage.session (older browsers) only onStartup marks a new browser session.
 (api.storage.session ? applyStartupPolicy() : Promise.resolve()).catch(() => {}).finally(connect);
-syncConsoleHook();
+loadGrants().catch(() => {});
+retireOldHook();
 
 // ------------------------------------------------------------------ helpers
 async function resolveTab(tabId) {
@@ -287,7 +313,7 @@ async function inject(where, func, args = [], world, limitMs = 10_000) {
     const [r] = await Promise.race([
       api.scripting.executeScript({ target, func, args, ...(world ? { world } : {}) }),
       new Promise((_, rej) => {
-        timer = setTimeout(() => rej(new Error(`the page didn't respond within ${limitMs / 1000}s (the browser may have frozen this background tab; bringing it to the front wakes it)`)), limitMs);
+        timer = setTimeout(() => rej(new Error(`the page didn't respond within ${limitMs / 1000}s. It may be showing an alert or confirm box: answer it in the browser (the user can), then try again. Or the browser froze this background tab: bringing it to the front wakes it`)), limitMs);
       }),
     ]);
     return r?.result;
@@ -418,29 +444,26 @@ async function dom(tab, action, args) {
 }
 const noteText = (r) => (r.notes?.length ? ` (note: ${r.notes.join("; ")})` : "");
 
-// ------------------------------------------------------------------ console capture (dom driver)
-// The page-world hook is only registered while the dom driver can be in use, so it doesn't sit in
-// every page of a Chromium browser that uses the debugger.
-async function syncConsoleHook() {
-  if (!api.scripting.registerContentScripts) return;
-  const { driver } = await api.storage.local.get("driver");
-  const need = !HAS_DEBUGGER || driver === "dom";
-  try {
-    // Installs from before the rename registered the hook under its old id: drop it so pages don't get two.
-    const legacy = await api.scripting.getRegisteredContentScripts({ ids: ["agent-bridge-console"] });
-    if (legacy.length) await api.scripting.unregisterContentScripts({ ids: ["agent-bridge-console"] });
-    const existing = await api.scripting.getRegisteredContentScripts({ ids: ["remora-console"] });
-    if (need && !existing.length) {
-      await api.scripting.registerContentScripts([{
-        id: "remora-console", js: ["console-hook.js"], matches: ["<all_urls>"],
-        runAt: "document_start", world: "MAIN", allFrames: false, persistAcrossSessions: true,
-      }]);
-    } else if (!need && existing.length) {
-      await api.scripting.unregisterContentScripts({ ids: ["remora-console"] });
+// ------------------------------------------------------------------ the 0.3.0 page hook, retired
+// Remora 0.3.0 registered console-hook.js in every page: it answered alert/confirm/prompt by itself even
+// while nobody used Remora, and recorded console and network traffic. Its registration is removed, and pages
+// that already ran it get their real dialogs back (restoreDialogs). Its passive recording in those pages
+// stays until they're reloaded, but nothing reads it any more.
+async function retireOldHook() {
+  if (api.scripting.getRegisteredContentScripts) {
+    for (const id of ["remora-console", "agent-bridge-console"]) {
+      try {
+        if ((await api.scripting.getRegisteredContentScripts({ ids: [id] })).length) await api.scripting.unregisterContentScripts({ ids: [id] });
+      } catch {}
     }
-  } catch (e) {
-    console.warn("console hook registration failed:", e?.message || e);
   }
+  let repaired = 0;
+  for (const t of await api.tabs.query({}).catch(() => [])) {
+    if (!/^(https?|file):/.test(t.url || "")) continue;
+    const r = await timeout(api.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, func: restoreDialogs, world: "MAIN" }), 3000).catch(() => []);
+    repaired += r.filter((x) => x?.result).length;
+  }
+  return repaired;
 }
 
 // ------------------------------------------------------------------ debugger (CDP, Chromium only)
@@ -458,11 +481,14 @@ async function attach(tabId) {
     if (!ours) throw new Error(`Could not attach to tab ${tabId}: ${e.message}`);
   }
   attached.add(tabId);
-  await cdp(tabId, "Runtime.enable").catch(() => {});
   await cdp(tabId, "Page.enable").catch(() => {}); // for javascriptDialogOpening
-  await cdp(tabId, "Network.enable", { maxTotalBufferSize: 10_000_000, maxResourceBufferSize: 2_000_000 }).catch(() => {});
+  // Console and network: only for a tab the user chose to record (see "diagnostics" below).
+  if (grantFor(tabId)?.backend === "cdp") await enableCdpRecording(tabId);
   // Attaching shows the browser's "debugging this browser" bar, which shifts the page a moment later.
   // Positions taken before it settles miss (the click lands on the row below), so wait it out.
+  // Measuring right as the bar appears can stall the page for seconds (Opera GX, 2026-11): give it a moment
+  // first. (Until 0.3.0 the Runtime and Network enables here happened to provide that pause.)
+  await sleep(100);
   const height = async () => (await cdp(tabId, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true }).catch(() => null))?.result?.value;
   let h = await height();
   for (let i = 0; i < 8; i++) {
@@ -507,12 +533,13 @@ async function cdp(tabId, method, params = {}) {
   }
 }
 
-api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); autoAnswer.delete(id); netBuf.delete(id); });
+api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); cdpArms.delete(id); armedTabs.delete(id); netBuf.delete(id); dropGrant(id); });
 
 // ------------------------------------------------------------------ network (cdp)
 const netBuf = new Map(); // tabId -> Map requestId -> entry (last 300)
 const TYPE = { XHR: "xhr", Fetch: "fetch", Document: "document", Script: "script", Stylesheet: "css", Image: "img", Font: "font", Media: "media", WebSocket: "websocket", Other: "other" };
 function onNetwork(tabId, method, p) {
+  if (grantFor(tabId)?.backend !== "cdp") return;
   let m = netBuf.get(tabId);
   if (!m) netBuf.set(tabId, (m = new Map()));
   if (method === "Network.requestWillBeSent") {
@@ -531,22 +558,32 @@ const kb = (n) => (n == null ? "" : n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1
 api.debugger?.onDetach?.addListener((src) => dialogs.delete(src.tabId));
 
 // ------------------------------------------------------------------ page dialogs (alert/confirm/prompt)
-// cdp: the dialog stays open for the agent to answer (key Enter/Escape, or type for a prompt), unless
-// the action passed dialog:"accept"/"dismiss". dom: console-hook.js answers in the page (see there).
-const dialogs = new Map();        // tabId -> { type, message, defaultPrompt }
-const dialogWaiters = new Map();  // tabId -> Set of resolvers for debugger commands it blocked
-const autoAnswer = new Map();     // tabId -> { accept } for the action in progress
-const answered = new Map();       // tabId -> [lines] dialogs answered automatically during the action
+// Remora answers a dialog only while an action of its own runs, and only in the tab (cdp) or document (dom)
+// that action works on. Outside that the page has its real dialogs and the user answers them.
+//   cdp: the dialog stays open for the agent to answer (key Enter/Escape, or type for a prompt), unless the
+//        action passed dialog:"accept"/"dismiss".
+//   dom: dialogArm() in page.js answers in the page for the length of the action (Cancel unless the action
+//        passed dialog:"accept"), because without a debugger nothing could answer a real one.
+// Nested actions (type -> click -> key) each arm with their own token; the innermost explicit answer wins and
+// every level reports what it saw. Disarming is idempotent and happens in finally, on Disconnect and on
+// takeover; the page side also expires on its own after a minute.
+const dialogs = new Map();       // tabId -> { type, message, defaultPrompt, native }
+const dialogWaiters = new Map(); // tabId -> Set of resolvers for debugger commands it blocked
+const cdpArms = new Map();       // tabId -> [{ token, answer, seen: [] }] actions in progress (cdp)
+const armedTabs = new Set();     // tabs with dom arms in progress, for disarmAllDialogs()
+const DIALOG_ARM_MS = 60_000;
 const dialogText = (dl) => `A ${dl.type} dialog is open on this tab: "${clip(dl.message, 300)}". Answer it first: ` +
-  (dl.type === "prompt" ? "type the answer (it's submitted), or key Escape to cancel." : dl.type === "alert" ? "key Enter." : "key Enter for OK, Escape for Cancel.");
+  (dl.type === "prompt" ? "type the answer (it's submitted), or key Escape to cancel." : dl.type === "alert" ? "key Enter." : "key Enter for OK, Escape for Cancel.") +
+  " (The user can also answer it in the browser.)";
+const explicitAnswer = (arms) => { for (let i = (arms || []).length - 1; i >= 0; i--) if (arms[i].answer) return arms[i].answer; return null; };
 function onDialogOpening(tabId, p) {
-  const dl = { type: p.type === "beforeunload" ? "leave-page" : p.type, message: p.message, defaultPrompt: p.defaultPrompt };
-  const auto = autoAnswer.get(tabId);
-  if (auto) {
-    const accept = dl.type === "alert" || auto.accept;
+  const dl = { type: p.type === "beforeunload" ? "leave-page" : p.type, message: p.message, defaultPrompt: p.defaultPrompt, native: p.hasBrowserHandler !== false };
+  const arms = cdpArms.get(tabId);
+  const ans = arms?.length ? explicitAnswer(arms) : null;
+  if (ans) {
+    const accept = dl.type === "alert" || ans.accept;
     api.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept }).catch(() => {});
-    if (!answered.has(tabId)) answered.set(tabId, []);
-    answered.get(tabId).push(`page showed ${dl.type} "${clip(dl.message, 200)}"; answered ${accept ? "OK" : "Cancel"}`);
+    for (const a of arms) a.seen.push(`page showed ${dl.type} "${clip(dl.message, 200)}"; answered ${accept ? "OK" : "Cancel"}`);
     return;
   }
   dialogs.set(tabId, dl);
@@ -559,34 +596,149 @@ async function answerDialog(tabId, accept, promptText) {
   // The prompt's answer isn't repeated back: it may be a code or a password.
   return `answered ${dl.type} "${clip(dl.message, 200)}" with ${accept ? (promptText != null ? "OK and the text given" : "OK") : "Cancel"}`;
 }
-// Sets up the answer before an action; the function it returns reports the dialogs the action caused.
+let armSeq = 0;
+// Arms dialog handling for one action. The function it returns disarms and reports what the action caused;
+// calling it again does nothing (it runs in finally too).
 async function armDialogs(tab, d, dialog) {
   const answer = dialog === "accept" || dialog === "dismiss" ? { accept: dialog === "accept" } : null;
+  const token = `a${++armSeq}`;
+  let done = false;
   if (d === "dom") {
-    // Also covers pages that loaded before the hook was registered.
-    await api.scripting.executeScript({ target: { tabId: tab.id }, files: ["console-hook.js"], world: "MAIN" }).catch(() => {});
-    await inject(at(tab), (a) => window[Symbol.for("remora.dialog")]?.arm(a), [answer], "MAIN").catch(() => {});
+    armedTabs.add(tab.id);
+    await timeout(inject(at(tab), dialogArm, [token, answer, DIALOG_ARM_MS], "MAIN"), 3000).catch(() => {});
     return async () => {
-      const seen = await timeout(inject(at(tab), () => window[Symbol.for("remora.dialog")]?.take() || [], [], "MAIN"), 2000).catch(() => []);
-      return seen.map((s) => `\npage showed ${s.type} "${clip(s.message, 200)}"; answered ${s.answered}` +
-        (s.type !== "alert" && !answer ? ' (pass dialog:"accept" to answer OK)' : "")).join("");
+      if (done) return "";
+      done = true;
+      const seen = await timeout(inject(at(tab), dialogDisarm, [token], "MAIN"), 2000).catch(() => []);
+      return (seen || []).map((x) => `\npage showed ${x.type} "${clip(x.message, 200)}"; answered ${x.answered}` +
+        (x.type !== "alert" && !answer ? ' (pass dialog:"accept" to answer OK)' : "")).join("");
     };
   }
-  if (answer) autoAnswer.set(tab.id, answer); else autoAnswer.delete(tab.id);
-  answered.delete(tab.id);
+  const entry = { token, answer, seen: [] };
+  if (!cdpArms.has(tab.id)) cdpArms.set(tab.id, []);
+  cdpArms.get(tab.id).push(entry);
   return async () => {
-    autoAnswer.delete(tab.id);
-    const auto = (answered.get(tab.id) || []).map((l) => "\n" + l).join("");
-    answered.delete(tab.id);
-    return auto + (dialogs.has(tab.id) ? "\n" + dialogText(dialogs.get(tab.id)) : "");
+    if (done) return "";
+    done = true;
+    const list = cdpArms.get(tab.id) || [];
+    const i = list.indexOf(entry);
+    if (i >= 0) list.splice(i, 1);
+    if (!list.length) cdpArms.delete(tab.id);
+    return entry.seen.map((l) => "\n" + l).join("") + (dialogs.has(tab.id) ? "\n" + dialogText(dialogs.get(tab.id)) : "");
   };
 }
+// Disconnect, takeover, a dropped bridge: no action is running any more, so nothing may answer for the user.
+function disarmAllDialogs() {
+  cdpArms.clear();
+  for (const tabId of armedTabs) {
+    api.scripting.executeScript({ target: { tabId, allFrames: true }, func: dialogDisarmAll, world: "MAIN" }).catch(() => {});
+  }
+  armedTabs.clear();
+}
+
+// ------------------------------------------------------------------ diagnostics (console and network)
+// Off by default. The user turns it on for one tab, for a limited time, in the popup ("Record this tab");
+// nothing the agent does can turn it on, and reading while it's off records nothing. Metadata by default
+// (request lines, console messages); response bodies only if the user also chose them.
+//   cdp backend (Chromium with the debugger): Runtime and Network events for that tab only.
+//   dom backend (Firefox, Safari, "Page events"): diagnostics.js injected into that tab's pages only.
+// It ends when the time is up, when the user stops it, on Disconnect, on takeover by another browser, and
+// when the tab closes. Grants live in storage.session (a browser restart ends them).
+let grants = {};  // tabId -> { until, bodies, backend, startedAt }
+let ended = {};   // tabId -> { at, why } the last recording that ended, for the tools' "off" message
+async function loadGrants() {
+  const c = await api.storage.session?.get(["diagGrants", "diagEnded"]).catch(() => null);
+  grants = c?.diagGrants || {};
+  ended = c?.diagEnded || {};
+  expireGrants();
+}
+const saveGrants = () => api.storage.session?.set({ diagGrants: grants, diagEnded: ended }).catch(() => {});
+function grantFor(tabId) {
+  const g = grants[tabId];
+  if (!g) return null;
+  if (Date.now() >= g.until) { endDiag(tabId, "its time ran out"); return null; }
+  return g;
+}
+function expireGrants() { for (const id of Object.keys(grants)) grantFor(Number(id)); }
+function dropGrant(tabId) { if (grants[tabId]) { delete grants[tabId]; saveGrants(); } }
+const expiryTimers = new Map();
+async function startDiag(tabId, { minutes = 15, bodies = false } = {}) {
+  const tab = await scriptableTab(tabId);
+  const mins = Math.min(Math.max(Number(minutes) || 15, 0.01), 60);
+  const backend = HAS_DEBUGGER && (await api.storage.local.get("driver")).driver !== "dom" ? "cdp" : "dom";
+  if (grants[tab.id]) await endDiag(tab.id, "restarted");
+  grants[tab.id] = { until: Date.now() + mins * 60_000, bodies: !!bodies, backend, startedAt: Date.now() };
+  delete ended[tab.id];
+  await saveGrants();
+  clearTimeout(expiryTimers.get(tab.id));
+  expiryTimers.set(tab.id, setTimeout(() => grantFor(tab.id), mins * 60_000 + 50));
+  if (backend === "cdp") { await attach(tab.id); await enableCdpRecording(tab.id); }
+  else await injectRecording(tab.id);
+  return diagInfo(tab.id);
+}
+async function enableCdpRecording(tabId) {
+  await cdp(tabId, "Runtime.enable").catch(() => {});
+  await cdp(tabId, "Network.enable", { maxTotalBufferSize: 10_000_000, maxResourceBufferSize: 2_000_000 }).catch(() => {});
+}
+async function injectRecording(tabId) {
+  const g = grantFor(tabId);
+  if (!g || g.backend !== "dom") return;
+  await api.scripting.executeScript({ target: { tabId }, files: ["diagnostics.js"], world: "MAIN" });
+  await api.scripting.executeScript({
+    target: { tabId }, world: "MAIN", args: [g.until, g.bodies],
+    func: (until, bodies) => window[Symbol.for("remora.diag")]?.start({ until, bodies }),
+  });
+}
+async function endDiag(tabId, why) {
+  const g = grants[tabId];
+  if (!g) return;
+  delete grants[tabId];
+  ended[tabId] = { at: Date.now(), why };
+  clearTimeout(expiryTimers.get(tabId));
+  expiryTimers.delete(tabId);
+  netBuf.delete(tabId);
+  consoleBuf.delete(tabId);
+  saveGrants();
+  if (g.backend === "cdp" && attached.has(tabId)) {
+    await api.debugger.sendCommand({ tabId }, "Network.disable").catch(() => {});
+    await api.debugger.sendCommand({ tabId }, "Runtime.disable").catch(() => {});
+  }
+  await timeout(api.scripting.executeScript({
+    target: { tabId }, world: "MAIN", func: () => window[Symbol.for("remora.diag")]?.stop(),
+  }), 3000).catch(() => {});
+}
+// A new page in a recorded tab (dom backend): record there too. The page's first few milliseconds can be
+// missed; Resource Timing still lists what it loaded.
+api.tabs.onUpdated.addListener((id, info) => {
+  if (info.status === "loading" && grants[id]?.backend === "dom") injectRecording(id).catch(() => {});
+});
+function endAgentSession(why) {
+  disarmAllDialogs();
+  for (const id of Object.keys(grants)) endDiag(Number(id), why);
+}
+function diagInfo(tabId) {
+  const g = grantFor(tabId);
+  return g ? { on: true, until: g.until, bodies: g.bodies, backend: g.backend } : { on: false, ended: ended[tabId] || null };
+}
+async function diagMessage(msg) {
+  if (msg.action === "start") return startDiag(msg.tabId, msg);
+  if (msg.action === "stop") { await endDiag(msg.tabId, "the user stopped it"); return diagInfo(msg.tabId); }
+  return diagInfo(msg.tabId);
+}
+const clock = (t) => new Date(t).toTimeString().slice(0, 5);
+function recordingOff(tabId, what) {
+  const e = ended[tabId];
+  return `${what} isn't recorded for tab ${tabId}` + (e ? ` (recording ended at ${clock(e.at)}: ${e.why})` : "") +
+    `. Only the user can turn it on: in the Remora popup on that tab, "Record this tab". Reading this doesn't start it.`;
+}
+
 if (HAS_DEBUGGER) {
   api.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
   api.debugger.onEvent.addListener((src, method, p) => {
     if (method === "Page.javascriptDialogOpening") return onDialogOpening(src.tabId, p);
     if (method.startsWith("Network.")) return onNetwork(src.tabId, method, p);
     if (method === "Page.javascriptDialogClosed") return void dialogs.delete(src.tabId);
+    if (grantFor(src.tabId)?.backend !== "cdp") return;
     let entry;
     if (method === "Runtime.consoleAPICalled") {
       entry = {
@@ -697,6 +849,13 @@ const pageState = (tab, within) => timeout(inject(at(tab), snapshotPage, [{ mode
 
 async function withChanges(tab, changes, run, within = null, { d = HAS_DEBUGGER ? "cdp" : "dom", dialog } = {}) {
   const dialogsAfter = await armDialogs(tab, d, dialog);
+  try {
+    return await changesAround(tab, changes, run, within, dialogsAfter);
+  } finally {
+    await dialogsAfter(); // no-op when already reported; disarms after an error or a timeout
+  }
+}
+async function changesAround(tab, changes, run, within, dialogsAfter) {
   if (changes === false) { const r = await run(); return r + await dialogsAfter(); }
   const before = await pageState(tab, within).catch(() => null);
   const created = [];
@@ -843,7 +1002,7 @@ const handlers = {
       const mine = await agentTabs();
       for (const t of all) {
         if (windows > 1 && t.windowId !== win) { win = t.windowId; lines.push(`window ${win}:`); }
-        lines.push(tabLine(t) + (mine.has(t.id) ? "  (yours)" : ""));
+        lines.push(tabLine(t) + (mine.has(t.id) ? "  (yours)" : "") + (grants[t.id] && grantFor(t.id) ? "  (recording)" : ""));
       }
       return `${all.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
     }
@@ -1183,66 +1342,89 @@ const handlers = {
       return r.undef ? "undefined" : r.value;
     }
     const tab = await controlledTab(tabId);
-    const r = await cdp(tab.id, "Runtime.evaluate", {
-      expression: code, awaitPromise: true, returnByValue: true, replMode: true, userGesture: true, timeout: 30_000,
-    });
-    if (r.exceptionDetails) {
-      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    const fail = (x) => { throw new Error(x.exceptionDetails.exception?.description || x.exceptionDetails.text); };
+    const r = await cdp(tab.id, "Runtime.evaluate", { expression: code, awaitPromise: true, replMode: true, userGesture: true, timeout: 30_000 });
+    if (r.exceptionDetails) fail(r);
+    let obj = r.result;
+    // REPL mode awaits top-level await but hands back a returned promise as is; the dom driver waits for it,
+    // so this does too (otherwise the result is "{}").
+    if (obj.subtype === "promise" && obj.objectId) {
+      const p = await cdp(tab.id, "Runtime.awaitPromise", { promiseObjectId: obj.objectId, returnByValue: true });
+      if (p.exceptionDetails) fail(p);
+      obj = p.result;
+    } else if (obj.objectId && obj.subtype !== "node") {
+      const v = await cdp(tab.id, "Runtime.callFunctionOn", { objectId: obj.objectId, functionDeclaration: "function () { return this; }", returnByValue: true });
+      api.debugger.sendCommand({ tabId: tab.id }, "Runtime.releaseObject", { objectId: obj.objectId }).catch(() => {});
+      obj = v.exceptionDetails ? obj : v.result;
     }
-    return r.result.value !== undefined ? r.result.value : (r.result.description ?? r.result.type);
+    if (obj.type === "undefined") return "undefined";
+    return obj.value !== undefined ? obj.value : (obj.description ?? obj.type);
   },
 
-  async console_messages({ tabId, onlyErrors, pattern, limit = 30, clear, driver }) {
-    const d = await pickDriver(driver);
-    let buf;
-    if (d === "dom") {
-      const tab = await scriptableTab(tabId);
-      buf = await inject(at(tab), readConsole, [!!clear], "MAIN");
-      if (buf == null) return "No console capture on this page yet. It starts with the next page load (reload the tab to start it now).";
+  async console_messages({ tabId, onlyErrors, pattern, limit = 30, clear }) {
+    const tab = await scriptableTab(tabId);
+    const g = grantFor(tab.id);
+    if (!g) return recordingOff(tab.id, "The console");
+    let buf, total;
+    if (g.backend === "dom") {
+      const r = await inject(at(tab), (f) => window[Symbol.for("remora.diag")]?.console(f) ?? null, [{ onlyErrors, pattern, limit }], "MAIN");
+      if (!r) return "Recording is on, but this page hasn't loaded the recorder yet (it starts as the page loads). Try again in a moment.";
+      ({ list: buf, total } = r);
+      if (clear) await inject(at(tab), () => window[Symbol.for("remora.diag")]?.clear("console"), [], "MAIN");
     } else {
-      const tab = await controlledTab(tabId);
       buf = consoleBuf.get(tab.id) || [];
+      if (onlyErrors) buf = buf.filter((e) => e.level === "error");
+      if (pattern) buf = buf.filter((e) => e.text.includes(pattern));
+      total = buf.length;
+      buf = buf.slice(-limit);
       if (clear) consoleBuf.set(tab.id, []);
     }
-    if (onlyErrors) buf = buf.filter((e) => e.level === "error");
-    if (pattern) buf = buf.filter((e) => e.text.includes(pattern));
-    const out = buf.slice(-limit);
-    if (!out.length) return "No console messages captured yet (capture starts when the bridge first attaches to the tab).";
-    return (buf.length > out.length ? `last ${out.length} of ${buf.length}\n` : "") +
-      out.map((e) => `[${e.level}] ${clip(e.text, 300)}${e.url && e.level === "error" ? ` @ ${shortUrl(e.url)}` : ""}`).join("\n");
+    if (!buf.length) return "No console messages since recording began.";
+    return (total > buf.length ? `last ${buf.length} of ${total}\n` : "") +
+      buf.map((e) => `[${e.level}] ${clip(e.text, 300)}${e.url && e.level === "error" ? ` @ ${shortUrl(e.url)}` : ""}`).join("\n");
   },
 
-  // Requests the page made: [id] METHOD status type size time url. id: one response body.
-  async network({ tabId, filter, onlyErrors, types, limit = 40, clear, id, driver }) {
-    const d = await pickDriver(driver);
-    const tab = d === "dom" ? await scriptableTab(tabId) : await controlledTab(tabId);
+  // Requests the page made: [id] METHOD status type size time url. id: one response body (if the user
+  // chose to keep bodies).
+  async network({ tabId, filter, onlyErrors, types, limit = 40, clear, id }) {
+    const tab = await scriptableTab(tabId);
+    const g = grantFor(tab.id);
+    if (!g) return recordingOff(tab.id, "Network traffic");
+    const noBodies = "Response bodies aren't part of this recording. The user can restart it in the Remora popup with \"Also keep response bodies\".";
+    const typeList = types ? String(types).split(/[,\s]+/).filter(Boolean) : null;
     if (id != null) {
-      if (d === "dom" || String(id).startsWith("p")) {
-        const e = (await inject(at(tab), readNetwork, [false], "MAIN"))?.find((x) => x.id === String(id));
+      if (!g.bodies) return noBodies;
+      if (g.backend === "dom") {
+        const e = await inject(at(tab), (x) => window[Symbol.for("remora.diag")]?.body(x) ?? null, [String(id)], "MAIN");
         if (!e) throw new Error(`No request ${id}; call network again`);
-        if (e.body == null) return `${e.method} ${e.status ?? ""} ${e.url}\n(no body kept: only text responses up to 20 kB from fetch/XHR)`;
-        return `${e.method} ${e.status} ${e.url} (${e.mime || "?"})\n${clip(e.body, 8000)}`;
+        if (e.body == null) return `${e.method} ${e.status ?? ""} ${e.url}\n(no body kept: only text responses from fetch/XHR, up to 20 kB each${e.dropped ? "; this one was dropped to stay under 1 MB" : ""})`;
+        return `${e.method} ${e.status} ${e.url} (${e.mime || "?"})${e.truncated ? " [first 20 kB]" : ""}\n${clip(e.body, 8000)}`;
       }
       const e = netBuf.get(tab.id)?.get(String(id));
       const r = await cdp(tab.id, "Network.getResponseBody", { requestId: String(id) }).catch((err) => ({ err: err.message }));
+      if (r.err && /evicted/i.test(r.err)) return `${e ? `${e.method} ${e.status ?? ""} ${e.url}
+` : ""}(the browser didn't keep this body: it keeps at most 2 MB per response and 10 MB per tab)`;
       if (r.err) throw new Error(`No body for ${id}: ${r.err}`);
       const body = r.base64Encoded ? `(binary, ${kb(Math.round(r.body.length * 0.75))})` : clip(r.body, 8000);
       return `${e ? `${e.method} ${e.status ?? ""} ${e.url} (${e.mime || "?"})\n` : ""}${body}`;
     }
-    let list;
-    if (d === "dom") {
-      list = await inject(at(tab), readNetwork, [!!clear], "MAIN");
-      if (list == null) return "No network capture on this page yet. It starts with the next page load (reload the tab to start it now).";
+    let list, total;
+    if (g.backend === "dom") {
+      const r = await inject(at(tab), (f) => window[Symbol.for("remora.diag")]?.requests(f) ?? null, [{ filter, onlyErrors, types: typeList, limit }], "MAIN");
+      if (!r) return "Recording is on, but this page hasn't loaded the recorder yet (it starts as the page loads). Try again in a moment.";
+      ({ list, total } = r);
+      if (clear) await inject(at(tab), () => window[Symbol.for("remora.diag")]?.clear("network"), [], "MAIN");
     } else {
       list = [...(netBuf.get(tab.id)?.values() || [])];
+      if (filter) list = list.filter((e) => e.url.includes(filter));
+      if (typeList) list = list.filter((e) => typeList.includes(e.type));
+      if (onlyErrors) list = list.filter((e) => e.failed || e.status >= 400);
+      total = list.length;
+      list = list.slice(-limit);
       if (clear) netBuf.set(tab.id, new Map());
     }
-    if (filter) list = list.filter((e) => e.url.includes(filter));
-    if (types) { const want = String(types).split(/[,\s]+/); list = list.filter((e) => want.includes(e.type)); }
-    if (onlyErrors) list = list.filter((e) => e.failed || e.status >= 400);
-    const out = list.slice(-limit);
-    if (!out.length) return list.length ? "No requests match." : `No requests captured yet${d === "cdp" ? " (capture starts when Remora first attaches to the tab: reload it to see its loading requests)" : ""}.`;
-    return (list.length > out.length ? `last ${out.length} of ${list.length}\n` : "") + out.map((e) =>
+    if (!list.length) return total ? "No requests match." : "No requests since recording began.";
+    return (total > list.length ? `last ${list.length} of ${total}\n` : "") + list.map((e) =>
       `[${e.id}] ${e.method} ${e.failed ? "FAILED " + clip(e.failed, 60) : e.status ?? "…"} ${e.type || ""} ${kb(e.size)} ${e.ms != null ? e.ms + "ms" : ""} ${shortUrl(e.url)}`.replace(/ +/g, " ")).join("\n");
   },
 

@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, networkSuite, sensitiveSuite } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, harness } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -38,9 +38,10 @@ function bidiConnect(url) {
   return new Promise((resolve, reject) => {
     const s = new WebSocket(url);
     let id = 0;
-    const pending = new Map();
+    const pending = new Map(), listeners = new Set();
     s.on("message", (raw) => {
       const m = JSON.parse(raw);
+      if (m.type === "event") { for (const fn of listeners) fn(m); return; }
       if (m.id == null || !pending.has(m.id)) return;
       const p = pending.get(m.id); pending.delete(m.id);
       m.type === "error" ? p.reject(new Error(`${m.error}: ${m.message}`)) : p.resolve(m.result);
@@ -50,6 +51,7 @@ function bidiConnect(url) {
         const n = ++id; pending.set(n, { resolve: res, reject: rej });
         s.send(JSON.stringify({ id: n, method, params }));
       }),
+      onEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
       close: () => s.close(),
     }));
     s.on("error", reject);
@@ -77,7 +79,8 @@ try {
   }
   check("Firefox starts with WebDriver BiDi", !!bidi);
   if (!bidi) throw new Error("Firefox remote agent not reachable");
-  await bidi.send("session.new", { capabilities: {} });
+  // "ignore": real dialogs stay open for the test to answer as a user would (the default dismisses them).
+  await bidi.send("session.new", { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: "ignore" } } } });
 
   const inst = await bidi.send("webExtension.install", { extensionData: { type: "path", path: DIST } });
   check("dist/firefox installs as a temporary add-on", inst.extension === ADDON_ID, inst.extension);
@@ -122,11 +125,52 @@ try {
   check("Firefox extension connects to bridge", status.extensionConnected && status.extension?.browser === "firefox",
     `${status.extension?.browser} ${status.extension?.userAgent?.match(/Firefox\/[\d.]+/)?.[0]} drivers=${status.extension?.drivers}${bgState}`);
 
+  // --- the harness: recording through the popup's own message, and a "user" who answers real dialogs
+  // through WebDriver BiDi (Firefox's automation, not Remora).
+  const OLD_HOOK = execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8" });
+  await bidi.send("session.subscribe", { events: ["browsingContext.userPromptOpened"] });
+  const contextOf = async (tabId) => {
+    const url = await popupEval(`browser.tabs.get(${tabId}).then((t) => t.url)`);
+    const { contexts } = await bidi.send("browsingContext.getTree", {});
+    return contexts.find((c) => c.url === url)?.context;
+  };
+  const inPage = async (context, expression) => (await bidi.send("script.evaluate", { expression, target: { context }, awaitPromise: false })).result?.value;
+  const message = (m) => popupEval(`browser.runtime.sendMessage(${JSON.stringify(m)}).then((r) => JSON.stringify(r ?? null))`);
+  const waitConnected = async (want) => {
+    for (let i = 0; i < 40; i++) {
+      const st = JSON.parse(textOf(await call(hub, "status")));
+      if (st.extensionConnected === want) return;
+      await sleep(250);
+    }
+  };
+  Object.assign(harness, {
+    grant: (tabId, o) => message({ type: "diag", action: "start", tabId, ...o }),
+    stop: (tabId) => message({ type: "diag", action: "stop", tabId }),
+    user: {
+      async answer(tabId, selector, accept) {
+        const context = await contextOf(tabId);
+        let opened = null;
+        const off = bidi.onEvent((m) => { if (m.method === "browsingContext.userPromptOpened" && m.params.context === context) opened = m.params; });
+        await inPage(context, `setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click(), 0); 1`);
+        for (let i = 0; i < 30 && !opened; i++) await sleep(100);
+        off();
+        if (opened) await bidi.send("browsingContext.handleUserPrompt", { context, accept });
+        await sleep(250);
+        return { native: !!opened, ans: await inPage(context, "document.getElementById('ans').textContent") };
+      },
+      disconnect: async () => { await message({ type: "setEnabled", enabled: false }); await waitConnected(false); },
+      reconnect: async () => { await message({ type: "setEnabled", enabled: true }); await waitConnected(true); },
+      plantOldHook: async (tabId) => inPage(await contextOf(tabId), OLD_HOOK),
+      retireOldHook: () => message({ type: "retireOldHook" }),
+    },
+  });
+
   await dialogSuite(hub, WEB_PORT, "dom", "firefox");
   await frameSuite(hub, WEB_PORT, "firefox");
   await uploadDragSuite(hub, WEB_PORT, "firefox");
-  await networkSuite(hub, WEB_PORT, "firefox");
+  await diagSuite(hub, WEB_PORT, "firefox", { backend: "dom" });
   await sensitiveSuite(hub, WEB_PORT, "firefox");
+  await nativeDialogSuite(hub, WEB_PORT, "firefox", { oldHook: true });
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);

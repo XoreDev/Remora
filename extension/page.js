@@ -513,3 +513,106 @@ export function hitCheck(ref, x, y) {
   ).replace(/\s+/g, " ").trim().slice(0, 100);
   return first(wantName) === first(nowName) ? { ok: true } : { ok: false, why: `it now shows "${nowName.slice(0, 40)}"` };
 }
+
+// ---------------------------------------------------------------- dialogs, action-scoped (dom driver)
+// Without a debugger nothing can answer a real alert/confirm/prompt, and an open one freezes the page.
+// So while one of Remora's own actions runs in this document (and only then), they're answered here:
+// alert OK, confirm/prompt Cancel unless the action passed dialog:"accept". Outside an action the page's
+// own functions run, so the user gets the real dialog. These run in the page's main world.
+//   dialogArm(token, answer, ms)  an action starts; it expires on its own after ms
+//   dialogDisarm(token)           it ended; returns the dialogs it saw (idempotent)
+//   dialogDisarmAll()             Disconnect / takeover: no action is running any more
+// Nested actions arm with their own tokens: the newest explicit answer wins, each sees every dialog.
+// Wrappers go in when the first action arms and come out when the last one ends, unless the page wrapped
+// them since; then ours stay in the chain and just pass through.
+export function dialogArm(token, answer, ms) {
+  const K = Symbol.for("remora.dialogs");
+  let g = window[K];
+  if (!g) {
+    g = { arms: [], nat: {}, ours: {}, installed: {} };
+    Object.defineProperty(window, K, { value: g });
+    const live = () => { const now = Date.now(); g.arms = g.arms.filter((a) => a.until > now); return g.arms; };
+    const pick = (arms) => { for (let i = arms.length - 1; i >= 0; i--) if (arms[i].answer) return arms[i].answer; return null; };
+    const note = (arms, type, message, answered) => {
+      for (const a of arms) { a.seen.push({ type, message: String(message ?? "").slice(0, 500), answered }); if (a.seen.length > 20) a.seen.shift(); }
+    };
+    g.ours.alert = function alert(message) {
+      const arms = live();
+      if (!arms.length) return g.nat.alert.apply(window, arguments);
+      note(arms, "alert", message, "OK");
+    };
+    g.ours.confirm = function confirm(message) {
+      const arms = live();
+      if (!arms.length) return g.nat.confirm.apply(window, arguments);
+      const ok = pick(arms)?.accept === true;
+      note(arms, "confirm", message, ok ? "OK" : "Cancel");
+      return ok;
+    };
+    g.ours.prompt = function prompt(message, def) {
+      const arms = live();
+      if (!arms.length) return g.nat.prompt.apply(window, arguments);
+      const ok = pick(arms)?.accept === true;
+      note(arms, "prompt", message, ok ? "OK" : "Cancel"); // the answer itself is never repeated back
+      return ok ? String(def ?? "") : null;
+    };
+  }
+  for (const k of ["alert", "confirm", "prompt"]) {
+    if (g.installed[k]) continue; // ours is in place, or the page wrapped it: still in the chain
+    g.nat[k] = window[k];
+    window[k] = g.ours[k];
+    g.installed[k] = true;
+  }
+  g.arms = g.arms.filter((a) => a.token !== token);
+  g.arms.push({ token, answer: answer || null, until: Date.now() + (ms || 60_000), seen: [] });
+  return true;
+}
+
+export function dialogDisarm(token) {
+  const g = window[Symbol.for("remora.dialogs")];
+  if (!g) return [];
+  const mine = g.arms.find((a) => a.token === token);
+  g.arms = g.arms.filter((a) => a.token !== token && a.until > Date.now());
+  if (!g.arms.length) {
+    for (const k of ["alert", "confirm", "prompt"]) {
+      if (g.installed[k] && window[k] === g.ours[k]) { window[k] = g.nat[k]; g.installed[k] = false; }
+    }
+  }
+  return mine ? mine.seen : [];
+}
+
+export function dialogDisarmAll() {
+  const g = window[Symbol.for("remora.dialogs")];
+  if (!g) return 0;
+  const n = g.arms.length;
+  g.arms = [];
+  for (const k of ["alert", "confirm", "prompt"]) {
+    if (g.installed[k] && window[k] === g.ours[k]) { window[k] = g.nat[k]; g.installed[k] = false; }
+  }
+  return n;
+}
+
+// Remora 0.3.0's page hook (registered in every page) replaced alert/confirm/prompt for good, answering
+// them itself even when nobody used Remora. In pages that still run it, put the real ones back: the
+// originals are gone from this window, so take them from a fresh same-origin frame (kept, hidden, because
+// its functions stop working once it's removed). Returns whether it changed anything.
+export function restoreDialogs() {
+  const OLD = Symbol.for("remora.dialog");
+  const old = window[OLD];
+  if (!old || old.restored) return false;
+  const f = document.createElement("iframe");
+  f.style.display = "none";
+  f.setAttribute("aria-hidden", "true");
+  f.setAttribute("data-remora", "native-dialogs");
+  (document.body || document.documentElement).appendChild(f);
+  const w = f.contentWindow;
+  if (!w) return false;
+  for (const k of ["alert", "confirm", "prompt"]) {
+    const native = w[k];
+    // Only replace what the old hook put there (a page could have wrapped it since).
+    if (typeof native === "function" && /state\.answer|note\(/.test(String(window[k]))) {
+      window[k] = function () { return native.apply(window, arguments); };
+    }
+  }
+  try { old.restored = true; } catch {}
+  return true;
+}

@@ -14,8 +14,16 @@ never receive any data from it.
 ## What Remora handles, and where it goes
 
 When your AI app asks it to, the extension reads what's needed to do the task: the open tabs' titles and addresses,
-the text and controls of a page, screenshots of the visible page, console messages, the page's network requests,
-and the result of actions like clicks and typing.
+the text and controls of a page, screenshots of the visible page, and the result of actions like clicks and typing.
+
+A page's **console messages and network requests are not recorded** unless you turn recording on for that tab in
+the popup ("Record this tab"), for 5 minutes, 15 minutes or an hour. Your AI app can't turn it on, and asking while
+it's off records nothing. Response bodies are kept only if you also tick "Also keep response bodies". Recording ends
+when the time is up, when you press Stop, when you press Disconnect, when another browser takes over the
+connection, and when the tab closes.
+
+Remora answers a page's pop-ups (alert, confirm, prompt) only while one of its own actions runs in that page and
+asked to. At any other time the page's real pop-up appears and your answer is the one the page gets.
 
 Values of password, one-time-code and payment-card fields are never sent in page reads, searches, change reports
 or action receipts (README, "Passwords, codes and card numbers", lists exactly which outputs). Screenshots and
@@ -35,8 +43,10 @@ AI model provider) is covered by that app's own privacy policy, not this one. Di
   (connect automatically, input method, tab grouping, theme).
 - In the `.remora` folder in your home directory: the keys, the list of extensions you approved, and the bridge's
   log file (connection events, no page content).
-- In memory while the browser runs: the last console messages and network requests of tabs Remora controls, so the
-  AI app can ask for them. They're gone when the tab closes or the browser restarts.
+- Only while you record a tab: its console messages (up to 500, 2,000 characters each) and network requests (up to
+  300; response bodies only if you chose them, text only, up to 20 kB each and 1 MB in all). In Chromium browsers
+  they're held by the extension; in Firefox and Safari, in that page's own memory. They're deleted when recording
+  ends. Clearing them never touches the site's own performance records.
 
 Removing the extension deletes its browser storage. Deleting the `.remora` folder removes the rest.
 
@@ -54,7 +64,7 @@ All used only for requests from your connected AI app:
 | Access to all websites | You decide which sites your AI works on, so Remora can't know them in advance. |
 | `tabs` | List, open, switch and close tabs; read their titles and addresses. |
 | `scripting` | Read a page's content and controls; click, type and fill forms in it. |
-| `debugger` (Chromium) | Clicks and key presses that behave like a real user's; answers page pop-ups; console and network activity. Attached only to tabs the AI works on. |
+| `debugger` (Chromium) | Clicks and key presses that behave like a real user's; answers a page pop-up when the AI's own action asks it to; console and network activity only for a tab you record. Attached only to tabs the AI works on. |
 | `storage` | The pairing key, port and settings. |
 | `alarms` | Reconnect to the bridge if it restarts. |
 | `tabGroups` (Chromium) | Put the AI's tabs in a "Remora" group. |

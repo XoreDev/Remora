@@ -115,6 +115,45 @@ $("toggle").onclick = async () => {
   await api.runtime.sendMessage({ type: "setEnabled", enabled });
 };
 
+// Console and network recording: only for the tab the user picks here, only for the time they pick.
+// (?tab=<id> picks the tab when this page is opened as a tab, e.g. by tests.)
+let diagTab = null;
+async function loadDiagTab() {
+  const want = Number(new URLSearchParams(location.search).get("tab"));
+  if (want) return api.tabs.get(want).catch(() => null);
+  const [t] = await api.tabs.query({ active: true, currentWindow: true });
+  return t || null;
+}
+const minutesLeft = (until) => Math.max(1, Math.ceil((until - Date.now()) / 60_000));
+async function renderDiag() {
+  diagTab = diagTab || (await loadDiagTab());
+  const usable = diagTab && /^(https?|file):/.test(diagTab.url || "");
+  const st = usable ? await api.runtime.sendMessage({ type: "diag", action: "get", tabId: diagTab.id }).catch(() => null) : null;
+  const on = !!st?.on;
+  $("diagStart").hidden = $("diagBodiesRow").hidden = !usable || on;
+  $("diagOff").hidden = !on;
+  $("diagState").className = on ? "on" : "";
+  $("diagState").textContent = !usable ? "Open this popup from the web page you want to record."
+    : on ? `Recording this tab: ${minutesLeft(st.until)} min left${st.bodies ? ", with response bodies" : ""}.`
+    : "Off for this tab.";
+}
+$("diagOn").onclick = async () => {
+  if (!diagTab) return;
+  const r = await api.runtime.sendMessage({
+    type: "diag", action: "start", tabId: diagTab.id,
+    minutes: Number($("diagMinutes").value) || 15, bodies: $("diagBodies").checked,
+  }).catch((e) => ({ error: e.message }));
+  if (r?.error) $("diagState").textContent = r.error;
+  else renderDiag();
+};
+$("diagOff").onclick = async () => {
+  if (!diagTab) return;
+  await api.runtime.sendMessage({ type: "diag", action: "stop", tabId: diagTab.id }).catch(() => {});
+  renderDiag();
+};
+renderDiag();
+setInterval(renderDiag, 5000);
+
 $("save").onclick = async () => {
   await api.storage.local.set({
     token: $("token").value.trim(),

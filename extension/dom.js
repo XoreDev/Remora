@@ -445,12 +445,6 @@ export async function runUserCode(code) {
   }
 }
 
-// Main world: reads the buffer kept by console-hook.js.
-export function readConsole(clear) {
-  const g = window[Symbol.for("remora.console")];
-  return g ? g.dump(clear) : null;
-}
-
 export function viewportInfo() {
   return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1, scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight };
 }
@@ -559,9 +553,4 @@ export async function dragDom(fromRef, toRef, x, y) {
   for (let i = 1; i <= steps; i++) { const p = lerp(i); ptr("pointermove", under(p), p, 1); await tick(); }
   ptr("pointerup", under(b), b, 0);
   return { ok: true, how: "pointer events" };
-}
-
-export function readNetwork(clear) {
-  const g = window[Symbol.for("remora.network")];
-  return g ? g.dump(clear) : null;
 }
