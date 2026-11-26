@@ -156,18 +156,20 @@ restarts. Otherwise, the temporary add-on:
 
 Safari turns unsigned extensions off at every launch: step 3's Allow Unsigned Extensions comes back each time.
 
-## 8. Pair (USER, one click)
+## 8. Pair (USER clicks, you approve)
 
 On first install the extension opens its setup page in a new tab. If it didn't, they click the toolbar icon.
 
-They click **Get token**. The status turns **Connected**.
+They click **Get token**. The popup shows **Waiting for approval** with a 6-digit code: every extension needs the
+user's approval, the first one too. Ask the user to read you the code in Remora's popup, run
+`node <BRIDGE>/setup/pair.mjs` and check the same code is listed, and only if they match run
+`node <BRIDGE>/setup/pair.mjs approve <code>`. The status turns **Connected**. Never approve a code the user didn't
+read to you from Remora's popup: another extension may be asking. If the user says no, `deny <code>`.
 
 - **Waiting for bridge** or **The bridge didn't answer**: the bridge from step 5 isn't running. Start it again.
 - **Wrong token**: the keys in `~/.remora` changed. Click **Get token** again.
-- **Waiting for approval** with a 6-digit code: another extension was approved before (an earlier install, another
-  browser or profile). Ask the user to read you the code in Remora's popup, check it against
-  `node <BRIDGE>/setup/pair.mjs`, and only if they match run `node <BRIDGE>/setup/pair.mjs approve <code>`. Never
-  approve a code the user didn't read to you from Remora's popup: another extension may be asking.
+- **The list of approved browsers ... is damaged**: `node <BRIDGE>/setup/pair.mjs` prints what's wrong with
+  `~/.remora/paired.json`. Tell the user; with their OK, delete that file and pair again (this step).
 
 ## 9. Check it works
 

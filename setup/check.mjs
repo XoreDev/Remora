@@ -41,7 +41,9 @@ sock.on("message", (raw) => {
     bridge: `running (pid ${s.hub?.pid}${s.hub?.alwaysOn ? ", always-on" : ""})`,
     browser: s.extensionConnected ? `${e.browser} ${e.userAgent?.match(/(OPR|Edg|Firefox|Chrome|Version)\/[\d.]+/g)?.join(" ") || ""}`.trim() : null,
     extensionVersion: e?.version ?? null,
-    pairedBefore: (s.pairedExtensions || []).map((p) => `${p.browser} (${p.origin.split("://")[0]})`),
+    pairedBefore: (s.pairedExtensions || []).filter((p) => p.approved !== false).map((p) => `${p.browser} (${p.origin.split("://")[0]})`),
+    ...(s.pairingProblem ? { pairingProblem: s.pairingProblem } : {}),
+    ...(s.pairingRequests?.length ? { waitingForApproval: s.pairingRequests.map((q) => `code ${q.code} from ${q.browser}`) } : {}),
     ...(s.extensionConnected ? {} : { problem: "no browser extension connected", fix: "load the extension and press Get token (SETUP.md steps 7-8)" }),
   });
 });

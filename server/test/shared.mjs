@@ -3,6 +3,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import http from "node:http";
+import { WebSocket } from "ws";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,33 @@ fs.writeFileSync(path.join(BRIDGE_DIR, "token"), TOKEN);
 export const extToken = () => fs.readFileSync(path.join(BRIDGE_DIR, "extension-token"), "utf8").trim();
 export const cleanupKeys = () => fs.rmSync(BRIDGE_DIR, { recursive: true, force: true });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The bridge's pairing requests, and approving one (what setup/pair.mjs does), over a client connection.
+export function pairingCall(port, params) {
+  return new Promise((resolve, reject) => {
+    const s = new WebSocket(`ws://127.0.0.1:${port}`);
+    s.on("open", () => s.send(JSON.stringify({ type: "hello", role: "client", token: TOKEN })));
+    s.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.type === "welcome") return s.send(JSON.stringify({ id: 1, method: "__pairing", params }));
+      if (m.id === 1) { s.close(); resolve(m); }
+    });
+    s.on("error", reject);
+  });
+}
+// Waits for the extension at `origin` to ask, checks its code is the one `shownCode()` reads from its popup,
+// and approves it. Returns { code, shown }.
+export async function approveWhenAsked(port, origin, shownCode) {
+  let req;
+  for (let i = 0; i < 60 && !req; i++) {
+    req = (await pairingCall(port, { action: "list" })).result?.requests.find((q) => q.origin === origin);
+    if (!req) await sleep(200);
+  }
+  if (!req) return { code: null, shown: null };
+  const shown = await shownCode();
+  if (shown && shown.includes(req.code)) await pairingCall(port, { action: "approve", code: req.code });
+  return { code: req.code, shown };
+}
 
 export const results = { failures: 0 };
 export function check(name, ok, info = "") {

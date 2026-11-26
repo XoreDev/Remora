@@ -125,21 +125,20 @@ after each restart. (Firefox Developer Edition and Nightly can keep unsigned add
 
 Safari turns unsigned extensions off every time it starts, so step 3's Allow Unsigned Extensions comes back each time.
 
-## 5. Pair it (one click)
+## 5. Pair it
 
 The extension opens its setup page when you add it. If you closed it, click the Remora icon in the toolbar.
 
-Click **Get token**. The status should turn green: **Connected**.
-
-If it says **Waiting for approval** and shows a 6-digit code, Remora was approved before (an earlier install, or
-another browser). That's a safety check: another extension could ask for the same thing. In a terminal in the
-Remora folder run `node setup/pair.mjs`, check the code listed there is the one in the popup, then:
+Click **Get token**. It says **Waiting for approval** and shows a 6-digit code. That's a safety check: any extension
+in your browser could ask, so you approve Remora on your computer. In a terminal in the Remora folder run
+`node setup/pair.mjs`, check the code listed there is the one in the popup, then:
 
 ```
 node setup/pair.mjs approve <code>
 ```
 
-Or tell your AI app the code and ask it to approve it.
+Or tell your AI app the code and ask it to approve it. The status turns green: **Connected**. You do this once per
+browser (and again only if you remove the approval).
 
 ## 6. Try it
 

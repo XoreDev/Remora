@@ -16,6 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const chromium = process.env.OPERA_EXE || path.join(process.env.LOCALAPPDATA || "", "Programs", "Opera GX", "opera.exe");
 const suites = [
   { file: "handover.mjs", evidence: "bridge hub handover (Node only)", ready: true },
+  { file: "pairing.mjs", evidence: "pairing: approval list on a fake file system, bridge over its local socket (no browser)", ready: true },
   { file: "e2e-webkit.mjs", evidence: "WebKit page harness: the extension's page code in WebKit, not the Safari extension runtime",
     ready: !!process.env.PLAYWRIGHT_CORE, need: "PLAYWRIGHT_CORE" },
   { file: "e2e.mjs", evidence: `Chromium extension integration (${path.basename(chromium)})`, ready: fs.existsSync(chromium), need: "OPERA_EXE" },

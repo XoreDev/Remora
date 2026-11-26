@@ -18,6 +18,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { pairingStore } from "./pairing.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 // Code stamp: this file's modification time, which changes with every install or update.
@@ -94,29 +95,10 @@ const tokenOk = (t) => same(t, TOKEN);
 // hand into the popup's settings, works from anywhere: pasting it is the user's own approval.)
 const extensionOk = (t, origin) => same(t, TOKEN) || (same(t, EXT_TOKEN) && approved(origin));
 
-// paired.json: every extension origin that was given the key. Entries from before approvals existed
-// have no "approved" field and count as approved.
-function pairedList() {
-  try { return JSON.parse(fs.readFileSync(PAIRED_FILE, "utf8")); } catch { return []; }
-}
-const approved = (origin) => !!origin && pairedList().some((p) => p.origin === origin && p.approved !== false);
-function writePaired(list) {
-  fs.writeFileSync(PAIRED_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
-}
-function recordPairing(origin, browser) {
-  const paired = pairedList();
-  const now = new Date().toISOString();
-  const entry = paired.find((p) => p.origin === origin);
-  if (entry) Object.assign(entry, { browser, approved: true, lastPaired: now });
-  else paired.push({ origin, browser, approved: true, firstPaired: now, lastPaired: now });
-  writePaired(paired);
-}
-function forgetPairing(origin) {
-  const paired = pairedList();
-  const left = paired.filter((p) => p.origin !== origin);
-  writePaired(left);
-  return paired.length - left.length;
-}
+// paired.json: the extensions the user approved (states and atomic writes: pairing.mjs).
+const pairs = pairingStore(PAIRED_FILE);
+const approved = (origin) => pairs.approved(origin);
+const pairedList = () => pairs.read().list;
 
 // ---------------------------------------------------------------- bridge
 class Bridge {
@@ -284,10 +266,14 @@ class Bridge {
             return sock.close(4004, "pairing is only for browser extensions");
           }
           const browser = String(msg.browser || "unknown").slice(0, 40);
-          // The very first extension is trusted on first use, so setup stays one click. After that,
-          // a new extension (which could be any other extension in the browser) waits for the user.
-          const anyApproved = pairedList().some((p) => p.approved !== false);
-          if (approved(origin) || !anyApproved) return this.#grantPairing(sock, origin, browser);
+          // Every extension the user hasn't approved yet waits for their approval, the very first one too:
+          // any extension in the browser can ask, and only the user can tell Remora's popup from another's.
+          const file = pairs.status();
+          if (file.state === "corrupt") {
+            log(`refused pairing from ${origin}: ${file.problem}`);
+            return sock.close(4008, "pairing list damaged");
+          }
+          if (approved(origin)) return this.#grantPairing(sock, origin, browser);
           return this.#askApproval(sock, origin, browser);
         }
         if (msg.type !== "hello") {
@@ -297,7 +283,8 @@ class Bridge {
         role = msg.role;
         const ok = role === "extension" ? extensionOk(msg.token, origin) : tokenOk(msg.token);
         if (!ok) {
-          log(`refused ${role} ${origin || ""}: wrong token`);
+          const file = role === "extension" ? pairs.status() : {};
+          log(`refused ${role} ${origin || ""}: ${file.problem || "wrong token"}`);
           return sock.close(4001, "bad token");
         }
         clearTimeout(helloTimer);
@@ -333,7 +320,7 @@ class Bridge {
   }
 
   #grantPairing(sock, origin, browser) {
-    recordPairing(origin, browser);
+    pairs.approve(origin, browser);
     log(`paired extension ${origin} (${browser})`);
     sock.send(JSON.stringify({ type: "paired", token: EXT_TOKEN }));
     sock.close(1000, "paired");
@@ -370,6 +357,7 @@ class Bridge {
       const r = this.pairRequests.get(String(code ?? ""));
       if (!r) throw new Error(`No pairing request with code ${code}. Press Get token in the extension again; codes expire after 10 minutes.`);
       if (action === "deny") {
+        pairs.deny(r.origin, r.browser);
         this.#endRequest(String(code), 4005, "pairing denied");
         log(`denied pairing for ${r.origin}`);
         return { denied: r.origin };
@@ -380,12 +368,12 @@ class Bridge {
     }
     if (action === "forget") {
       if (!origin) throw new Error("forget needs origin");
-      const n = forgetPairing(origin);
+      const n = pairs.forget(origin);
       if (this.ext && this.extOrigin === origin) this.ext.close(4001, "pairing removed");
       log(`removed pairing for ${origin}`);
       return { forgotten: n ? origin : null };
     }
-    return { requests: this.#requestList(), paired: pairedList() };
+    return { requests: this.#requestList(), paired: pairedList(), file: pairs.status() };
   }
 
   #requestList() {
@@ -436,6 +424,7 @@ class Bridge {
   #localStatus() {
     return {
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      ...(pairs.status().problem ? { pairingProblem: pairs.status().problem } : {}),
       ...(this.pairRequests.size ? {
         pairingRequests: this.#requestList(),
         pairingHelp: "An extension asks to pair. Ask the user whether Remora's popup shows this code; only if they confirm, " +

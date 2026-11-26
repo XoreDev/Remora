@@ -39,11 +39,15 @@ sock.on("message", (raw) => {
   else if (action === "deny") console.log(`Denied ${r.denied}.`);
   else if (action === "forget") console.log(r.forgotten ? `Removed ${r.forgotten}.` : `No approved extension ${arg}.`);
   else {
+    if (r.file?.problem) console.log("Problem: " + r.file.problem + "\n");
     console.log(r.requests.length ? "Waiting for approval:" : "No extension is waiting for approval.");
     for (const q of r.requests) console.log(`  code ${q.code}  ${q.browser}  ${q.origin}  (asked ${q.waitingS}s ago)`);
     const ok = r.paired.filter((p) => p.approved !== false);
     console.log(ok.length ? "Approved:" : "No approved extensions yet.");
     for (const p of ok) console.log(`  ${p.browser}  ${p.origin}  (last paired ${p.lastPaired})`);
+    const no = r.paired.filter((p) => p.approved === false);
+    if (no.length) console.log("Denied (asking again gives a new code):");
+    for (const p of no) console.log(`  ${p.browser}  ${p.origin}  (denied ${p.deniedAt})`);
   }
   process.exit(0);
 });

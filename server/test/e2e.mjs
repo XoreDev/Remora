@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -110,6 +110,9 @@ try {
   check("popup offers Get token while no token is set", (await popupEval("String(document.getElementById('pair').hidden)")) === "false");
 
   await popupEval("document.getElementById('pair').click()");
+  // No trust on first use: even the first extension waits until the user approves the code its popup shows.
+  const first = await approveWhenAsked(PORT, extOrigin, () => popupEval("document.getElementById('detail').textContent"));
+  check("the first extension waits for approval too, and its popup shows the same code", !!first.code && first.shown?.includes(first.code), `code ${first.code}: ${first.shown}`);
   let status;
   for (let i = 0; i < 30; i++) {
     status = JSON.parse(textOf(await call(hub, "status")));

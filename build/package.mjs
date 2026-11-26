@@ -27,7 +27,7 @@ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =
 const INCLUDE = [
   "README.md", "SETUP.md", "PRIVACY.md", "docs/manual-setup.md", "docs/releasing.md", "docs/themes.png",
   "extension", "dist/firefox", "dist/safari", "build/build.mjs", "setup",
-  "server/index.mjs", "server/package.json", "server/pnpm-lock.yaml",
+  "server/index.mjs", "server/pairing.mjs", "server/package.json", "server/pnpm-lock.yaml",
 ];
 const SKIP = (rel) => /(^|\/)remora\.svg$/.test(rel); // the icons' source; browsers use the PNGs
 const FIREFOX = process.argv[2] === "firefox";

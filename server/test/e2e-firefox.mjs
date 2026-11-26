@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, harness, approveWhenAsked } from "./shared.mjs";
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -106,6 +106,8 @@ try {
   check("setup page offers Get token while no token is set", pairShown === "false", `pair hidden: ${pairShown}`);
 
   await popupEval("document.getElementById('pair').click()");
+  const first = await approveWhenAsked(PORT, `moz-extension://${ADDON_UUID}`, () => popupEval("document.getElementById('detail').textContent"));
+  check("the first extension waits for approval too, and its setup page shows the same code", !!first.code && first.shown?.includes(first.code), `code ${first.code}: ${first.shown}`);
   let status;
   for (let i = 0; i < 40; i++) {
     status = JSON.parse(textOf(await call(hub, "status")));

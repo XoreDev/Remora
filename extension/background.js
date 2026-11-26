@@ -231,6 +231,7 @@ async function pairOnce() {
         4005: "Pairing was denied on this computer.",
         4006: "Not approved within 10 minutes. Press Get token to ask again.",
         4007: "A newer request replaced this one.",
+        4008: "The list of approved browsers on this computer is damaged. Run \"node setup/pair.mjs\" in the Remora folder: it says how to fix it.",
       }[ev.code] || (state.status === "approval" ? "The request ended before it was approved. Press Get token to ask again."
         : "Couldn't reach the bridge on this computer. Start your AI tool (or the bridge) and try again.")));
     };

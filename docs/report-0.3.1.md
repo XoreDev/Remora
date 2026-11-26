@@ -59,6 +59,13 @@ test `screenshotFocusSuite` (Chromium debugger and page capture, Firefox).
 owner's); `tabs list` tells them apart; action reports list only tabs the action's page opened. Fixed with it: an
 agent tab lost its owner after the user closed the Remora tab group. Roadmap item 2; test `ownershipSuite`.
 
+## Also in 0.3.1: every pairing needs your approval
+
+The first extension is no longer trusted automatically: you approve the code its popup shows
+(`node setup/pair.mjs approve <code>`, or your AI agent does after you read it the code). A damaged `paired.json` is
+never treated as empty; pairing is refused with instructions. Approvals are written atomically; earlier approvals
+keep working. Roadmap item 3; tests `test/pairing.mjs` and the browser suites.
+
 ## Commands and results (2026-11-26, this machine)
 
 | Command | Result | Evidence type |

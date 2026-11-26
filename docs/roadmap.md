@@ -5,7 +5,7 @@ opt-in recording). Each item says what's there now (with the code it's in), what
 "Source finding" = read in the code; "fixture" = shown by a local test page; "shipping browser" = seen in a real
 installed browser profile.
 
-## Now: the next repairs, in order (1 and 2 are done)
+## Now: the next repairs, in order (1, 2 and 3 are done)
 
 ### 1. Screenshots of the wrong tab: done (0.3.1)
 
@@ -24,19 +24,14 @@ the way: after the user closed the "Remora" tab group, the next agent tab lost i
 Tested by `ownershipSuite`: two sessions, the user, a 0.3.0 entry, a tab opened by the user during an action,
 and a popup the page itself opens (Chromium).
 
-### 3. First pairing and recovery
+### 3. First pairing and recovery: done (0.3.1)
 
-- **Now (source finding):** `server/index.mjs`: the first extension to ask is approved without asking
-  (`anyApproved`, line 286). `pairedList()` (line 96) returns `[]` when `paired.json` is unreadable, which looks
-  like "nobody approved yet", so the next extension to ask is trusted on first use again. `writePaired()` writes
-  the file in place (a crash mid-write leaves it corrupt).
-- **Done when:** every pairing, the first included, needs a local approval (`setup/pair.mjs approve <code>`, which
-  the automated setup can run after the user confirms the code in the popup). `paired.json` states are told apart:
-  absent, corrupt (refuse and say how to repair; never treat as empty), denied, pending, approved. Writes go to a
-  temporary file and are renamed into place. Existing approved entries keep working; the release notes explain
-  the one-time change.
-- **Test:** unit tests with a fake file system and a fake socket: absent / corrupt / approved / denied / pending,
-  interrupted write, and the migration of an existing file.
+No trust on first use: every extension, the first too, waits for the user's approval of the code its popup shows.
+`server/pairing.mjs` keeps `paired.json` apart from the bridge with distinct states (absent, ok, damaged; per
+extension approved, denied, unknown), refuses to treat a damaged file as empty (pairing refused with close code 4008,
+the extension key not accepted, status and `setup/pair.mjs` say how to fix it, the file left untouched), and writes
+through a temporary file renamed into place. Entries from before approvals existed still count as approved.
+Tested by `test/pairing.mjs` (fake file system and the bridge over its local socket) and both browser suites.
 
 ### 4. Interrupted actions
 

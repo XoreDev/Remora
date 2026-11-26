@@ -47,11 +47,14 @@ both generated on first run and stored only in `~/.remora/`:
 The bridge only answers browser extensions: browsers attach the extension's identity (its `chrome-extension://` or
 `moz-extension://` origin) to the request, and web pages are refused outright.
 
-The first extension to pair is trusted, so setup stays one click. After that, any other extension that asks (it
-could be another extension in your browser, not Remora) gets a 6-digit code instead of the key, shown in Remora's
-popup, and waits until you approve it: `node setup/pair.mjs approve <code>`, or tell your AI agent the code. The
-extension key only works from an approved extension, so a copied key is useless elsewhere. `node setup/pair.mjs`
-lists approved extensions; `forget <origin>` removes one and cuts it off. Approvals live in `~/.remora/paired.json`.
+Every extension that asks, the very first one included (it could be another extension in your browser, not Remora),
+gets a 6-digit code instead of the key, shown in Remora's popup, and waits until you approve it on your computer:
+`node setup/pair.mjs approve <code>`, or read the code to your AI agent, which runs that for you. The extension key
+only works from an approved extension, so a copied key is useless elsewhere. `node setup/pair.mjs` lists approved,
+denied and waiting extensions; `forget <origin>` removes one and cuts it off. Approvals live in
+`~/.remora/paired.json`, written atomically. If that file is ever damaged, Remora doesn't treat it as empty (that
+would trust the next extension that asks): it refuses pairing and says how to fix it. Approvals from earlier versions
+keep working.
 To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
 
 ## Build
