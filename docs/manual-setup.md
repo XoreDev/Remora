@@ -16,7 +16,7 @@ About 10 minutes. You need:
 
 - Windows, macOS or Linux
 - [Node.js](https://nodejs.org) 20 or newer (check with `node --version`)
-- one of: Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Firefox 128+, or Safari 16.4+ (Mac with Xcode)
+- one of: Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Firefox 140+, or Safari 16.4+ (Mac with Xcode)
 
 In the commands below, replace `<BRIDGE>` with the full path of the Remora folder, for example
 `C:/Users/you/Remora` or `/Users/you/Remora`.

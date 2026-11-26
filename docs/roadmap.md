@@ -102,9 +102,6 @@ Feature 6 (limits) is small enough to ride along with either.
   `scenario.mjs` and `bench.mjs` measure before and after (bench numbers are estimates: characters / 4).
 - **Churning pages wait 700 ms after every action** (`settle` never sees 120 ms of quiet on a page that redraws
   every frame). A smarter quiet test (ignore nodes that change every frame) would save most of it.
-- **Firefox minimum version.** `web-ext lint` warns that `data_collection_permissions` needs Firefox 140 while the
-  manifest says 128. Firefox 128 ESR is out of support since 2025; raising `strict_min_version` to 140 silences it.
-  Owner decision.
 - **Recording from the very first line of a page** in Firefox/Safari: a recorded tab's next page gets the recorder
   when it starts loading, so a few milliseconds can be missed (Chromium's debugger catches everything). Would need
   `webNavigation.onCommitted` (a new permission) or a per-origin registered script while recording.

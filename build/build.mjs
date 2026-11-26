@@ -30,7 +30,7 @@ const targets = {
       content_security_policy: LOCAL_WS_CSP,
       // Firefox 140+ asks add-ons to declare data they send out. Remora sends nothing to its developer or
       // any third party: only to the bridge on the user's own computer (PRIVACY.md).
-      browser_specific_settings: { gecko: { id: "remora@xore.dev", strict_min_version: "128.0", data_collection_permissions: { required: ["none"] } } },
+      browser_specific_settings: { gecko: { id: "remora@xore.dev", strict_min_version: "140.0", data_collection_permissions: { required: ["none"] } } },
     };
   },
   safari: (m) => {

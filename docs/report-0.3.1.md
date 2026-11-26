@@ -55,8 +55,8 @@ Baseline: clean 0.3.0 at `7d1e4ee` (checked: `git status` clean, manifest/packag
 | `node test/handover.mjs` | 9 passed | bridge (Node) |
 | `node test/e2e-webkit.mjs` | 62 passed | WebKit page harness (not the Safari extension) |
 | `node test/e2e.mjs` | 237 passed | Chromium extension integration, Opera GX, cdp and dom |
-| `node test/e2e-firefox.mjs` | 112 passed | Playwright Firefox 161 integration (temporary add-on) |
-| `npx web-ext lint --source-dir dist/firefox` | 0 errors, 3 warnings | eval (javascript tool, known); `data_collection_permissions` needs Firefox 140 while min is 128 (pre-existing manifest) |
+| `node test/e2e-firefox.mjs` | 112 passed | Playwright Firefox 155 integration (temporary add-on) |
+| `npx web-ext lint --source-dir dist/firefox` | 0 errors, 2 warnings | eval (javascript tool, known); Firefox for Android needs 142 for `data_collection_permissions` (Android untested, left as is). Minimum desktop Firefox raised to 140 |
 | `node build/package.mjs` and `... firefox`, twice | identical SHA-256: `3acc97e1…f804f` (release, 58 files), `148bbc6f…34c95` (Firefox, 15 files) | reproducible builds |
 | Extracted release: `pnpm install --frozen-lockfile`, `--print-token`, `setup/check.mjs`, `browsers.mjs`, `pair.mjs`, daemon on a test port, temp keys | each step behaved as SETUP.md says | release smoke test |
 

@@ -11,7 +11,7 @@ MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:1734
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
 | Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Arc | `extension/` (or `dist/chromium`) | `cdp` (trusted), `dom` | Tested (Opera GX, both drivers) |
-| Firefox 128+ | `dist/firefox` | `dom` | Tested (Firefox 161) |
+| Firefox 140+ | `dist/firefox` | `dom` | Tested (Firefox 155, Playwright build) |
 | Safari (macOS) | `dist/safari` + Xcode wrapper | `dom` | Page side tested in WebKit 27.2; extension itself needs a Mac |
 
 Every tool works with every driver. `cdp` uses `chrome.debugger` for trusted input (`isTrusted === true`) and shows
