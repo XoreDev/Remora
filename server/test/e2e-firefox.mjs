@@ -7,8 +7,9 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, harness, approveWhenAsked } from "./shared.mjs";
 import { shareSuite } from "./share.mjs";
+const ONLY_DONE = new Error("REMORA_ONLY: done");
 
 const FIREFOX = process.env.FIREFOX_EXE;
 if (!FIREFOX || !fs.existsSync(FIREFOX)) { console.error("Set FIREFOX_EXE to firefox.exe"); process.exit(2); }
@@ -68,7 +69,7 @@ try {
   });
   let daemonLog = "";
   daemon.stderr.on("data", (d) => (daemonLog += d));
-  for (let i = 0; i < 20 && !daemonLog.includes("daemon hub listening"); i++) await sleep(250);
+  for (let i = 0; i < 60 && !daemonLog.includes("daemon hub listening"); i++) await sleep(250);
   check("daemon starts and owns the port", daemonLog.includes("daemon hub listening"));
   const hub = await mcpClient(PORT);
 
@@ -191,6 +192,11 @@ try {
     },
   });
 
+  // REMORA_ONLY=editor runs just the rich-editor checks: a quick run on a busy machine.
+  if (process.env.REMORA_ONLY === "editor") {
+    await editorSuite(hub, WEB_PORT, "firefox", { driver: "dom" });
+    throw ONLY_DONE;
+  }
   await dialogSuite(hub, WEB_PORT, "dom", "firefox");
   await frameSuite(hub, WEB_PORT, "firefox");
   await uploadDragSuite(hub, WEB_PORT, "firefox");
@@ -202,6 +208,7 @@ try {
   await setupCheckSuite(hub, PORT, "firefox", { drivers: ["dom"] });
   await pauseSuite(hub, WEB_PORT, "firefox");
   await shareSuite(hub, WEB_PORT, "firefox");
+  await editorSuite(hub, WEB_PORT, "firefox", { driver: "dom" });
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);
@@ -215,8 +222,8 @@ try {
   await call(hub, "tabs", { action: "close", tabId });
   await hub.close();
 } catch (e) {
-  results.failures++;
-  console.log("FAIL  exception:", e.message);
+  if (e !== ONLY_DONE) results.failures++;
+  if (e !== ONLY_DONE) console.log("FAIL  exception:", e.message);
 } finally {
   web.close();
   daemon?.kill();

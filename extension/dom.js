@@ -117,7 +117,16 @@ export function domInput(action, a) {
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
   }
 
+  // Rich editors (Slate in Discord, Lexical, Draft) change their own model only in beforeinput, which execCommand
+  // never fires: without this the text shows on screen but the editor thinks it's empty, so Enter sends nothing.
+  // A beforeinput the editor cancels is one it handled itself.
+  function editorTook(el, inputType, data = null) {
+    if (!el.isContentEditable) return false;
+    return !el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }));
+  }
+
   function insertText(el, text) {
+    if (editorTook(el, "insertText", text)) return true;
     if (document.execCommand("insertText", false, text)) return true;
     if (isField(el)) {
       try { el.setRangeText(text, el.selectionStart, el.selectionEnd, "end"); } catch { setNative(el, el.value + text); }
@@ -269,7 +278,11 @@ export function domInput(action, a) {
     switch (name) {
       case "Enter": {
         if (el.tagName === "TEXTAREA") return void insertText(el, "\n");
-        if (ce) { if (!document.execCommand(mk.shift ? "insertLineBreak" : "insertParagraph")) insertText(el, "\n"); return; }
+        if (ce) {
+          const how = mk.shift ? "insertLineBreak" : "insertParagraph";
+          if (!editorTook(el, how) && !document.execCommand(how)) insertText(el, "\n");
+          return;
+        }
         if (field && el.form) {
           const f = el.form;
           const submit = f.querySelector("button:not([type]),button[type=submit],input[type=submit],input[type=image]");
@@ -284,10 +297,10 @@ export function domInput(action, a) {
       }
       case "Tab": return void moveFocus(mk.shift ? -1 : 1);
       case "Backspace":
-        if (field || ce) { if (!document.execCommand("delete")) manualDelete(el, -1); }
+        if (field || ce) { if (!editorTook(el, "deleteContentBackward") && !document.execCommand("delete")) manualDelete(el, -1); }
         return;
       case "Delete":
-        if (field || ce) { if (!document.execCommand("forwardDelete")) manualDelete(el, 1); }
+        if (field || ce) { if (!editorTook(el, "deleteContentForward") && !document.execCommand("forwardDelete")) manualDelete(el, 1); }
         return;
       case " ":
         if (el.matches?.(ACTIVATABLE) && !field) el.click();

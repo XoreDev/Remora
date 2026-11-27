@@ -7,8 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, harness, approveWhenAsked } from "./shared.mjs";
 import { shareSuite } from "./share.mjs";
+const ONLY_DONE = new Error("REMORA_ONLY: done");
 
 const EXT = path.join(ROOT, "extension");
 // What the manifest's "key" gives every unpacked install (docs/manual-setup.md quotes it too).
@@ -34,7 +35,7 @@ try {
   });
   let daemonLog = "";
   daemon.stderr.on("data", (d) => (daemonLog += d));
-  for (let i = 0; i < 20 && !daemonLog.includes("daemon hub listening"); i++) await sleep(250);
+  for (let i = 0; i < 60 && !daemonLog.includes("daemon hub listening"); i++) await sleep(250);
   check("daemon starts and owns the port", daemonLog.includes("daemon hub listening"));
 
   let hub = await mcpClient();
@@ -260,6 +261,12 @@ try {
     },
   });
 
+  // REMORA_ONLY=editor runs just the rich-editor checks: a quick run on a busy machine.
+  if (process.env.REMORA_ONLY === "editor") {
+    await editorSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+    await editorSuite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
+    throw ONLY_DONE;
+  }
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");
   await uploadDragSuite(hub, WEB_PORT, "cdp");
@@ -312,6 +319,8 @@ try {
     const opera = /OPR\//.test(await swEval("navigator.userAgent"));
     return { ok: opera ? r.x === -1 : r.x > -1 && r.x === r.y && r.title === "Remora", info: (opera ? "Opera ignores tab groups: " : "") + JSON.stringify(r) };
   });
+  await editorSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+  await editorSuite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
   await driveSuite(hub, "cdp", WEB_PORT);
   // Same checks with page events only: what Firefox and Safari use.
   await swEval(`chrome.storage.local.set({ driver: "dom" })`);
@@ -543,8 +552,8 @@ try {
   await call(hub, "tabs", { action: "close", tabId }).catch(() => {});
   await hub.close();
 } catch (e) {
-  results.failures++;
-  console.log("FAIL  exception:", e.message);
+  if (e !== ONLY_DONE) results.failures++;
+  if (e !== ONLY_DONE) console.log("FAIL  exception:", e.message);
 } finally {
   web.close();
   daemon?.kill();

@@ -749,7 +749,7 @@ async function runBatch(steps) {
   return { content };
 }
 
-const mcp = new Server({ name: "remora", version: "0.4.0" }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+const mcp = new Server({ name: "remora", version: "0.4.1" }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {

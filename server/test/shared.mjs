@@ -125,6 +125,36 @@ const NET = `<!doctype html><title>Net</title><script>console.log('net-page-load
 
 const COUNTER = `<title>Counter</title><button id="c" onclick="document.getElementById('n').textContent = +document.getElementById('n').textContent + 1">Count</button>
 <p>count <span id="n">0</span></p><input id="f" aria-label="Field">`;
+// A chat box built like Slate (Discord) or Lexical: its own model changes only through beforeinput, which it
+// cancels and renders itself. Text the browser inserts on its own (no beforeinput) shows on screen but isn't in
+// the model, so Enter sends nothing. Enter with text "sends" it into #sent.
+const EDITOR = `<!doctype html><title>Editor</title>
+<div id="ed" role="textbox" aria-label="Message box" contenteditable="true" style="border:1px solid;min-height:2em"></div>
+<ul id="sent"></ul><p id="model"></p>
+<script>
+const ed = document.getElementById("ed"); let model = "";
+const render = () => {
+  ed.innerHTML = model ? "<p><span data-leaf></span></p>" : '<p><span data-zero-width>\\uFEFF<br></span></p>';
+  if (model) ed.querySelector("[data-leaf]").textContent = model;
+  document.getElementById("model").textContent = "model:" + model;
+  const s = getSelection(), n = ed.querySelector("p").lastChild; s.collapse(n, n.childNodes.length || n.length || 0);
+};
+ed.addEventListener("beforeinput", (e) => {
+  e.preventDefault();
+  if (e.inputType === "insertText" || e.inputType === "insertReplacementText") model += e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
+  else if (e.inputType === "deleteContentBackward") model = model.slice(0, -1);
+  else if (e.inputType === "deleteContent" || e.inputType === "deleteByCut") model = "";
+  render();
+});
+ed.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey) return;
+  e.preventDefault();
+  if (!model) return;
+  const li = document.createElement("li"); li.textContent = model; document.getElementById("sent").append(li);
+  model = ""; render();
+});
+render();
+</script>`;
 // Two iframes: one from this site, one from another (localhost is another origin than 127.0.0.1).
 const MIXED = (port) => `<title>Mixed</title><p>Mixed page</p>
 <iframe src="/frame" style="width:300px;height:80px"></iframe>
@@ -143,7 +173,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : path === "/mixed" ? MIXED(port) : PAGE);
+      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : path === "/editor" ? EDITOR : path === "/mixed" ? MIXED(port) : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -846,6 +876,29 @@ export async function pauseSuite(hub, webPort, label) {
     }
   } finally {
     await harness.pause(false).catch(() => {});
+    await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
+  }
+}
+
+// A Slate/Lexical-style chat box (Discord): typed text must reach the editor's own model, or Enter sends nothing
+// while the text still shows on screen.
+export async function editorSuite(hub, webPort, label, { driver }) {
+  const D = `[${label}]`;
+  const tab = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/editor` })).tabId;
+  try {
+    const box = textOf(await call(hub, "find", { tabId: tab, query: "Message box" })).match(/\[(\d+)\] textbox/)?.[1];
+    const state = async () => JSON.parse(textOf(await call(hub, "javascript", { tabId: tab,
+      code: `JSON.stringify({ sent: [...document.querySelectorAll("#sent li")].map((l) => l.textContent), model: document.getElementById("model").textContent, shown: document.getElementById("ed").textContent.replace(/\uFEFF/g, "") })` })));
+    const r1 = textOf(await call(hub, "type", { tabId: tab, ref: box, text: "hello there", submit: true, driver }));
+    let s = await state();
+    check(`type + submit into a Slate-style editor sends the message ${D}`, s.sent[0] === "hello there" && s.model === "model:" && s.shown === "", `${r1} | ${JSON.stringify(s)}`);
+    await call(hub, "type", { tabId: tab, ref: box, text: "second one", driver });
+    s = await state();
+    check(`typed text reaches the editor's own model, not just the screen ${D}`, s.model === "model:second one" && s.shown === "second one", JSON.stringify(s));
+    await call(hub, "key", { tabId: tab, keys: "Enter", driver });
+    s = await state();
+    check(`Enter then sends it ${D}`, s.sent.join("|") === "hello there|second one" && s.shown === "", JSON.stringify(s));
+  } finally {
     await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
   }
 }
