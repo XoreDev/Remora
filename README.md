@@ -1,12 +1,35 @@
-# remora
+# Remora
 
 *Your AI rides along in your real browser.*
 
-Like a remora riding with a shark, the agent works inside the browser you already use instead of launching its own. It lets an AI agent (Claude Code or any MCP client) drive **your own browser** with your real profile and sign-ins.
+Like a remora riding with a shark, your AI works inside the browser you already use instead of launching a blank headless browser. Connect Claude Code, Claude Desktop, Antigravity, Codex, Cursor, or any MCP client to **your own browser** with your real tabs, logins, and extensions — strictly over a private `127.0.0.1` bridge.
 
 ```
 MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
+
+## Quick Setup (60 Seconds — Let Your AI Do It)
+
+1. **Install the Remora browser extension** (from the Chrome Web Store, or load `extension/` unpacked) and pin it to your toolbar.
+2. **Copy-paste this prompt into your AI assistant** (Claude Code, Antigravity, Cursor, Codex, etc.):
+
+```text
+Set up Remora from https://github.com/XoreDev/remora — I already installed the Chrome Web Store extension, follow SETUP.md.
+```
+
+*(If you did **not** install from the Chrome Web Store, leave off that clause and your AI will walk you through loading the extension too.)*
+
+3. **Pair in one click:** click the Remora icon in your toolbar → press **Get token** → tell your AI the 6-digit code shown in the popup to approve it.
+4. **Stay up to date automatically:** when a new version ships on the Chrome Web Store, your AI will notify you after Remora calls and offer to run `node setup/update.mjs` to keep your local connector in sync.
+
+## Why Remora Instead of Playwright?
+
+| | Remora (your real browser) | Playwright (separate automation browser) |
+|---|---|---|
+| **Logins & 2FA** | Uses your real signed-in tabs & cookies | Blank profile; re-login / 2FA every time |
+| **Human + AI teamwork** | Watch live; press `Alt+Shift+P` to pause & take over for logins/checkouts | Isolated window or headless process |
+| **Speed on real apps** | Compact semantic refs, DOM change diffs, 1-turn batches & value-free Site Memory | Heavy full-page snapshots / extra browser startup |
+| **Privacy** | 100% local `127.0.0.1`, paired keys, password/OTP redaction, 1-tab read-only share | Separate binary & profile management |
 
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
@@ -64,15 +87,13 @@ To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
 
 ## Setup
 
-Remora is installed from a zip, not a browser store: download `remora-<version>.zip`, extract it to a folder you'll
-keep, and load its `extension` folder in developer mode (Firefox: `dist/firefox`).
-
-- **Let your AI do it:** tell it "set up Remora using SETUP.md". It finds your browsers, asks which one you want,
-  and does everything except the few clicks the browser keeps for you (it puts what you need on your clipboard).
+- **Chrome Web Store + Your AI (fastest):** install the extension, then paste the prompt in [Quick Setup](#quick-setup-60-seconds--let-your-ai-do-it) above into your AI assistant. It clones this repo, installs `server/` dependencies, registers the MCP server, starts the local bridge, and pairs with your browser.
+- **Unpacked / zip install:** download `remora-<version>.zip` (or clone this repo) and tell your AI `"set up Remora using SETUP.md"`. It finds your browsers, asks which one you want, and puts every path you need on your clipboard.
 - **By hand:** [docs/manual-setup.md](docs/manual-setup.md), about 10 minutes.
 - **Check it:** `node setup/check.mjs` checks bridge, pairing, connection, site access and what the browser can do,
   each with one fix, then clicks and reads a local demo page the bridge serves (in a background tab it closes;
   `--no-demo` skips it).
+- **Update it:** `node setup/update.mjs` updates the local connector and applies any staged browser extension update without touching `~/.remora` keys.
 
 ## Always-on mode
 

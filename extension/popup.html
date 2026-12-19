@@ -17,7 +17,7 @@
     background:var(--accent); color:var(--on-accent); }
   button:hover { filter:brightness(1.08); }
   button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  #toggle.disconnect, #save { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
+  #toggle.disconnect, #save, #clearSites { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
   details { border-top:1px solid var(--line); padding-top:10px; }
   summary { cursor:pointer; color:var(--muted); font-size:12px; }
   .settings { display:grid; gap:10px; margin-top:10px; }
@@ -37,6 +37,9 @@
   #pauseBox.paused #pause { background:var(--accent); color:var(--on-accent); box-shadow:none; }
   #pauseNote { margin:0; color:var(--muted); font-size:12px; }
   #pauseBox.paused #pauseNote { color:var(--fg); }
+  #updateBox { display:grid; gap:6px; background:var(--surface); box-shadow:inset 0 0 0 1px var(--accent); border-radius:var(--radius); padding:10px; }
+  #updateNote { margin:0; font-size:12px; color:var(--fg); }
+  #updateApply { background:var(--accent); color:var(--on-accent); }
   #shareBox { display:grid; gap:6px; }
   #shareBox .row { display:flex; gap:8px; }
   #shareBox .row select { flex:none; }
@@ -62,6 +65,10 @@
   <div id="detail"></div>
   <button id="pair" hidden>Get token</button>
   <button id="grant" hidden>Allow access to all sites</button>
+  <section id="updateBox" aria-label="Update available" hidden>
+    <p id="updateNote" role="status" aria-live="polite"></p>
+    <button id="updateApply" type="button" hidden>Apply update &amp; reload</button>
+  </section>
   <section id="pauseBox" aria-label="Pause">
     <button id="pause" aria-describedby="pauseNote">Pause: I'll do this part</button>
     <p id="pauseNote" role="status" aria-live="polite">For a login, captcha or payment: your AI agent stops until you press Resume.</p>
@@ -116,6 +123,8 @@
         <select id="theme"></select>
       </label>
       <button id="save">Save settings</button>
+      <small id="siteMemState">Site memory: 0 sites learned (UI selectors only, never text or passwords).</small>
+      <button id="clearSites" type="button">Clear learned sites</button>
       <small>The <b>Get token</b> button fetches it from the bridge on this computer. Nothing leaves your machine.</small>
       <small id="tokenHelp"><span id="tokenHelpLabel">Or copy it by hand:</span><br><code id="tokenHelpCmd">cat ~/.remora/token</code></small>
     </div>

@@ -9,6 +9,8 @@
 // Usage: node build/package.mjs           -> dist/remora-<version>.zip
 //        node build/package.mjs firefox   -> dist/remora-firefox-<version>.zip, for Mozilla to sign
 //                                            (manifest.json at the top: docs/releasing.md)
+//        node build/package.mjs cws       -> dist/remora-cws-<version>.zip, for Chrome Web Store
+//                                            (manifest.json at the top, without unpacked "key")
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -18,7 +20,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(fs.readFileSync(path.join(root, "extension", "manifest.json"), "utf8")).version;
 
-execFileSync(process.execPath, [path.join(root, "build", "build.mjs"), "firefox", "safari"], { stdio: "ignore" });
+execFileSync(process.execPath, [path.join(root, "build", "build.mjs")], { stdio: "ignore" });
 
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
   const p = path.join(dir, e.name);
@@ -30,11 +32,13 @@ const INCLUDE = [
   "server/index.mjs", "server/pairing.mjs", "server/package.json", "server/pnpm-lock.yaml",
 ];
 const SKIP = (rel) => /(^|\/)remora\.svg$/.test(rel); // the icons' source; browsers use the PNGs
-const FIREFOX = process.argv[2] === "firefox";
-// Release: paths from the repo root, under remora/. Firefox upload: the add-on's own files at the top.
-const base = FIREFOX ? path.join(root, "dist", "firefox") : root;
-const prefix = FIREFOX ? "" : "remora/";
-const entries = (FIREFOX ? [base] : INCLUDE.map((rel) => path.join(root, rel))).flatMap((abs) =>
+const mode = process.argv[2] || "";
+const FIREFOX = mode === "firefox";
+const CWS = mode === "cws" || mode === "chrome";
+// Release: paths from the repo root, under remora/. Store uploads: extension files at the top.
+const base = FIREFOX ? path.join(root, "dist", "firefox") : CWS ? path.join(root, "dist", "chromium") : root;
+const prefix = FIREFOX || CWS ? "" : "remora/";
+const entries = (FIREFOX || CWS ? [base] : INCLUDE.map((rel) => path.join(root, rel))).flatMap((abs) =>
   fs.statSync(abs).isDirectory() ? walk(abs) : [abs],
 ).map((abs) => path.relative(base, abs).split(path.sep).join("/")).filter((rel) => !SKIP(rel)).sort();
 
@@ -46,7 +50,12 @@ const local = [], central = [];
 let offset = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 for (const rel of entries) {
-  const data = fs.readFileSync(path.join(base, rel));
+  let data = fs.readFileSync(path.join(base, rel));
+  if (CWS && rel === "manifest.json") {
+    // Chrome Web Store rejects manifests containing an unpacked "key" field.
+    const { key: _drop, ...m } = JSON.parse(data.toString("utf8"));
+    data = Buffer.from(JSON.stringify(m, null, 2) + "\n", "utf8");
+  }
   const packed = zlib.deflateRawSync(data, { level: 9 });
   const name = Buffer.from(prefix + rel, "utf8");
   const crc = crc32(data);
@@ -67,6 +76,6 @@ const cd = Buffer.concat(central);
 const end = Buffer.alloc(22);
 end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
 end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
-const out = path.join(root, "dist", FIREFOX ? `remora-firefox-${version}.zip` : `remora-${version}.zip`);
+const out = path.join(root, "dist", FIREFOX ? `remora-firefox-${version}.zip` : CWS ? `remora-cws-${version}.zip` : `remora-${version}.zip`);
 fs.writeFileSync(out, Buffer.concat([...local, cd, end]));
 console.log(`dist/${path.basename(out)}: ${(fs.statSync(out).size / 1024).toFixed(0)} kB, ${entries.length} files`);

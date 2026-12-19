@@ -98,7 +98,11 @@ Then ask: "Start the bridge when the computer starts?" Only on a yes, add a logi
 
 ## 6. Find the user's browsers and ask which one
 
-Run `node <BRIDGE>/setup/browsers.mjs`. It prints the installed browsers as JSON, the default one first:
+**Already installed from the Chrome Web Store?** Ask the user first (or check if they mentioned installing Remora from
+the Chrome Web Store). If they already installed the store extension in their browser, **skip steps 6 and 7 completely**
+(no Developer mode or Load unpacked needed) — just ask them to pin Remora to their toolbar and jump straight to **Step 8 (Pair)**.
+
+Otherwise, run `node <BRIDGE>/setup/browsers.mjs`. It prints the installed browsers as JSON, the default one first:
 `id`, `name`, `engine` (chromium, firefox or safari), `isDefault`, `extensionsPage`, `loadFolder`.
 
 Show the user a short numbered list of the names, mark the default, and ask which browser Remora should go in

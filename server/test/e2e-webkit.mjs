@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, cleanupKeys, harness } from "./shared.mjs";
+import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, wave1Suite, cleanupKeys, harness } from "./shared.mjs";
 import { domInput, runUserCode, viewportInfo } from "../../extension/dom.js";
 import { snapshotPage, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
 import { tabLine, describeChanges } from "../../extension/report.js";
@@ -103,10 +103,11 @@ try {
       const page = pageOf(tabId);
       return text(await withChanges(page, changes, async () => `hovering over ${(await dom(page, "hover", { ref: norm(ref), x, y })).target} via dom`));
     },
-    type: async ({ tabId, text: t, changes }) => {
+    type: async ({ tabId, ref, text: t, changes }) => {
       const page = pageOf(tabId);
-      const what = (await exec(page, focusedSensitive)) ? "typed into a hidden-value field" : `typed ${t.length} chars`;
-      return text(await withChanges(page, changes, async () => `${what} via dom${notes(await dom(page, "type", { text: t }))}`));
+      const r = norm(ref);
+      const what = (await exec(page, focusedSensitive, r)) ? "typed into a hidden-value field" : `typed ${t.length} chars`;
+      return text(await withChanges(page, changes, async () => `${what} via dom${notes(await dom(page, "type", { text: t, ref: r }))}`));
     },
     key: async ({ tabId, keys, repeat = 1, changes }) => {
       const page = pageOf(tabId);
@@ -249,6 +250,7 @@ try {
     await page.close();
   }
   await sensitiveSuite(hub, WEB_PORT, "webkit", { frames: false, sameWorld: true });
+  await wave1Suite(hub, WEB_PORT, "webkit", { driver: "dom" });
 } catch (e) {
   results.failures++;
   console.log("FAIL  exception:", e.message);

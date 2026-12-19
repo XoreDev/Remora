@@ -8,7 +8,7 @@
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
 import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { snapshotPage, findTarget, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, markTmpRef, clearTmpRef, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
 import { domInput, runUserCode, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 
@@ -21,13 +21,140 @@ let ws = null;
 let state = { status: "disconnected", detail: "", since: Date.now() };
 // The user's Pause (see "pause" below for what it does).
 let pause = { paused: false, since: 0, stale: false, fresh: [] };
-const running = new Set(); // [reject, method, params] of each call in progress
+const running = new Set(); // { rej, method, params, tabId, stage, started } of each active/queued call
+const tabQueues = new Map(); // tabId -> Promise tail for serializing mutating calls per tab
+const tabStages = new Map(); // tabId -> latest stage text for timeout diagnostics
+function setStage(tabId, text) {
+  if (tabId != null) tabStages.set(tabId, text);
+  for (const e of running) {
+    if (tabId == null ? e.tabId == null : e.tabId === tabId) e.stage = text;
+  }
+}
 const pauseLoaded = (api.storage.session?.get("pause").catch(() => null) ?? Promise.resolve(null))
   .then((c) => { if (c?.pause) pause = c.pause; renderBadge(); });
 const savePause = () => api.storage.session?.set({ pause }).catch(() => {});
+// Extension/connector update state: driven natively by Chrome Web Store lifecycle (onUpdateAvailable,
+// onInstalled) plus the bridge's version from welcome. No external network calls from the extension.
+const EXT_VERSION = api.runtime.getManifest().version;
+let pendingUpdate = null; // version string staged by Chrome Web Store waiting to apply on reload
+let justUpdated = null; // { from, to, at } after Chrome auto-updates the extension
+let bridgeVersion = null; // reported by local bridge in welcome
+const cmpVer = (a, b) => {
+  const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+};
+const updateLoaded = Promise.all([
+  api.storage.session?.get("pendingUpdate").catch(() => null) ?? Promise.resolve(null),
+  api.storage.local.get("justUpdated").catch(() => null),
+]).then(([s, l]) => {
+  if (s?.pendingUpdate && cmpVer(s.pendingUpdate, EXT_VERSION) > 0) pendingUpdate = s.pendingUpdate;
+  if (l?.justUpdated && l.justUpdated.to === EXT_VERSION) justUpdated = l.justUpdated;
+  else if (l?.justUpdated) api.storage.local.remove("justUpdated").catch(() => {});
+});
+const updatePayload = () => ({ version: EXT_VERSION, bridgeVersion, pendingUpdate, justUpdated });
+const pushPopupState = () => api.runtime.sendMessage({
+  type: "state",
+  state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), ...updatePayload() },
+}).catch(() => {});
 // The user's "Share only this tab" (see "share just this tab" below). In storage.local: a restart can't widen it.
 let share = null; // { tabId, origin, until, startedAt }
 const shareLoaded = api.storage.local.get("share").catch(() => ({})).then(async (c) => { share = c.share || null; renderBadge(); if (share) await checkShare(); });
+// Value-free Site Memory: remembers structural UI selectors & SPA scroll panes per host so repeat visits
+// skip full DOM scans (<1 ms) and auto-heal when a site redesigns. Never stores secrets, values or URL paths.
+const MAX_SITES = 50, MAX_TARGETS_PER_SITE = 25;
+let siteMemory = {}; // host -> { lastUsed, hits, misses, targets: { q -> { sel, role, name, shadow, hits, updatedAt } }, scrollSel }
+const siteMemLoaded = api.storage.local.get("siteMemory").catch(() => ({})).then((c) => {
+  if (c?.siteMemory && typeof c.siteMemory === "object") siteMemory = c.siteMemory;
+});
+let siteMemTimer = null;
+function saveSiteMem(immediate = false) {
+  if (immediate) {
+    clearTimeout(siteMemTimer);
+    siteMemTimer = null;
+    return api.storage.local.set({ siteMemory }).catch(() => {});
+  }
+  if (siteMemTimer) return;
+  siteMemTimer = setTimeout(() => { siteMemTimer = null; api.storage.local.set({ siteMemory }).catch(() => {}); }, 250);
+}
+function siteHostOf(url) {
+  try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.host.toLowerCase() : ""; } catch { return ""; }
+}
+const normTargetKey = (q) => String(q || "").trim().toLowerCase().slice(0, 64);
+function ensureSite(host) {
+  let s = siteMemory[host];
+  if (!s) {
+    const hosts = Object.keys(siteMemory);
+    if (hosts.length >= MAX_SITES) {
+      hosts.sort((a, b) => (siteMemory[a]?.lastUsed || 0) - (siteMemory[b]?.lastUsed || 0));
+      delete siteMemory[hosts[0]];
+    }
+    s = siteMemory[host] = { lastUsed: Date.now(), hits: 0, misses: 0, targets: {}, scrollSel: null };
+  }
+  s.lastUsed = Date.now();
+  return s;
+}
+function getCachedTarget(host, query) {
+  if (!host) return null;
+  const e = siteMemory[host]?.targets?.[normTargetKey(query)];
+  return e?.sel ? e : null;
+}
+function recordTargetLearn(host, query, res, hadCached) {
+  if (!host) return;
+  const key = normTargetKey(query);
+  if (!key) return;
+  if (res.fromCache) {
+    const s = ensureSite(host);
+    s.hits = (s.hits || 0) + 1;
+    const e = s.targets[key];
+    if (e) { e.hits = (e.hits || 0) + 1; e.updatedAt = Date.now(); }
+    saveSiteMem();
+    return;
+  }
+  if (res.sel) {
+    const s = ensureSite(host);
+    if (hadCached) s.misses = (s.misses || 0) + 1;
+    const keys = Object.keys(s.targets);
+    if (!s.targets[key] && keys.length >= MAX_TARGETS_PER_SITE) {
+      keys.sort((a, b) => (s.targets[a]?.updatedAt || 0) - (s.targets[b]?.updatedAt || 0));
+      delete s.targets[keys[0]];
+    }
+    s.targets[key] = { sel: res.sel, role: res.role || "", name: res.name || "", shadow: !!res.shadow, hits: 0, updatedAt: Date.now() };
+    saveSiteMem();
+  } else if (hadCached && siteMemory[host]?.targets?.[key]) {
+    siteMemory[host].misses = (siteMemory[host].misses || 0) + 1;
+    delete siteMemory[host].targets[key];
+    saveSiteMem();
+  }
+}
+function getScrollSel(host) { return (host && siteMemory[host]?.scrollSel) || null; }
+function rememberScrollSel(host, sel) {
+  if (!host || !sel) return;
+  const s = ensureSite(host);
+  if (s.scrollSel !== sel) { s.scrollSel = sel; saveSiteMem(); }
+}
+function siteMemoryStats() {
+  const hosts = Object.keys(siteMemory);
+  let controls = 0, hits = 0, misses = 0;
+  for (const h of hosts) {
+    const s = siteMemory[h];
+    controls += Object.keys(s?.targets || {}).length + (s?.scrollSel ? 1 : 0);
+    hits += s?.hits || 0;
+    misses += s?.misses || 0;
+  }
+  return { sites: hosts.length, controls, hits, misses };
+}
+async function clearSiteMemory() {
+  await siteMemLoaded;
+  siteMemory = {};
+  clearTimeout(siteMemTimer);
+  siteMemTimer = null;
+  await api.storage.local.remove("siteMemory").catch(() => {});
+  return siteMemoryStats();
+}
 let reconnectTimer = null;
 let pingTimer = null;
 let connectGen = 0;
@@ -44,7 +171,7 @@ function setState(status, detail = "") {
   if (state.status === status && state.detail === detail) return;
   state = { status, detail, since: Date.now() };
   renderBadge();
-  api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo() } }).catch(() => {});
+  pushPopupState();
 }
 function renderBadge() {
   const badge = pause?.paused ? ["II", "#9a6700"] : share ? ["TAB", "#0b6bcb"] : {
@@ -89,8 +216,10 @@ async function connect({ manual = false } = {}) {
   sock.onopen = () => {
     sock.send(JSON.stringify({
       type: "hello", role: "extension", token,
-      version: api.runtime.getManifest().version, userAgent: navigator.userAgent,
+      version: EXT_VERSION, userAgent: navigator.userAgent,
       browser: BROWSER, drivers: HAS_DEBUGGER ? ["cdp", "dom"] : ["dom"],
+      ...(pendingUpdate ? { pendingUpdate } : {}),
+      ...(justUpdated ? { justUpdated } : {}),
     }));
     clearInterval(pingTimer);
     // Traffic every 20s keeps the background alive while connected. The API call also
@@ -106,8 +235,15 @@ async function connect({ manual = false } = {}) {
     if (msg.type === "welcome") {
       if (ws !== sock) return;
       retryDelay = 1000;
-      pauseLoaded.then(sendPauseState);
-      return setState("connected");
+      bridgeVersion = msg.bridgeVersion || null;
+      if (justUpdated && bridgeVersion && cmpVer(bridgeVersion, EXT_VERSION) >= 0) {
+        justUpdated = null;
+        api.storage.local.remove("justUpdated").catch(() => {});
+      }
+      Promise.all([pauseLoaded, updateLoaded]).then(sendPauseState);
+      setState("connected");
+      pushPopupState();
+      return;
     }
     if (msg.type === "pong" || msg.id == null || !msg.method) return;
     let reply;
@@ -157,7 +293,22 @@ async function applyStartupPolicy() {
   if ((enabled !== false) !== want) await api.storage.local.set({ enabled: want });
 }
 api.runtime.onStartup.addListener(() => applyStartupPolicy().finally(connect));
-api.runtime.onInstalled.addListener(async ({ reason }) => {
+api.runtime.onUpdateAvailable?.addListener((details) => {
+  const next = details?.version || null;
+  if (next && cmpVer(next, EXT_VERSION) > 0) {
+    pendingUpdate = next;
+    api.storage.session?.set({ pendingUpdate }).catch(() => {});
+    sendPauseState();
+    pushPopupState();
+  }
+});
+api.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
+  if (reason === "update" && previousVersion && previousVersion !== EXT_VERSION) {
+    pendingUpdate = null;
+    api.storage.session?.remove("pendingUpdate").catch(() => {});
+    justUpdated = { from: previousVersion, to: EXT_VERSION, at: Date.now() };
+    await api.storage.local.set({ justUpdated }).catch(() => {});
+  }
   connect();
   retireOldHook();
   // First install with no token: open the settings page in a tab so the user has somewhere to paste it
@@ -182,8 +333,8 @@ api.storage.onChanged.addListener((changes) => {
 });
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getState") {
-    Promise.all([pauseLoaded, shareLoaded]).then(() => sendResponse({
-      ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(),
+    Promise.all([pauseLoaded, shareLoaded, updateLoaded]).then(() => sendResponse({
+      ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), ...updatePayload(),
     }));
     return true;
   }
@@ -213,6 +364,25 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg?.type === "setEnabled") {
     setEnabled(msg.enabled).then(() => sendResponse(true));
+    return true;
+  }
+  if (msg?.type === "siteMemory") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can manage site memory" });
+    const run = msg.action === "clear" ? clearSiteMemory() : siteMemLoaded.then(siteMemoryStats);
+    run.then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg?.type === "applyUpdate") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can apply updates" });
+    if (pendingUpdate) {
+      setTimeout(() => api.runtime.reload(), 120);
+      sendResponse({ reloading: true, version: pendingUpdate });
+      return false;
+    }
+    handlers.__check_update().then((r) => {
+      if (r.status === "update_available") setTimeout(() => api.runtime.reload(), 120);
+      sendResponse(r);
+    }, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
 });
@@ -285,6 +455,8 @@ self.remoraRetireOldHook = () => retireOldHook();
 self.remoraReloadOwners = () => { ownersLoaded = null; return true; }; // tests: re-read storage, as after an update
 self.remoraShotCache = () => [...lastShot.keys()]; // tests: which tabs have an "unchanged" cache entry
 self.remoraSetEnabled = (on) => setEnabled(on).then(() => true);
+self.remoraSiteMemory = () => siteMemLoaded.then(() => ({ stats: siteMemoryStats(), data: siteMemory }));
+self.remoraClearSiteMemory = () => clearSiteMemory();
 self.remoraDiagDebug = () => ({
   grants, ended,
   net: [...netBuf].map(([t, m]) => [t, m.size]), console: [...consoleBuf].map(([t, b]) => [t, b.length]),
@@ -296,8 +468,16 @@ loadGrants().catch(() => {});
 retireOldHook();
 
 // ------------------------------------------------------------------ helpers
-async function resolveTab(tabId) {
+async function resolveTab(tabId, tabQuery) {
   if (tabId != null) return api.tabs.get(tabId);
+  if (tabQuery) {
+    const q = String(tabQuery).toLowerCase();
+    let all = await api.tabs.query({});
+    if (share) all = all.filter((t) => t.id === share.tabId);
+    const hits = all.filter((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
+    if (!hits.length) throw new Error(`No open tab matches "${clip(tabQuery, 60)}"${share ? " (only one tab is shared)" : ""}`);
+    return hits.find((t) => t.active && !t.discarded) || hits.find((t) => !t.discarded) || hits[0];
+  }
   const [t] = await api.tabs.query({ active: true, lastFocusedWindow: true });
   if (t) return t;
   const [any] = await api.tabs.query({ active: true });
@@ -305,10 +485,41 @@ async function resolveTab(tabId) {
   return any;
 }
 
-async function scriptableTab(tabId) {
-  const tab = await resolveTab(tabId);
+async function scriptableTab(tabId, tabQuery) {
+  let tab = await resolveTab(tabId, tabQuery);
   assertScriptable(tab);
+  if (tab.discarded) {
+    // Browser memory saver / Opera GX snoozed this tab: wake it quietly without stealing focus.
+    setStage(tab.id, "waking sleeping tab");
+    await api.tabs.reload(tab.id).catch(() => {});
+    tab = (await waitForLoad(tab.id, 15_000)) || (await api.tabs.get(tab.id));
+    if (tab.discarded) throw new Error(`Tab ${tab.id} is sleeping/discarded; call tabs select to wake it.`);
+  }
   return tab;
+}
+
+// Resolves a ref-less semantic target ("Search", "Alex", "Send a chat") inside the page,
+// checking Site Memory's cached structural selector first (<1 ms) and auto-healing on redesigns,
+// optionally polling up to waitMs for dynamic menus/chats to appear in a single batch call.
+async function resolveTarget(tab, target, { prefer = null, waitMs = 0 } = {}) {
+  await siteMemLoaded;
+  const host = siteHostOf(tab.url || "");
+  const cached = getCachedTarget(host, target);
+  const limit = Math.min(Math.max(Number(waitMs) || 0, 0), 15_000);
+  const end = Date.now() + limit;
+  for (;;) {
+    if (pause.paused) throw pausedError("target", true);
+    setStage(tab.id, `finding target "${clip(target, 30)}"`);
+    const r = await inject(at(tab), findTarget, [target, { prefer, cached }], undefined, 4000).catch(() => null);
+    if (r?.ok) {
+      recordTargetLearn(host, target, r, !!cached);
+      return r.ref;
+    }
+    if (Date.now() >= end) {
+      throw new Error(`No visible element matches target "${clip(target, 60)}"${limit ? ` within ${limit}ms` : ""}; try read_page or find.`);
+    }
+    await sleep(100);
+  }
 }
 
 function waitForLoad(tabId, timeoutMs = 30_000) {
@@ -330,14 +541,12 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
 
 const tabInfo = (t) => t && ({ tabId: t.id, windowId: t.windowId, active: t.active, title: t.title, url: t.url, status: t.status });
 
-// The step a command is on, so a command that hangs can say where (see handle()).
-let stage = "";
 // Every page call is bounded: a background tab the browser froze (or a page stuck in a dialog)
 // never answers, and that must not hang the command.
 // `where` is a tab id, or { tabId, frameId } for an iframe (see at()).
 async function inject(where, func, args = [], world, limitMs = 10_000) {
-  stage = `page script ${func.name}`;
   const { tabId, frameId = 0 } = typeof where === "object" ? where : { tabId: where };
+  setStage(tabId, `page script ${func.name}`);
   if (dialogs.has(tabId)) throw new Error(dialogText(dialogs.get(tabId)));
   let timer;
   try {
@@ -449,15 +658,48 @@ async function pickDriver(requested, tab) {
   return "cdp";
 }
 
+// One-shot MAIN-world bridge for WeakMap refs (upload, HTML5 drag): stamps a temporary attribute in the
+// ISOLATED world that the MAIN-world function deletes immediately on entry, with guaranteed cleanup.
+async function withTmpRefs(tab, refs, fn) {
+  const tokens = [];
+  try {
+    for (const r of refs) {
+      if (r == null) { tokens.push(null); continue; }
+      const tok = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const ok = await inject(at(tab), markTmpRef, [normRef(r), tok]);
+      if (!ok) throw new Error(`ref ${lbl(tab, r)} not found on the page; call read_page or find again`);
+      tokens.push(tok);
+    }
+    return await fn(tokens);
+  } finally {
+    for (const tok of tokens) if (tok) await inject(at(tab), clearTmpRef, [tok]).catch(() => {});
+  }
+}
+
+async function isAutoDriver(requested) {
+  if (requested === "cdp" || requested === "dom") return false;
+  return ((await api.storage.local.get("driver")).driver || "auto") === "auto";
+}
+
 // The tab plus the driver for it (attached to the debugger when that's the one). With a ref inside an
-// iframe: the tab for that frame, page events, and the frame-local ref.
+// iframe: the tab for that frame, page events, and the frame-local ref. If auto picks CDP but DevTools
+// is already open on the tab, gracefully falls back to page events with a note.
 async function driverTab(tabId, driver, ref, frameId = 0) {
   const t = await scriptableTab(tabId);
   const r = refTab(frameId ? { ...t, frameId } : t, ref);
-  if (r.tab.frameId) return { d: "dom", tab: r.tab, ref: r.ref };
+  if (r.tab.frameId) return { d: "dom", tab: r.tab, ref: r.ref, fallbackNote: "" };
   const d = await pickDriver(driver, t);
-  if (d === "cdp") await attach(t.id);
-  return { d, tab: t, ref: r.ref };
+  if (d === "cdp") {
+    try {
+      await attach(t.id);
+    } catch (e) {
+      if (e?.devtoolsConflict && await isAutoDriver(driver)) {
+        return { d: "dom", tab: t, ref: r.ref, fallbackNote: ` (note: DevTools is open on tab ${t.id}; used page events instead)` };
+      }
+      throw e;
+    }
+  }
+  return { d, tab: t, ref: r.ref, fallbackNote: "" };
 }
 
 const MOD_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
@@ -508,12 +750,21 @@ const consoleBuf = new Map(); // tabId -> [{level, text, ts, url}]
 async function attach(tabId) {
   if (attached.has(tabId)) return;
   try {
+    if (self.__remoraTestAttachError) throw new Error(self.__remoraTestAttachError);
     await api.debugger.attach({ tabId }, "1.3");
   } catch (e) {
     // After a service-worker restart we may still be attached from before.
-    const targets = await api.debugger.getTargets();
+    const targets = self.__remoraTestAttachError ? [] : await api.debugger.getTargets();
     const ours = targets.find((t) => t.tabId === tabId && t.attached && t.extensionId === api.runtime.id);
-    if (!ours) throw new Error(`Could not attach to tab ${tabId}: ${e.message}`);
+    if (!ours) {
+      const msg = String(e?.message || e);
+      const conflict = /another debugger is already attached/i.test(msg);
+      const err = new Error(conflict
+        ? `Could not attach debugger to tab ${tabId}: DevTools (or another debugger) is already open on it. Close DevTools or use driver "dom".`
+        : `Could not attach to tab ${tabId}: ${msg}`);
+      if (conflict) err.devtoolsConflict = true;
+      throw err;
+    }
   }
   attached.add(tabId);
   await cdp(tabId, "Page.enable").catch(() => {}); // for javascriptDialogOpening
@@ -543,7 +794,7 @@ function detachAll() {
 // Debugger commands slower than 400 ms, with the tab's state at the time (for diagnosing slow input).
 const slowLog = [];
 async function cdp(tabId, method, params = {}) {
-  stage = `debugger ${method}`;
+  setStage(tabId, `debugger ${method}`);
   // An open dialog blocks the page: input and script wait until it's answered.
   if (dialogs.has(tabId)) throw new Error(dialogText(dialogs.get(tabId)));
   const t0 = Date.now();
@@ -569,7 +820,7 @@ async function cdp(tabId, method, params = {}) {
   }
 }
 
-api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); cdpArms.delete(id); armedTabs.delete(id); netBuf.delete(id); dropGrant(id); });
+api.tabs.onRemoved.addListener((id) => { attached.delete(id); consoleBuf.delete(id); dialogs.delete(id); cdpArms.delete(id); armedTabs.delete(id); netBuf.delete(id); tabStages.delete(id); tabQueues.delete(id); dropGrant(id); });
 
 // ------------------------------------------------------------------ network (cdp)
 const netBuf = new Map(); // tabId -> Map requestId -> entry (last 300)
@@ -875,7 +1126,8 @@ function toBase64(buf) {
 // Bounded: a page blocked by an alert() or busy script must not hang the action itself.
 const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("page didn't answer")), ms))]);
 // within: a ref whose pane (e.g. the chat around a message box) the report is limited to.
-const pageState = (tab, within) => timeout(inject(at(tab), snapshotPage, [{ mode: "state", scope: "page", maxChars: 1e7, within }]), 4000)
+// Viewport + 300px margin matches what describeChanges reports and avoids scanning 10k offscreen nodes twice per click.
+const pageState = (tab, within) => timeout(inject(at(tab), snapshotPage, [{ mode: "state", scope: "viewport", margin: 300, maxChars: 1e5, within }]), 4000)
   .then((st) => {
     if (!st || !tab.frameId) return st;
     const alias = aliasOf(tab.id, tab.frameId);
@@ -903,7 +1155,7 @@ async function changesAround(tab, changes, run, within, dialogsAfter) {
   try {
     result = await run();
     if (dialogs.has(tab.id)) return result + await dialogsAfter(); // the page is frozen until it's answered
-    await sleep(80);
+    await sleep(40);
     const t = await api.tabs.get(tab.id).catch(() => null);
     if (t && (t.status === "loading" || (!tab.frameId && before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
     else await timeout(inject(at(tab), settle, [120, 700]), 2000).catch(() => {});
@@ -922,26 +1174,27 @@ async function changesAround(tab, changes, run, within, dialogsAfter) {
 // The loop runs here, not in the page: background tabs throttle page timers (down to once a minute),
 // while script injection and MutationObserver keep working. Waits past "typing…" and lets a burst of
 // messages finish (up to 8 s) before returning.
-async function awaitNewText(tabId, limitMs, exclude = "") {
+async function awaitNewText(tabId, limitMs, exclude = "", quietMs = 450) {
   const start = Date.now();
-  let firstAt = 0, last = null;
+  let firstAt = 0, lastAt = 0, lastCount = 0, last = null;
   const mine = (t) => exclude && (exclude.includes(t) || t.includes(exclude));
   for (;;) {
     if (pause.paused) break; // the call itself was already stopped; stop watching the page too
-    stage = "waiting for new text";
+    setStage(tabId, "waiting for new text");
     const r = await timeout(inject(tabId, watchCollect), 3000).catch(() => ({ lost: true }));
     if (r.lost) await timeout(inject(tabId, watchStart), 3000).catch(() => {}); // page reloaded or navigated
     else {
       const real = r.real.filter((t) => !mine(t));
       if (real.length) {
+        if (real.length !== lastCount) { lastCount = real.length; lastAt = Date.now(); }
         last = real;
         if (!firstAt) firstAt = Date.now();
-        const quiet = Date.now() - firstAt >= 700 && !r.typing && !r.pending.length;
+        const quiet = Date.now() - lastAt >= quietMs && !r.typing && !r.pending.length;
         if (quiet || Date.now() - firstAt >= 8000) break;
       }
     }
     if (Date.now() - start >= limitMs) break;
-    await sleep(300);
+    await sleep(120);
   }
   inject(tabId, watchStop).catch(() => {});
   return { added: last || [], ms: Date.now() - start };
@@ -1040,6 +1293,30 @@ const handlers = {
   async __reload() {
     setTimeout(() => api.runtime.reload(), 200);
     return "extension reloading";
+  },
+  async __check_update() {
+    if (typeof api.runtime.requestUpdateCheck !== "function") {
+      return { status: "unsupported", currentVersion: EXT_VERSION, pendingUpdate };
+    }
+    const r = await new Promise((resolve) => {
+      try {
+        const ret = api.runtime.requestUpdateCheck((status, details) => resolve({ status, version: details?.version || null }));
+        if (ret && typeof ret.then === "function") ret.then((v) => resolve({ status: v?.status || "no_update", version: v?.version || null }), () => resolve({ status: "error", version: null }));
+      } catch {
+        resolve({ status: "error", version: null });
+      }
+    });
+    if (r.status === "update_available" && r.version && cmpVer(r.version, EXT_VERSION) > 0) {
+      pendingUpdate = r.version;
+      api.storage.session?.set({ pendingUpdate }).catch(() => {});
+      sendPauseState();
+      pushPopupState();
+    }
+    return { status: r.status, version: r.version || pendingUpdate, currentVersion: EXT_VERSION, pendingUpdate };
+  },
+  async __apply_update() {
+    setTimeout(() => api.runtime.reload(), 200);
+    return { reloading: true, currentVersion: EXT_VERSION, pendingUpdate };
   },
 
   async tabs({ action = "list", tabId, url, query, active = true, __owner: me = "" }) {
@@ -1140,12 +1417,13 @@ const handlers = {
   // are checked before anything changes. If the visible tab changes while capturing (the user switched),
   // the image is thrown away and the "unchanged" cache isn't touched, so another tab's pixels never come
   // back under this tab's id.
-  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, force = false, focus = false, driver }) {
+  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, target, waitMs = 0, force = false, focus = false, driver }) {
     if (ref != null && splitRef(ref).frameId) throw new Error(`Element screenshots inside iframes aren't supported; take a screenshot without ref.`);
     if (!(Number(quality) >= 1 && Number(quality) <= 100)) throw new Error("quality is 1-100");
     if (!(Number(maxWidth) >= 0)) throw new Error("maxWidth is a number of pixels (0: full size)");
     const d = await pickDriver(driver);
     let tab = await scriptableTab(tabId);
+    if (ref == null && target) ref = await resolveTarget(tab, target, { waitMs });
     const shown = async (t) => {
       const w = await api.windows.get(t.windowId).catch(() => null);
       const [front] = await api.tabs.query({ active: true, windowId: t.windowId });
@@ -1177,9 +1455,16 @@ const handlers = {
           return { x, y, width: Math.min(vp.w - x, rect.width + 16), height: Math.min(vp.h - y, rect.height + 16) };
         })()
       : { x: 0, y: 0, width: vp.w, height: vp.h };
-    let data, cssW = region.width, cssH = region.height;
-    if (d === "cdp") {
-      await attach(tab.id);
+    let data, cssW = region.width, cssH = region.height, usedDriver = d;
+    if (usedDriver === "cdp") {
+      try {
+        await attach(tab.id);
+      } catch (e) {
+        if (e?.devtoolsConflict && await isAutoDriver(driver)) usedDriver = "dom";
+        else throw e;
+      }
+    }
+    if (usedDriver === "cdp") {
       const vv = (await cdp(tab.id, "Page.getLayoutMetrics")).cssVisualViewport;
       if (!rect) { cssW = vv.clientWidth; cssH = vv.clientHeight; } // excludes scrollbars
       const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
@@ -1234,13 +1519,18 @@ const handlers = {
     lastShot.set(tab.id, key);
     return {
       tabId: tab.id, url: tab.url, data: unchanged ? null : data, unchanged, width, height,
-      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: d, switched,
+      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: usedDriver, switched,
     };
   },
 
-  async click({ tabId, ref, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes, dialog }) {
+  async click({ tabId, ref, target, waitMs = 0, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes, dialog }) {
+    if (ref == null && target) {
+      const t0 = await scriptableTab(tabId);
+      ref = await resolveTarget(t0, target, { prefer: "click", waitMs });
+      tabId = t0.id;
+    }
     const dt = await driverTab(tabId, driver, ref);
-    const { d, tab } = dt;
+    const { d, tab, fallbackNote } = dt;
     ref = dt.ref;
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
@@ -1251,7 +1541,7 @@ const handlers = {
       if (ref != null) ({ ref, note } = await checkRef(tab, ref));
       if (d === "dom") {
         const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
-        return `clicked ${ref != null ? `[${lbl(tab, ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}`;
+        return `clicked ${ref != null ? `[${lbl(tab, ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}${fallbackNote}`;
       }
       const mods = parseMods(modifiers);
       let p = p0;
@@ -1277,9 +1567,14 @@ const handlers = {
     }, null, { d, dialog });
   },
 
-  async hover({ tabId, ref, x, y, coords, driver, changes }) {
+  async hover({ tabId, ref, target, waitMs = 0, x, y, coords, driver, changes }) {
+    if (ref == null && target) {
+      const t0 = await scriptableTab(tabId);
+      ref = await resolveTarget(t0, target, { prefer: "click", waitMs });
+      tabId = t0.id;
+    }
     const dt = await driverTab(tabId, driver, ref);
-    const { d, tab } = dt;
+    const { d, tab, fallbackNote } = dt;
     ref = dt.ref;
     const p0 = ref == null ? toCss(tab, x, y, coords) : null;
     if (ref == null && !p0) throw new Error("Pass either ref or both x and y");
@@ -1287,7 +1582,7 @@ const handlers = {
     return withChanges(tab, changes, async () => {
       if (d === "dom") {
         const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y });
-        return `hovering over ${r.target} via dom${noteText(r)}`;
+        return `hovering over ${r.target} via dom${noteText(r)}${fallbackNote}`;
       }
       const p = ref != null ? await point(tab, { ref }) : p0;
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
@@ -1295,24 +1590,39 @@ const handlers = {
     }, null, { d });
   },
 
-  // One call for the usual sequence: focus a field (ref), clear it, type, press Enter (submit).
-  async type({ text, ref, clear = false, submit = false, waitReply = 0, tabId, driver, changes, dialog }) {
+  // One call for the usual sequence: focus a field (ref or target), clear it, type, press Enter (submit).
+  async type({ text, ref, target, waitMs = 0, clear = false, submit = false, waitReply = 0, tabId, driver, changes, dialog }) {
     const tab0 = await scriptableTab(tabId);
     // A prompt() is open: the text is its answer.
     if (dialogs.get(tab0.id)?.type === "prompt") return answerDialog(tab0.id, true, text);
+    if (ref == null && target) ref = await resolveTarget(tab0, target, { prefer: "input", waitMs });
     const dt = await driverTab(tab0.id, driver, ref);
-    const { d, tab } = dt;
+    const { d, tab, fallbackNote } = dt;
     const full = ref != null ? lbl(tab, dt.ref) : null; // the ref as the agent wrote it
     ref = dt.ref;
     if (waitReply > 0) {
       // Watch from before sending; our own message is excluded by its text.
+      // Default changes:false during waitReply so we don't burn 400-800ms snapshotting our own message before listening.
       await timeout(inject(at(tab), watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
-      const sent = await handlers.type({ text, ref: full, clear, submit, tabId: tab.id, driver: d, changes, dialog });
+      const sent = await handlers.type({ text, ref: full, clear, submit, tabId: tab.id, driver: d, changes: changes ?? false, dialog });
       const limit = Math.min(waitReply, 600) * 1000;
       return `${sent}\n${newTextReport(await awaitNewText(tab.id, limit, text), limit, "reply")}`;
     }
     return withChanges(tab, changes, async () => {
       const parts = [];
+      if (d === "dom") {
+        // Fused single-injection path: focus + clear + sensitivity check + insertText + Enter in one IPC call.
+        let note = "";
+        if (ref != null) {
+          ({ ref, note } = await checkRef(tab, ref));
+          parts.push(`focused [${lbl(tab, ref)}]${note}`);
+        }
+        const r = await dom(tab, "type", { text, ref: ref != null ? normRef(ref) : null, clear, submit });
+        const what = r.secret ? "typed into a hidden-value field" : `typed ${text.length} chars`;
+        parts.push(`${what} via dom${noteText(r)}${fallbackNote}`);
+        if (submit) parts.push("pressed Enter");
+        return parts.join(", ");
+      }
       if (ref != null) {
         const r = await handlers.click({ tabId: tab.id, ref: full, driver: d, changes: false });
         parts.push(`focused [${r.match(/\[([\d.]+)\]/)?.[1] ?? full}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
@@ -1321,13 +1631,8 @@ const handlers = {
       // Into a password, one-time-code or card field: not even the length goes back.
       const secret = await timeout(inject(at(tab), focusedSensitive, [ref != null ? normRef(ref) : null]), 2000).catch(() => false);
       const what = secret ? "typed into a hidden-value field" : `typed ${text.length} chars`;
-      if (d === "dom") {
-        const r = await dom(tab, "type", { text, ref: ref != null ? normRef(ref) : null });
-        parts.push(`${what} via dom${noteText(r)}`);
-      } else {
-        await cdp(tab.id, "Input.insertText", { text });
-        parts.push(`${what} via cdp`);
-      }
+      await cdp(tab.id, "Input.insertText", { text });
+      parts.push(`${what} via cdp`);
       if (submit) {
         await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false, frameId: tab.frameId });
         parts.push("pressed Enter");
@@ -1345,17 +1650,22 @@ const handlers = {
       if (combos.length === 1) return withChanges(tab0, changes, async () => said, null, { d: "cdp" });
       return `${said}\n${await handlers.key({ keys: combos.slice(1).join(" "), repeat, tabId: tab0.id, driver, changes, dialog })}`;
     }
-    const { d, tab } = await driverTab(tab0.id, driver, null, frameId);
+    const { d, tab, fallbackNote } = await driverTab(tab0.id, driver, null, frameId);
     return withChanges(tab, changes, async () => {
-      if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}`;
+      if (d === "dom") return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via dom${noteText(await dom(tab, "key", { combos, repeat }))}${fallbackNote}`;
       for (let r = 0; r < repeat; r++) for (const c of combos) await pressCombo(tab.id, c);
       return `pressed ${keys}${repeat > 1 ? ` x${repeat}` : ""} via cdp`;
     }, null, { d, dialog });
   },
 
-  async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, driver }) {
+  async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, target, waitMs = 0, driver }) {
     const tab0 = await scriptableTab(tabId);
-    const where = async () => { const v = await inject(at(tab0), viewportInfo); return ` → ${v.scrollY}/${v.height}`; };
+    if (ref == null && target) ref = await resolveTarget(tab0, target, { waitMs });
+    const where = async (pos) => {
+      if (pos) return ` → ${pos.y}/${pos.h}`;
+      const v = await inject(at(tab0), viewportInfo);
+      return ` → ${v.scrollY}/${v.height}`;
+    };
     if (ref != null) {
       const ft = refTab(tab0, ref);
       ({ ref } = await checkRef(ft.tab, ft.ref));
@@ -1363,16 +1673,39 @@ const handlers = {
       const v = await inject(at(ft.tab), viewportInfo);
       return `scrolled [${lbl(ft.tab, ref)}] into view → ${v.scrollY}/${v.height}`;
     }
-    const dist = amount * 100;
-    const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
-    const d = await pickDriver(driver, tab0);
     let p = toCss(tab0, x, y, coords);
     if (!p) { const vp = await inject(at(tab0), viewportInfo); p = { x: vp.w / 2, y: vp.h / 2 }; }
-    if (d === "dom") {
-      const r = await dom(tab0, "scroll", { x: p.x, y: p.y, dx, dy });
-      return `scrolled ${direction} ${amount}${await where()} via dom${noteText(r)}`;
+    await siteMemLoaded;
+    const host = siteHostOf(tab0.url || "");
+    const scrollSel = getScrollSel(host);
+    if (direction === "top" || direction === "bottom") {
+      const r = await dom(tab0, "scroll", { x: p.x, y: p.y, jump: direction, scrollSel });
+      if (r.pos?.scrollSel) rememberScrollSel(host, r.pos.scrollSel);
+      return `scrolled to ${direction}${await where(r.pos)} via dom${noteText(r)}`;
     }
-    const tab = await controlledTab(tabId);
+    const dist = amount * 100;
+    const [dx, dy] = { up: [0, -dist], down: [0, dist], left: [-dist, 0], right: [dist, 0] }[direction];
+    let d = await pickDriver(driver, tab0);
+    // CDP mouseWheel stalls on unfocused Chromium/Opera windows; route auto directly to dom there.
+    if (d === "cdp" && await isAutoDriver(driver)) {
+      const w = await api.windows.get(tab0.windowId).catch(() => null);
+      if (w && !w.focused) d = "dom";
+    }
+    if (d === "dom") {
+      const r = await dom(tab0, "scroll", { x: p.x, y: p.y, dx, dy, scrollSel });
+      if (r.pos?.scrollSel) rememberScrollSel(host, r.pos.scrollSel);
+      return `scrolled ${direction} ${amount}${await where(r.pos)} via dom${noteText(r)}`;
+    }
+    let tab;
+    try {
+      tab = await controlledTab(tabId);
+    } catch (e) {
+      if (e?.devtoolsConflict && await isAutoDriver(driver)) {
+        const r = await dom(tab0, "scroll", { x: p.x, y: p.y, dx, dy });
+        return `scrolled ${direction} ${amount}${await where()} via dom${noteText(r)} (note: DevTools is open on tab ${tab0.id}; used page events instead)`;
+      }
+      throw e;
+    }
     await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x: p.x, y: p.y, deltaX: dx, deltaY: dy });
     await sleep(250); // wheel scrolling is applied asynchronously; return once the page has moved
     return `scrolled ${direction} ${amount}${await where()} via cdp`;
@@ -1402,9 +1735,10 @@ const handlers = {
       if (!pts?.ok) throw new Error(pts?.error || "drag failed");
       // Native HTML drag sources: synthesized drag events (real mouse input would start a browser drag).
       if (d === "dom" || pts.html5) {
-        const r = await inject(at(tab), dragDom, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null], "MAIN", 15_000);
+        const r = await withTmpRefs(tab, [ref, toRef], ([tmpFrom, tmpTo]) =>
+          inject(at(tab), dragDom, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null, tmpFrom, tmpTo], "MAIN", 15_000));
         if (!r?.ok) throw new Error(r?.error || "drag failed");
-        return `dragged [${lbl(tab, ref)}] to ${where} via dom (${r.how}${r.accepted === false ? "; the target didn't accept the drop" : ""})`;
+        return `dragged [${lbl(tab, ref)}] to ${where} via dom (${r.how}${r.accepted === false ? "; the target didn't accept the drop" : ""})${dt.fallbackNote || ""}`;
       }
       const { from: a, to: b } = pts;
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
@@ -1418,21 +1752,25 @@ const handlers = {
     }, null, { d });
   },
 
-  async upload({ ref, files, tabId, changes }) {
+  async upload({ ref, target, waitMs = 0, files, tabId, changes }) {
     if (!Array.isArray(files) || !files.length) throw new Error("upload needs at least one file");
-    const ft = refTab(await scriptableTab(tabId), ref);
+    const t0 = await scriptableTab(tabId);
+    if (ref == null && target) ref = await resolveTarget(t0, target, { prefer: "click", waitMs });
+    const ft = refTab(t0, ref);
     const tab = ft.tab;
     ({ ref } = await checkRef(tab, ft.ref));
     return withChanges(tab, changes, async () => {
-      const r = await inject(at(tab), putFiles, [normRef(ref), files], "MAIN", 30_000);
+      const r = await withTmpRefs(tab, [ref], ([tmpTok]) => inject(at(tab), putFiles, [normRef(ref), files, tmpTok], "MAIN", 30_000));
       if (!r?.ok) throw new Error(r?.error || "upload failed");
       const names = files.map((f) => `${f.name} (${f.size} B)`).join(", ");
       return `${names} ${r.how} [${lbl(tab, ref)}]`;
     });
   },
 
-  async form_input({ ref, value, tabId, changes }) {
-    const ft = refTab(await scriptableTab(tabId), ref);
+  async form_input({ ref, target, waitMs = 0, value, tabId, changes }) {
+    const t0 = await scriptableTab(tabId);
+    if (ref == null && target) ref = await resolveTarget(t0, target, { prefer: "form", waitMs });
+    const ft = refTab(t0, ref);
     const tab = ft.tab;
     ({ ref } = await checkRef(tab, ft.ref));
     return withChanges(tab, changes, async () => {
@@ -1444,13 +1782,20 @@ const handlers = {
 
   async javascript({ code, tabId, driver }) {
     const d = await pickDriver(driver);
-    if (d === "dom") {
+    const runDom = async () => {
       const tab = await scriptableTab(tabId);
       const r = await inject(at(tab), runUserCode, [code], "MAIN");
       if (!r?.ok) throw new Error(r?.error || "javascript failed");
       return r.undef ? "undefined" : r.value;
+    };
+    if (d === "dom") return runDom();
+    let tab;
+    try {
+      tab = await controlledTab(tabId);
+    } catch (e) {
+      if (e?.devtoolsConflict && await isAutoDriver(driver)) return runDom();
+      throw e;
     }
-    const tab = await controlledTab(tabId);
     const fail = (x) => { throw new Error(x.exceptionDetails.exception?.description || x.exceptionDetails.text); };
     const r = await cdp(tab.id, "Runtime.evaluate", { expression: code, awaitPromise: true, replMode: true, userGesture: true, timeout: 30_000 });
     if (r.exceptionDetails) fail(r);
@@ -1582,7 +1927,7 @@ function fixUrl(url) {
 // is typing or pressing keys, until that tab is read again (read_page, find or screenshot): the page, and which
 // field has focus, may have changed. Only the popup can pause or resume, never a call. Kept in storage.session,
 // so a restarted background still knows; a browser restart ends it.
-const PAUSE_EXEMPT = new Set(["readiness"]); // setup/check.mjs may still ask what's going on
+const PAUSE_EXEMPT = new Set(["readiness", "__check_update", "__apply_update", "__reload"]); // setup/check.mjs & updater may still run
 const PAUSE_READS = new Set(["readiness", "read_page", "find", "get_page_text", "console_messages", "network", "wait"]);
 const isRead = (method, p) => PAUSE_READS.has(method) || (method === "screenshot" && !p.focus) || (method === "tabs" && (p.action ?? "list") === "list");
 const FRESHENS = new Set(["read_page", "find", "screenshot"]); // reads that give the agent current refs or pixels
@@ -1607,7 +1952,7 @@ async function setPaused(on, reason = "") {
     pause = { paused: true, since: Date.now(), stale: true, fresh: [], reason };
     endAgentSession("Pause pressed");
     detachAll();
-    for (const [rej, method, p] of running) rej(pausedError(method, true, p));
+    for (const e of running) e.rej(pausedError(e.method, e.started, e.params));
     running.clear();
   } else {
     pause = { ...pause, paused: false, since: Date.now(), reason: "" };
@@ -1617,7 +1962,10 @@ async function setPaused(on, reason = "") {
   return pause;
 }
 const shareInfo = () => share && { tabId: share.tabId, host: hostOf(share.origin), until: share.until };
-const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "state", paused: pause.paused, share: shareInfo() }));
+const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({
+  type: "state", paused: pause.paused, share: shareInfo(), pendingUpdate, justUpdated,
+}));
+self.remoraSetUpdate = (v) => { pendingUpdate = v || null; sendPauseState(); pushPopupState(); return pendingUpdate; };
 
 // ------------------------------------------------------------------ share just this tab
 // The popup's "Share only this tab (read-only)": until it ends, the agent may only read that one tab (read_page,
@@ -1642,7 +1990,7 @@ async function startShare(tabId, minutes = 15) {
   await saveShare();
   api.alarms.create("remora-share-end", { when: share.until });
   // Nothing from before keeps running: calls stop, dialogs aren't answered, the debugger lets go of every tab.
-  for (const [rej] of running) rej(new Error("Stopped: the user now shares only one tab, read-only."));
+  for (const e of running) e.rej(new Error("Stopped: the user now shares only one tab, read-only."));
   running.clear();
   disarmAllDialogs();
   detachAll();
@@ -1693,6 +2041,18 @@ function announce() {
   api.runtime.sendMessage({ type: "state", state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo() } }).catch(() => {});
 }
 self.remoraPause = setPaused; // debug hook for the e2e test (the popup is the only real caller)
+self.remoraTriggerCommand = (cmd) => (cmd === "pause-remora" ? setPaused(true, "Paused via keyboard shortcut.") : Promise.resolve(null));
+// Global panic-pause hotkey (Alt+Shift+P): strictly pauses, never accidentally resumes/widens access.
+api.commands?.onCommand?.addListener((cmd) => {
+  if (cmd === "pause-remora") setPaused(true, "Paused via keyboard shortcut.").catch(() => {});
+});
+
+// Mutating commands targeting a specific tab are serialized per tab so concurrent AI sessions never
+// interleave input events, clobber dialogs or race change reports. Reads and different tabs run freely.
+const TAB_MUTATIONS = new Set(["click", "hover", "type", "key", "scroll", "form_input", "drag", "upload", "navigate", "javascript"]);
+function needsTabLock(method, params) {
+  return TAB_MUTATIONS.has(method) || (method === "screenshot" && !!params.focus);
+}
 
 async function handle(method, params0) {
   let params = params0;
@@ -1704,35 +2064,70 @@ async function handle(method, params0) {
   if (share && !PAUSE_EXEMPT.has(method)) {
     await checkShare(); // may end it: then Remora is paused
     if (!share) throw pausedError(method, false, params);
+    if (params.tab) {
+      const matched = await resolveTab(null, params.tab); // share-filtered inside resolveTab
+      params = { ...params, tabId: matched.id };
+    }
     params = shareGate(method, params);
   }
+  if (params.tab && params.tabId == null && method !== "tabs") {
+    const matched = await resolveTab(null, params.tab);
+    params = { ...params, tabId: matched.id };
+  }
+  const staleCheck = pause.stale && (POSITIONAL.has(method) || FRESHENS.has(method) || params.ref != null || typeof params.to === "number" || typeof params.to === "string");
+  const resolvedTab = (params.tabId != null || needsTabLock(method, params) || staleCheck)
+    ? await resolveTab(params.tabId).catch(() => null)
+    : null;
+  const targetTabId = resolvedTab?.id ?? (params.tabId != null ? Number(params.tabId) : null);
   // After a pause: no acting on what the agent saw before it, in this tab, until it reads the tab again.
   let tabForFresh = null;
-  if (pause.stale && (POSITIONAL.has(method) || FRESHENS.has(method) || params.ref != null || typeof params.to === "number" || typeof params.to === "string")) {
-    const tab = await resolveTab(params.tabId).catch(() => null);
-    if (tab && FRESHENS.has(method) && params.ref == null) tabForFresh = tab.id;
-    else if (tab && !pause.fresh.includes(tab.id)) {
-      throw new Error(`Remora was paused, and the page in tab ${tab.id} may have changed since (focus too). ` +
-        `Read it again first (read_page, find or screenshot of tab ${tab.id}), then act on the new refs.`);
+  if (staleCheck) {
+    if (resolvedTab && FRESHENS.has(method) && params.ref == null && !params.target) tabForFresh = resolvedTab.id;
+    else if (resolvedTab && !pause.fresh.includes(resolvedTab.id)) {
+      throw new Error(`Remora was paused, and the page in tab ${resolvedTab.id} may have changed since (focus too). ` +
+        `Read it again first (read_page, find or screenshot of tab ${resolvedTab.id}), then act on the new refs.`);
     }
   }
-  stage = "start";
   let timer, entry;
-  const stopped = new Promise((_, rej) => { entry = [rej, method, params]; });
+  const stopped = new Promise((_, rej) => { entry = { rej, method, params, tabId: targetTabId, stage: "queued", started: false }; });
+  stopped.catch(() => {});
   running.add(entry);
   const waitS = method === "wait" ? (params.change || params.text != null || params.selector != null || params.url != null ? params.timeout ?? 10 : params.seconds ?? 1)
     : method === "type" ? params.waitReply || 0 : 0;
   const limit = 45_000 + Math.min(Math.max(Number(waitS) || 0, 0), 600) * 1000;
+  const deadline = new Promise((_, rej) => {
+    timer = setTimeout(() => rej(new Error(`${method} took over ${limit / 1000}s; stuck at: ${entry.stage}`)), limit);
+  });
+  deadline.catch(() => {});
+  const serialize = needsTabLock(method, params) && targetTabId != null;
+  let releaseLock = null;
+  let lockTail = null;
   try {
-    const result = await Promise.race([
-      h(params),
-      stopped,
-      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${method} took over ${limit / 1000}s; stuck at: ${stage}`)), limit); }),
-    ]);
+    if (serialize) {
+      const prev = tabQueues.get(targetTabId) || Promise.resolve();
+      const mine = new Promise((res) => { releaseLock = res; });
+      lockTail = prev.then(() => mine);
+      tabQueues.set(targetTabId, lockTail);
+      await Promise.race([prev, stopped, deadline]);
+    }
+    // Re-check Pause/Share after waiting in queue so nothing runs if state changed while queued.
+    if (pause.paused && !PAUSE_EXEMPT.has(method)) throw pausedError(method, false, params);
+    if (share && !PAUSE_EXEMPT.has(method)) {
+      await checkShare();
+      if (!share) throw pausedError(method, false, params);
+      params = shareGate(method, params);
+    }
+    entry.stage = "start";
+    entry.started = true;
+    const result = await Promise.race([h(params), stopped, deadline]);
     if (tabForFresh != null && !pause.paused && !pause.fresh.includes(tabForFresh)) { pause.fresh.push(tabForFresh); savePause(); }
     return result;
   } finally {
     clearTimeout(timer);
     running.delete(entry);
+    if (releaseLock) {
+      releaseLock();
+      if (tabQueues.get(targetTabId) === lockTail) tabQueues.delete(targetTabId);
+    }
   }
 }

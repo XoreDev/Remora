@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, BRIDGE_DIR, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient as client, textOf, call, tabOf, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, wave1Suite, speedSuite, siteMemorySuite, harness, approveWhenAsked } from "./shared.mjs";
 import { shareSuite } from "./share.mjs";
 const ONLY_DONE = new Error("REMORA_ONLY: done");
 
@@ -218,6 +218,8 @@ try {
     debug: async () => JSON.parse(await swEval("JSON.stringify(remoraDiagDebug())")),
     setShotDelay: (ms) => swEval(`self.__remoraTestShotDelay = ${ms}; true`),
     shotCache: () => swEval("remoraShotCache()"),
+    siteMemory: async () => JSON.parse(await swEval("remoraSiteMemory().then((r) => JSON.stringify(r))")),
+    clearSiteMemory: async () => JSON.parse(await swEval("remoraClearSiteMemory().then((r) => JSON.stringify(r))")),
     // Storage as 0.3.0 left it (a plain list of tab ids), then re-read as after an update.
     plantLegacyOwners: (ids) => swEval(`chrome.storage.session.set({ agentTabs: ${JSON.stringify(ids)} }).then(() => remoraReloadOwners())`),
     user: {
@@ -261,11 +263,75 @@ try {
     },
   });
 
-  // REMORA_ONLY=editor runs just the rich-editor checks: a quick run on a busy machine.
+  // REMORA_ONLY=editor or REMORA_ONLY=wave1 runs just those checks: a quick run on a busy machine.
   if (process.env.REMORA_ONLY === "editor") {
     await editorSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
     await editorSuite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
     throw ONLY_DONE;
+  }
+  if (process.env.REMORA_ONLY === "wave1") {
+    await wave1Suite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+    await wave1Suite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
+    throw ONLY_DONE;
+  }
+  if (process.env.REMORA_ONLY === "sitemem") {
+    await siteMemorySuite(hub, WEB_PORT, "chromium");
+    throw ONLY_DONE;
+  }
+  await wave1Suite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+  await wave1Suite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
+  await speedSuite(hub, WEB_PORT, "cdp", { driver: "cdp" });
+  await speedSuite(hub, WEB_PORT, "chromium dom", { driver: "dom" });
+  await siteMemorySuite(hub, WEB_PORT, "chromium");
+  // Chromium-specific Wave 1 internals: panic-pause hotkey, DevTools conflict auto-fallback, per-tab serialization.
+  {
+    const wt = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${WEB_PORT}/counter` })).tabId;
+    try {
+      const snap = textOf(await call(hub, "read_page", { tabId: wt }));
+      const cRef = snap.match(/\[(\d+)\] button "Count"/)?.[1];
+
+      // Panic-pause hotkey strictly pauses (never accidentally resumes on a second press).
+      await swEval(`remoraTriggerCommand("pause-remora").then(() => true)`);
+      const stP = JSON.parse(textOf(await call(hub, "status")));
+      const refused = await hub.callTool({ name: "click", arguments: { tabId: wt, ref: cRef } });
+      await swEval(`remoraTriggerCommand("pause-remora").then(() => true)`);
+      const stP2 = JSON.parse(textOf(await call(hub, "status")));
+      check("panic-pause hotkey pauses immediately and never accidentally resumes [cdp]",
+        stP.paused === true && refused.isError && /Paused by the user/.test(textOf(refused)) && stP2.paused === true);
+      await swEval(`remoraPause(false).then(() => true)`);
+      await call(hub, "read_page", { tabId: wt });
+
+      // DevTools-attached conflict: auto falls back cleanly to dom; explicit cdp gives clear error.
+      await swEval(`chrome.debugger.detach({ tabId: ${wt} }).catch(() => {}); self.__remoraTestAttachError = "Another debugger is already attached to the tab with id: ${wt}"; true`);
+      const snap2 = textOf(await call(hub, "read_page", { tabId: wt }));
+      const cRef2 = snap2.match(/\[(\d+)\] button "Count"/)?.[1];
+      const autoRes = textOf(await call(hub, "click", { tabId: wt, ref: cRef2 }));
+      const forcedErr = await hub.callTool({ name: "click", arguments: { tabId: wt, ref: cRef2, driver: "cdp" } });
+      await swEval(`self.__remoraTestAttachError = null; true`);
+      check("DevTools conflict: auto falls back to dom with clear note [cdp]",
+        /via dom/.test(autoRes) && /DevTools is open/.test(autoRes), autoRes);
+      check("DevTools conflict: explicit driver cdp reports actionable error [cdp]",
+        forcedErr.isError && /DevTools/.test(textOf(forcedErr)), textOf(forcedErr));
+
+      // Per-tab mutation serialization: concurrent clicks from two sessions execute sequentially with zero lost clicks.
+      const peer = await mcpClient();
+      try {
+        const beforeCount = Number(textOf(await call(hub, "javascript", { tabId: wt, code: "document.getElementById('n').textContent" })));
+        await Promise.all([
+          call(hub, "click", { tabId: wt, ref: cRef2, changes: false }),
+          call(peer, "click", { tabId: wt, ref: cRef2, changes: false }),
+          call(hub, "click", { tabId: wt, ref: cRef2, changes: false }),
+        ]);
+        const afterCount = Number(textOf(await call(hub, "javascript", { tabId: wt, code: "document.getElementById('n').textContent" })));
+        check("per-tab serialization executes concurrent mutations cleanly with zero lost clicks [cdp]",
+          afterCount === beforeCount + 3, `before=${beforeCount} after=${afterCount}`);
+      } finally {
+        await peer.close().catch(() => {});
+      }
+    } finally {
+      await swEval(`self.__remoraTestAttachError = null; remoraPause(false).catch(() => {})`).catch(() => {});
+      await call(hub, "tabs", { action: "close", tabId: wt }).catch(() => {});
+    }
   }
   await dialogSuite(hub, WEB_PORT, "cdp");
   await frameSuite(hub, WEB_PORT, "cdp");

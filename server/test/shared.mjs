@@ -159,6 +159,62 @@ render();
 const MIXED = (port) => `<title>Mixed</title><p>Mixed page</p>
 <iframe src="/frame" style="width:300px;height:80px"></iframe>
 <iframe src="http://localhost:${port}/frame" style="width:300px;height:80px"></iframe>`;
+// Wave 1 fixture: open Shadow DOM web component + semantic ARIA state flags + DOM cleanliness check.
+const WAVE1 = `<!doctype html><title>Wave 1</title>
+<button id="acc" aria-expanded="false" onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') === 'true' ? 'false' : 'true')">Details</button>
+<button id="tab1" role="tab" aria-selected="true">Overview</button>
+<button id="tog" aria-pressed="true">Bold</button>
+<div id="chk" role="checkbox" tabindex="0" aria-checked="mixed">Select all</div>
+<input id="email" aria-label="Email" required aria-invalid="true" aria-errormessage="email-err" aria-busy="true">
+<span id="email-err">Email is required</span>
+<div id="host"></div>
+<script>
+const root = document.getElementById("host").attachShadow({ mode: "open" });
+root.innerHTML = \`
+  <button id="sb">Shadow Ping</button>
+  <input id="si" aria-label="Shadow Note" placeholder="Shadow note">
+  <p id="so">shadow-idle</p>
+\`;
+root.getElementById("sb").onclick = () => { root.getElementById("so").textContent = "shadow-pong"; };
+</script>`;
+// Speed Pack fixture: mini chat SPA with delayed search results, icon-only Reply button (SVG title + data-testid),
+// and an inner scrollable message pane (window itself does not scroll).
+const SPEED = `<!doctype html><title>SpeedChat</title><style>
+html,body{margin:0;height:100vh;overflow:hidden;display:flex;flex-direction:column;font:14px system-ui}
+#pane{flex:1;overflow-y:auto;padding:8px} .msg{height:80px;border-bottom:1px solid #eee}
+</style>
+<input id="q" type="search" placeholder="Search">
+<div id="results"></div>
+<div id="pane">${Array.from({ length: 15 }, (_, i) => `<div class="msg">Old message ${i}</div>`).join("")}<div id="latest" class="msg">Latest photo</div></div>
+<button id="iconReply" data-testid="reply-button"><svg width="16" height="16"><title>Reply</title></svg></button>
+<input id="pw" type="password" aria-label="Secret Pass" placeholder="Secret Pass">
+<div id="composer"></div>
+<ul id="sent"></ul>
+<script>
+document.getElementById("q").addEventListener("input", (e) => {
+  const v = e.target.value.trim();
+  const res = document.getElementById("results");
+  res.innerHTML = "";
+  if (v.toLowerCase().includes("mayusi")) {
+    setTimeout(() => {
+      const b = document.createElement("button");
+      b.textContent = "Mayusi";
+      b.onclick = () => {
+        setTimeout(() => {
+          document.getElementById("composer").innerHTML = '<input id="chatbox" placeholder="Send a chat">';
+          const cb = document.getElementById("chatbox");
+          cb.addEventListener("keydown", (ke) => {
+            if (ke.key !== "Enter" || !cb.value) return;
+            const li = document.createElement("li"); li.textContent = cb.value;
+            document.getElementById("sent").append(li); cb.value = "";
+          });
+        }, 150);
+      };
+      res.append(b);
+    }, 150);
+  }
+});
+</script>`;
 export function startWeb(port) {
   return http.createServer((req, res) => {
     const path = req.url.split("?")[0];
@@ -173,7 +229,7 @@ export function startWeb(port) {
     if (path === "/api/broken") { res.writeHead(500, { "content-type": "text/plain" }); return res.end("server fell over"); }
     res.writeHead(200, { "content-type": "text/html" });
     res.end(path === "/two" ? "<title>Two</title><p>second page</p>" : path === "/edge" ? EDGE.replace("PORT", port)
-      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : path === "/editor" ? EDITOR : path === "/mixed" ? MIXED(port) : PAGE);
+      : path === "/frame" ? FRAME : path === "/opener" ? OPENER : path === "/dialogs" ? DIALOGS : path === "/net" ? NET : path === "/secret" ? SECRET : path === "/secretframe" ? SECRET_FRAME : path === "/counter" ? COUNTER : path === "/editor" ? EDITOR : path === "/mixed" ? MIXED(port) : path === "/wave1" ? WAVE1 : path === "/speed" ? SPEED : PAGE);
   }).listen(port, "127.0.0.1");
 }
 
@@ -899,6 +955,146 @@ export async function editorSuite(hub, webPort, label, { driver }) {
     s = await state();
     check(`Enter then sends it ${D}`, s.sent.join("|") === "hello there|second one" && s.shown === "", JSON.stringify(s));
   } finally {
+    await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
+  }
+}
+
+// Wave 1 browser checks: WeakMap zero-DOM-mutation refs, open Shadow DOM traversal/interaction, semantic ARIA states.
+export async function wave1Suite(hub, webPort, label, { driver } = {}) {
+  const D = `[${label}]`;
+  const tab = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/wave1` })).tabId;
+  try {
+    const snap = textOf(await call(hub, "read_page", { tabId: tab }));
+    check(`ARIA state flags surface collapsed, selected, pressed, mixed, required, busy and invalid error ${D}`,
+      /\(collapsed\)/.test(snap) && /\(selected\)/.test(snap) && /\(pressed\)/.test(snap) && /\[-\]/.test(snap) &&
+      /\(required\)/.test(snap) && /\(busy\)/.test(snap) && /\(invalid: "Email is required"\)/.test(snap), snap);
+
+    const accRef = snap.match(/\[(\d+)\] button "Details"/)?.[1];
+    const clickAcc = textOf(await call(hub, "click", { tabId: tab, ref: accRef, ...(driver ? { driver } : {}) }));
+    check(`clicking aria-expanded button updates state to (expanded) ${D}`, /\(expanded\)/.test(clickAcc), clickAcc);
+
+    const sBtn = snap.match(/\[(\d+)\] button "Shadow Ping"/)?.[1];
+    const sInp = snap.match(/\[(\d+)\] textbox "Shadow Note"/)?.[1];
+    check(`read_page pierces open Shadow DOM and lists its controls ${D}`, !!(sBtn && sInp), snap);
+
+    const found = textOf(await call(hub, "find", { tabId: tab, query: "Shadow Ping" }));
+    check(`find locates elements inside open Shadow DOM ${D}`, /button "Shadow Ping"/.test(found), found);
+
+    const clickedShadow = textOf(await call(hub, "click", { tabId: tab, ref: sBtn, ...(driver ? { driver } : {}) }));
+    const txt = textOf(await call(hub, "get_page_text", { tabId: tab }));
+    check(`clicking open Shadow DOM button runs its handler and get_page_text reads shadow text ${D}`,
+      /shadow-pong/.test(txt), `${clickedShadow} | ${txt}`);
+
+    const waitShadow = textOf(await call(hub, "wait", { tabId: tab, text: "shadow-pong", timeout: 2 }));
+    check(`wait detects text inside open Shadow DOM ${D}`, /ok: found/.test(waitShadow), waitShadow);
+
+    await call(hub, "type", { tabId: tab, ref: sInp, text: "inside shadow", ...(driver ? { driver } : {}) });
+    const shadowVal = textOf(await call(hub, "javascript", { tabId: tab, code: `document.getElementById("host").shadowRoot.getElementById("si").value` }));
+    check(`type enters text into open Shadow DOM input ${D}`, shadowVal === "inside shadow", shadowVal);
+
+    const leaked = textOf(await call(hub, "javascript", { tabId: tab, code: `
+      (() => {
+        let n = 0;
+        const v = (r) => {
+          if (r.nodeType === 1) { if (r.hasAttribute("data-remora-ref") || r.hasAttribute("data-remora-tmp")) n++; if (r.shadowRoot) v(r.shadowRoot); }
+          for (let c = r.firstElementChild; c; c = c.nextElementSibling) v(c);
+        };
+        v(document.documentElement);
+        return n;
+      })()
+    ` }));
+    check(`WeakMap refs leave zero data-remora-* attributes on host or shadow DOM ${D}`, leaked === "0", `leaked=${leaked}`);
+  } finally {
+    await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
+  }
+}
+
+// Speed Pack checks: 1-call target+waitMs batch with sticky tab query, icon-button SVG/testid naming, SPA scroll bottom/top.
+export async function speedSuite(hub, webPort, label, { driver } = {}) {
+  const D = `[${label}]`;
+  const tab = tabOf(await call(hub, "tabs", { action: "create", url: `http://127.0.0.1:${webPort}/speed` })).tabId;
+  try {
+    const snap = textOf(await call(hub, "read_page", { tab: "SpeedChat" }));
+    check(`tab query resolves tab by title and icon-only SVG button gets named "Reply" ${D}`,
+      /button "Reply"/.test(snap), snap);
+
+    const t0 = Date.now();
+    const b = textOf(await call(hub, "batch", {
+      steps: [
+        { tool: "type", args: { tab: "SpeedChat", target: "Search", text: "Mayusi", clear: true, ...(driver ? { driver } : {}) } },
+        { tool: "click", args: { target: "Mayusi", waitMs: 3000, ...(driver ? { driver } : {}) } },
+        { tool: "type", args: { target: "Send a chat", text: "fast 1-call hello", submit: true, waitMs: 3000, ...(driver ? { driver } : {}) } },
+      ],
+    }));
+    const ms = Date.now() - t0;
+    const sent = textOf(await call(hub, "javascript", { tabId: tab, code: "document.querySelector('#sent li')?.textContent || ''" }));
+    check(`1-call target+waitMs batch searches, opens delayed contact, and sends message cleanly ${D}`,
+      sent === "fast 1-call hello" && ms < 8000, `${ms}ms | sent="${sent}" | ${b.slice(0, 140)}`);
+
+    const sb = textOf(await call(hub, "scroll", { tabId: tab, direction: "bottom" }));
+    const st = textOf(await call(hub, "scroll", { tabId: tab, direction: "top" }));
+    check(`scroll bottom/top jumps inner SPA scrollable container and reports real scrollTop ${D}`,
+      /scrolled to bottom → [1-9]\d*\/\d+/.test(sb) && /scrolled to top → 0\/\d+/.test(st), `${sb} | ${st}`);
+  } finally {
+    await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
+  }
+}
+
+// Site Memory checks: learns structural selectors + SPA scroll container, gets fast cache hits after reload,
+// auto-heals when the site changes attributes, never caches passwords or dynamic contact rows, and clears cleanly.
+export async function siteMemorySuite(hub, webPort, label) {
+  const D = `[${label}]`;
+  if (!harness.siteMemory || !harness.clearSiteMemory) return;
+  await harness.clearSiteMemory();
+  const host = `127.0.0.1:${webPort}`;
+  const tab = tabOf(await call(hub, "tabs", { action: "create", url: `http://${host}/speed` })).tabId;
+  try {
+    // Fresh read so running right after pauseSuite satisfies post-Pause safety checks.
+    await call(hub, "read_page", { tabId: tab });
+    // 1. First visit learns Search + Reply + SPA scroll pane (#pane), but NEVER caches dynamic "Mayusi" or password field.
+    await call(hub, "batch", {
+      steps: [
+        { tool: "type", args: { tabId: tab, target: "Search", text: "Mayusi", clear: true, driver: "dom" } },
+        { tool: "click", args: { tabId: tab, target: "Mayusi", waitMs: 3000, driver: "dom" } },
+        { tool: "click", args: { tabId: tab, target: "Reply", driver: "dom" } },
+        { tool: "type", args: { tabId: tab, target: "Secret Pass", text: "topsecret", driver: "dom" } },
+        { tool: "scroll", args: { tabId: tab, direction: "bottom", driver: "dom" } },
+      ],
+    });
+    const m1 = await harness.siteMemory();
+    const s1 = m1.data?.[host];
+    check(`Site Memory learns structural controls (Search, Reply) and SPA scroll pane (#pane) ${D}`,
+      !!(s1?.targets?.search?.sel && s1?.targets?.reply?.sel === '[data-testid="reply-button"]' && s1?.scrollSel === "#pane"),
+      JSON.stringify(s1));
+    check(`Site Memory never caches password inputs or dynamic contact rows ${D}`,
+      !s1?.targets?.["secret pass"] && !s1?.targets?.mayusi && !JSON.stringify(m1.data || {}).includes("topsecret"),
+      JSON.stringify(Object.keys(s1?.targets || {})));
+
+    // 2. Reload page (wipes WeakMap) -> repeat target calls hit Site Memory cache immediately.
+    await call(hub, "navigate", { tabId: tab, url: `http://${host}/speed` });
+    await call(hub, "click", { tabId: tab, target: "Reply", driver: "dom", changes: false });
+    await call(hub, "type", { tabId: tab, target: "Search", text: "ok", driver: "dom", changes: false });
+    const m2 = await harness.siteMemory();
+    check(`after reload, repeat targets score fast Site Memory cache hits ${D}`,
+      (m2.data?.[host]?.hits || 0) >= 2 && (m2.data?.[host]?.targets?.reply?.hits || 0) >= 1,
+      JSON.stringify(m2.stats));
+
+    // 3. Auto-heal: mutate Reply button's data-testid so cached selector breaks -> still finds it and updates cache.
+    await call(hub, "javascript", { tabId: tab, code: `document.getElementById("iconReply").setAttribute("data-testid", "reply-v2")` });
+    await call(hub, "click", { tabId: tab, target: "Reply", driver: "dom", changes: false });
+    const m3 = await harness.siteMemory();
+    check(`auto-heal recovers when site redesigns a control and updates cached selector ${D}`,
+      m3.data?.[host]?.targets?.reply?.sel === '[data-testid="reply-v2"]' && (m3.data?.[host]?.misses || 0) >= 1,
+      JSON.stringify({ sel: m3.data?.[host]?.targets?.reply?.sel, misses: m3.data?.[host]?.misses }));
+
+    // 4. Clear wipes everything cleanly.
+    const cleared = await harness.clearSiteMemory();
+    const m4 = await harness.siteMemory();
+    check(`Clear learned sites empties Site Memory completely ${D}`,
+      cleared.sites === 0 && m4.stats.sites === 0 && Object.keys(m4.data || {}).length === 0,
+      JSON.stringify(m4.stats));
+  } finally {
+    await harness.clearSiteMemory().catch(() => {});
     await call(hub, "tabs", { action: "close", tabId: tab }).catch(() => {});
   }
 }

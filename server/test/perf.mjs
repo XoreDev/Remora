@@ -69,19 +69,19 @@ try {
   row("long page: read_page scope page", m, kB(m.last.length), "capped at maxChars 12,000");
   m = await measure(() => exec(page, snapshotPage, { filter: "all", query: "Item 4321", scope: "page", maxChars: 4000 }));
   row("long page: find", m, kB(m.last.length), `${scanned.all} elements scanned`);
-  m = await measure(() => exec(page, snapshotPage, { mode: "state", scope: "page", maxChars: 1e7 }));
+  m = await measure(() => exec(page, snapshotPage, { mode: "state", scope: "viewport", margin: 300, maxChars: 1e5 }));
   const stateBytes = JSON.stringify(m.last).length;
-  row("long page: pageState (internal, per action x2)", m, kB(stateBytes), `${m.last.lines.length} lines, ${m.last.texts.length} texts; never sent as is`);
+  row("long page: pageState (viewport+margin, per action x2)", m, kB(stateBytes), `${m.last.lines.length} lines, ${m.last.texts.length} texts; never sent as is`);
   const before = m.last;
-  const after = await exec(page, snapshotPage, { mode: "state", scope: "page", maxChars: 1e7 });
+  const after = await exec(page, snapshotPage, { mode: "state", scope: "viewport", margin: 300, maxChars: 1e5 });
   const rep = describeChanges(before, after, []);
   rows.push(["long page: change report sent to the agent", "-", `${rep.length} B`, "what actually leaves the extension"]);
 
   // 2. DOM changing every frame
   await page.goto(`http://127.0.0.1:${PORT}/churn`);
   m = await measure(() => exec(page, settle, 120, 700));
-  row("churning page: settle (quiet 120 ms, max 700 ms)", m, "-", "never quiet: waits the full 700 ms");
-  m = await measure(() => exec(page, snapshotPage, { mode: "state", scope: "page", maxChars: 1e7 }));
+  row("churning page: settle (quiet 120 ms, max 700 ms)", m, "-", "ignores rAF-churning nodes after 3 hits");
+  m = await measure(() => exec(page, snapshotPage, { mode: "state", scope: "viewport", margin: 300, maxChars: 1e5 }));
   row("churning page: pageState", m, kB(JSON.stringify(m.last).length), `${m.last.lines.length} lines`);
 
   // 3. Large response, no Content-Length, recording with bodies

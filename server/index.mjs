@@ -21,9 +21,22 @@ import { fileURLToPath } from "node:url";
 import { pairingStore } from "./pairing.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(SELF), "..");
+const UPDATE_SCRIPT = path.join(REPO_ROOT, "setup", "update.mjs");
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(path.dirname(SELF), "package.json"), "utf8")).version;
 // Code stamp: this file's modification time, which changes with every install or update.
 // Settings come from REMORA_*; the old OPERA_BRIDGE_* names (before the rename) still work.
 const env = (name) => process.env[`REMORA_${name}`] || process.env[`OPERA_BRIDGE_${name}`];
+const SERVER_VERSION = env("VERSION") || PKG_VERSION;
+const isSemver = (v) => /^v?\d+(?:\.\d+)+/i.test(String(v || "").trim());
+const cmpVer = (a, b) => {
+  const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+};
 const STAMP = Number(env("STAMP")) || Math.floor(fs.statSync(SELF).mtimeMs);
 const IS_DAEMON = process.argv.includes("--daemon");
 // This MCP session's id, sent with every call (as __owner) so the extension can tell sessions apart: each
@@ -81,17 +94,25 @@ const TOKEN = loadSecret("token");
 // (receive commands), never send commands, so another extension that obtained it couldn't drive the browser.
 const EXT_TOKEN = loadSecret("extension-token");
 
-if (process.argv.includes("--reload-extension")) {
+const CLI_BRIDGE_CMD = process.argv.includes("--reload-extension") ? "__reload"
+  : process.argv.includes("--check-update") ? "__check_update"
+  : process.argv.includes("--apply-update") ? "__apply_update"
+  : null;
+if (CLI_BRIDGE_CMD) {
   const { WebSocket: WS } = await import("ws");
   const sock = new WS(`ws://127.0.0.1:${PORT}`);
   const fail = (m) => { console.error(m); process.exit(1); };
-  setTimeout(() => fail("no answer from the bridge"), 5000);
+  setTimeout(() => fail("no answer from the bridge"), 10_000);
   sock.on("error", () => fail("the bridge isn't running"));
   sock.on("open", () => sock.send(JSON.stringify({ type: "hello", role: "client", token: loadSecret("token") })));
   sock.on("message", (raw) => {
     const m = JSON.parse(raw);
-    if (m.type === "welcome") return sock.send(JSON.stringify({ id: 1, method: "__reload" }));
-    if (m.id === 1) { console.log(m.error || m.result); process.exit(m.error ? 1 : 0); }
+    if (m.type === "welcome") return sock.send(JSON.stringify({ id: 1, method: CLI_BRIDGE_CMD }));
+    if (m.id === 1) {
+      const out = m.error ?? m.result;
+      console.log(typeof out === "string" ? out : JSON.stringify(out));
+      process.exit(m.error ? 1 : 0);
+    }
   });
   await new Promise(() => {});
 }
@@ -160,8 +181,36 @@ class Bridge {
   server = null;
   wss = null;
   extOrigin = null;
+  relayUpdate = null;
+  latestRelease = env("LATEST_VERSION") || null;
   // "Get token" from an extension that isn't approved yet: code -> { origin, browser, sock, at, timer }
   pairRequests = new Map();
+
+  // Optional non-blocking release check for the local connector (only when REMORA_UPDATE_REPO is set
+  // and REMORA_NO_UPDATE_CHECK is unset). Cached for 12 h in ~/.remora/update-check.json; never blocks tools.
+  #refreshLatestRelease() {
+    if (this.latestRelease || env("NO_UPDATE_CHECK")) return;
+    const repo = env("UPDATE_REPO");
+    if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+    const cacheFile = path.join(DIR, "update-check.json");
+    try {
+      const c = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+      if (c?.repo === repo && Date.now() - (c.checkedAt || 0) < 12 * 3600_000) {
+        if (c.version) this.latestRelease = c.version;
+        return;
+      }
+    } catch {}
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 3000);
+    fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      signal: ac.signal,
+      headers: { Accept: "application/vnd.github+json", "User-Agent": `Remora/${SERVER_VERSION}` },
+    }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+      const ver = String(d?.tag_name || "").replace(/^v/i, "").trim() || null;
+      if (ver) this.latestRelease = ver;
+      try { fs.writeFileSync(cacheFile, JSON.stringify({ repo, version: ver, checkedAt: Date.now() })); } catch {}
+    }).catch(() => {}).finally(() => clearTimeout(t));
+  }
 
   // Daemon: hub only, no MCP. While another bridge holds the port, ask it to hand over (it does
   // if it's a Claude session's copy or older code) and retry every 5s, e.g. while an old copy that
@@ -341,10 +390,14 @@ class Bridge {
           this.extInfo = {
             version: msg.version, browser: msg.browser || "chromium", drivers: msg.drivers || ["cdp", "dom"],
             userAgent: msg.userAgent, connectedAt: new Date().toISOString(),
+            pendingUpdate: msg.pendingUpdate || null, justUpdated: msg.justUpdated || null,
           };
           log("extension connected", msg.version || "");
         } else if (role !== "client") return sock.close(4003, "unknown role");
-        sock.send(JSON.stringify({ type: "welcome", mode: "hub" }));
+        this.#refreshLatestRelease();
+        const welcome = { type: "welcome", mode: "hub", bridgeVersion: SERVER_VERSION };
+        if (role === "client") welcome.update = this.#updateInfo();
+        sock.send(JSON.stringify(welcome));
         return;
       }
       if (msg.type === "ping") return sock.send(JSON.stringify({ type: "pong" }));
@@ -356,6 +409,8 @@ class Bridge {
           const was = this.extInfo.share?.tabId, now = msg.share?.tabId;
           if (was !== now) log(now ? `the user shares only tab ${now} (${msg.share.host}), read-only` : "sharing ended");
           this.extInfo.share = msg.share || null;
+          if ("pendingUpdate" in msg) this.extInfo.pendingUpdate = msg.pendingUpdate || null;
+          if ("justUpdated" in msg) this.extInfo.justUpdated = msg.justUpdated || null;
         }
         return;
       }
@@ -447,7 +502,9 @@ class Bridge {
   #settle(p, msg) {
     clearTimeout(p.timer);
     if (p.client) {
-      if (p.client.readyState === WebSocket.OPEN) p.client.send(JSON.stringify({ ...msg, id: p.origId }));
+      if (p.client.readyState === WebSocket.OPEN) {
+        p.client.send(JSON.stringify({ ...msg, id: p.origId, update: this.#updateInfo() }));
+      }
     } else msg.error != null ? p.reject(Object.assign(new Error(msg.error), { unknown: !!msg.unknown })) : p.resolve(msg.result);
   }
 
@@ -492,7 +549,7 @@ class Bridge {
   #onClientRequest(client, msg) {
     if (msg.id == null || !msg.method) return;
     if (msg.method === "__status") {
-      return client.send(JSON.stringify({ id: msg.id, result: this.#localStatus() }));
+      return client.send(JSON.stringify({ id: msg.id, result: this.#localStatus(), update: this.#updateInfo() }));
     }
     if (msg.method === "__pairing") {
       try { return client.send(JSON.stringify({ id: msg.id, result: this.#pairing(msg.params) })); }
@@ -506,6 +563,20 @@ class Bridge {
       if (yielded) setTimeout(() => this.#stepDown(them), 50);
       return;
     }
+    if (msg.method === "__stop") {
+      if (!IS_DAEMON) {
+        return client.send(JSON.stringify({ id: msg.id, error: "Hub is an active AI session, not the always-on daemon." }));
+      }
+      client.send(JSON.stringify({ id: msg.id, result: { stopped: true, pid: process.pid } }));
+      log("always-on bridge stopping on request");
+      setTimeout(() => {
+        for (const c of this.wss?.clients || []) c.terminate();
+        this.wss?.close();
+        this.server?.close();
+        process.exit(0);
+      }, 50);
+      return;
+    }
     if (!this.ext || this.ext.readyState !== WebSocket.OPEN) {
       return client.send(JSON.stringify({ id: msg.id, error: NOT_CONNECTED }));
     }
@@ -517,9 +588,65 @@ class Bridge {
     this.ext.send(JSON.stringify({ id, method: msg.method, params }));
   }
 
+  #updateInfo() {
+    const extVer = this.ext && isSemver(this.extInfo?.version) ? this.extInfo.version : null;
+    const pending = this.ext && isSemver(this.extInfo?.pendingUpdate) ? this.extInfo.pendingUpdate : null;
+    const latest = isSemver(this.latestRelease) ? this.latestRelease : null;
+    if (!isSemver(SERVER_VERSION)) return null;
+    if (pending && (!extVer || cmpVer(pending, extVer) > 0)) {
+      return {
+        kind: "extension_update_ready",
+        availableVersion: pending,
+        extensionVersion: extVer,
+        bridgeVersion: SERVER_VERSION,
+        command: `node "${UPDATE_SCRIPT}"`,
+        notice: `Remora v${pending} is downloaded and ready to install (extension is v${extVer || "unknown"}, local connector is v${SERVER_VERSION}). Ask the user if they would like you to apply the update now (run: node "${UPDATE_SCRIPT}").`,
+      };
+    }
+    if (extVer && cmpVer(extVer, SERVER_VERSION) > 0) {
+      return {
+        kind: "connector_outdated",
+        availableVersion: extVer,
+        extensionVersion: extVer,
+        bridgeVersion: SERVER_VERSION,
+        command: `node "${UPDATE_SCRIPT}"`,
+        notice: `The Remora browser extension updated to v${extVer}, while your local connector is still v${SERVER_VERSION}. Ask the user if they would like you to update the local connector now (run: node "${UPDATE_SCRIPT}").`,
+      };
+    }
+    if (extVer && cmpVer(SERVER_VERSION, extVer) > 0) {
+      return {
+        kind: "extension_outdated",
+        availableVersion: SERVER_VERSION,
+        extensionVersion: extVer,
+        bridgeVersion: SERVER_VERSION,
+        command: `node "${UPDATE_SCRIPT}" --apply-extension`,
+        notice: `Your local Remora connector is v${SERVER_VERSION}, while the browser extension is still v${extVer}. Ask the user if they would like you to check for and apply the extension update (run: node "${UPDATE_SCRIPT}" --apply-extension).`,
+      };
+    }
+    const maxLocal = extVer && cmpVer(extVer, SERVER_VERSION) > 0 ? extVer : SERVER_VERSION;
+    if (latest && cmpVer(latest, maxLocal) > 0) {
+      return {
+        kind: "release_available",
+        availableVersion: latest,
+        extensionVersion: extVer,
+        bridgeVersion: SERVER_VERSION,
+        command: `node "${UPDATE_SCRIPT}"`,
+        notice: `Remora v${latest} is available (currently v${maxLocal}). Ask the user if they would like you to update Remora now (run: node "${UPDATE_SCRIPT}").`,
+      };
+    }
+    return null;
+  }
+
+  updateInfo() {
+    return this.mode === "hub" ? this.#updateInfo() : this.relayUpdate;
+  }
+
   #localStatus() {
+    const update = this.#updateInfo();
     return {
+      bridgeVersion: SERVER_VERSION,
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      ...(update ? { update } : {}),
       ...(this.ext && this.extInfo?.paused ? {
         paused: true,
         pausedHelp: "The user paused Remora to do something themselves (a login, a captcha, a payment). Every call fails " +
@@ -548,7 +675,12 @@ class Bridge {
     sock.on("message", (raw) => {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
-      if (msg.type === "welcome") { this.hubSock = sock; return; }
+      if (msg.type === "welcome") {
+        this.hubSock = sock;
+        if ("update" in msg) this.relayUpdate = msg.update || null;
+        return;
+      }
+      if ("update" in msg) this.relayUpdate = msg.update || null;
       const p = this.pending.get(msg.id);
       if (!p || p.gen !== sock.gen) return;
       this.pending.delete(msg.id);
@@ -606,10 +738,30 @@ const bridge = new Bridge();
 
 if (process.argv.includes("--daemon")) {
   const logFile = path.join(DIR, "daemon.log");
-  const out = fs.createWriteStream(logFile, { flags: "a" });
+  const maxLogBytes = Math.max(1024, Number(env("LOG_MAX_BYTES")) || 2 * 1024 * 1024);
+  const rotateLog = () => {
+    try {
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size >= maxLogBytes) {
+        const backup = logFile + ".1";
+        try { fs.rmSync(backup, { force: true }); } catch {}
+        fs.renameSync(logFile, backup);
+      }
+    } catch {}
+  };
+  rotateLog();
+  let logBytes = 0;
+  try { logBytes = fs.statSync(logFile).size; } catch {}
   const origError = console.error;
   console.error = (...a) => {
-    out.write(`${new Date().toISOString()} ${a.join(" ")}\n`);
+    const line = `${new Date().toISOString()} ${a.join(" ")}\n`;
+    try {
+      if (logBytes + Buffer.byteLength(line) > maxLogBytes) {
+        rotateLog();
+        logBytes = 0;
+      }
+      fs.appendFileSync(logFile, line);
+      logBytes += Buffer.byteLength(line);
+    } catch {}
     origError(...a);
   };
   process.on("uncaughtException", (e) => log("uncaught:", e.stack || e.message));
@@ -622,60 +774,69 @@ if (process.argv.includes("--daemon")) {
 // Tool definitions are re-sent to the model with every message, so they're hand-written JSON Schema
 // (no generator boilerplate) with one short line each; shared conventions are stated once below.
 const INSTRUCTIONS =
-  "Drives the user's real browser. tabId defaults to the active tab. Elements are [N] refs from read_page/find. " +
+  "Drives the user's real browser. tabId (or tab: title/URL query, e.g. \"snapchat\") picks a tab; defaults to active tab. " +
+  "Elements take [N] refs from read_page/find OR target: \"visible name\" (+ optional waitMs up to 15000) to find-and-act in one step. " +
   "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
   "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
   "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events), " +
   "dialog:\"accept\"|\"dismiss\" (answers an alert/confirm/prompt the action opens; otherwise the result says how to answer it). " +
-  "Fewest calls: a chat reply is find name -> click -> find the message box -> type {ref, text, submit:true, waitReply:60}, " +
-  "which sends and returns their answer; then one type{...waitReply} per message. waitReply/wait timeout go up to 600 s. " +
+  "Fastest path (1 turn): chain target+waitMs steps in batch, e.g. batch([type{tab:\"chat\",target:\"Search\",text:\"Alex\",clear:true}, click{target:\"Alex\",waitMs:2000}, type{target:\"Send a chat\",text:\"hi\",submit:true,waitMs:2000}]). " +
+  "waitReply/wait timeout go up to 600 s. " +
   "An error saying \"outcome unknown\" means the action was sent but its answer was lost: it may have happened, so check the page " +
   "before repeating it. \"Paused by the user\" means they took over (a login, captcha or payment): wait for them to press " +
-  "Resume, then read the page again (old refs are refused). If status shows sharing, only reads of that one tab work.";
+  "Resume, then read the page again (old refs are refused). If status shows sharing, only reads of that one tab work. " +
+  "If a tool result ends with [Remora Update], add a brief, professional note at the end of your reply informing the user that a new Remora update is available (naming the version) and asking if they would like you to update it now; only run the updater after they confirm.";
 
 const T = {
-  tab: { type: "integer" }, ref: {}, str: { type: "string" }, num: { type: "number" },
-  bool: { type: "boolean" }, driver: { enum: ["auto", "cdp", "dom"] }, coords: { enum: ["screenshot", "css"] },
+  tab: { type: "integer" }, tabQ: { type: "string" }, ref: {}, target: { type: "string" }, waitMs: { type: "number" },
+  str: { type: "string" }, num: { type: "number" }, bool: { type: "boolean" },
+  driver: { enum: ["auto", "cdp", "dom"] }, coords: { enum: ["screenshot", "css"] },
 };
 const obj = (properties, required) => ({ type: "object", properties, ...(required ? { required } : {}) });
-const at = { tabId: T.tab, ref: T.ref, x: T.num, y: T.num };
+const tabSel = { tabId: T.tab, tab: T.tabQ };
+const at = { ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, x: T.num, y: T.num };
+// MCP tool annotations let hosts auto-approve safe read tools while gating mutations.
+const A_READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const A_READ_WEB = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+const A_NAV = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+const A_ACT = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const TOOLS = [
-  ["status", "Connection, browser and bridge state.", obj({})],
+  ["status", "Connection, browser and bridge state.", obj({}), A_READ],
   ["tabs", "list (query filters), create (url; goes in the Remora tab group), close or select (tabId), close_mine (every tab you opened).",
-    obj({ action: { enum: ["list", "create", "close", "select", "close_mine"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool })],
-  ["navigate", 'Open a URL in a tab, or "back"/"forward". Waits for load.', obj({ url: T.str, tabId: T.tab }, ["url"])],
+    obj({ action: { enum: ["list", "create", "close", "select", "close_mine"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool }), A_ACT],
+  ["navigate", 'Open a URL in a tab, or "back"/"forward". Waits for load.', obj({ url: T.str, ...tabSel }, ["url"]), A_NAV],
   ["read_page", 'Interactive elements in the viewport as [N] refs. scope "page": whole page; filter "all": add text; diff: only changes since last read.',
-    obj({ tabId: T.tab, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num })],
-  ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, tabId: T.tab }, ["query"])],
+    obj({ ...tabSel, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num }), A_READ_WEB],
+  ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
   ["get_page_text", 'Main text, 6000 chars at a time (offset continues; from "end" for the newest part of a chat or feed).',
-    obj({ tabId: T.tab, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } })],
-  ["screenshot", "Viewport image of a tab on screen, 1024px wide (maxWidth 0: full size). ref: just that element. focus: bring a background tab to the front first. Identical images aren't resent unless force.",
-    obj({ tabId: T.tab, ref: T.ref, maxWidth: T.num, quality: T.num, force: T.bool, focus: T.bool })],
-  ["click", 'Click a ref or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
-    obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str })],
-  ["hover", "Move the mouse over a ref or x/y.", obj({ ...at })],
-  ["type", "Type text: into ref (focused first) or the focused element; clear empties it first; submit presses Enter; waitReply (s) also returns the next new text (a reply).",
-    obj({ text: T.str, ref: T.ref, clear: T.bool, submit: T.bool, waitReply: T.num, tabId: T.tab }, ["text"])],
+    obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } }), A_READ_WEB],
+  ["screenshot", "Viewport image of a tab on screen, 1024px wide (maxWidth 0: full size). ref/target: just that element. focus: bring a background tab to the front first. Identical images aren't resent unless force.",
+    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, force: T.bool, focus: T.bool }), A_READ_WEB],
+  ["click", 'Click a ref, target name (+ waitMs), or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
+    obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str }), A_ACT],
+  ["hover", "Move the mouse over a ref, target name, or x/y.", obj({ ...at }), A_NAV],
+  ["type", "Type text: into ref, target name (+ waitMs), or focused element; clear empties it first; submit presses Enter; waitReply (s) also returns the next new text (a reply).",
+    obj({ text: T.str, ref: T.ref, target: T.target, waitMs: T.waitMs, clear: T.bool, submit: T.bool, waitReply: T.num, ...tabSel }, ["text"]), A_ACT],
   ["key", 'Keys, space-separated: "Enter", "ctrl+a Backspace", "shift+Tab".',
-    obj({ keys: T.str, repeat: T.num, tabId: T.tab }, ["keys"])],
-  ["scroll", "Wheel-scroll (direction, amount, at x/y), or bring a ref into view.",
-    obj({ ...at, direction: { enum: ["up", "down", "left", "right"] }, amount: T.num })],
-  ["form_input", "Set an input, select, checkbox or textarea by ref.",
-    obj({ ref: T.ref, value: { type: ["string", "number", "boolean"] }, tabId: T.tab }, ["ref", "value"])],
+    obj({ keys: T.str, repeat: T.num, ...tabSel }, ["keys"]), A_ACT],
+  ["scroll", 'Wheel-scroll (direction up/down/left/right/top/bottom, amount, at x/y), or bring a ref/target into view.',
+    obj({ ...at, direction: { enum: ["up", "down", "left", "right", "top", "bottom"] }, amount: T.num }), A_NAV],
+  ["form_input", "Set an input, select, checkbox or textarea by ref or target name.",
+    obj({ ref: T.ref, target: T.target, waitMs: T.waitMs, value: { type: ["string", "number", "boolean"] }, ...tabSel }, ["value"]), A_ACT],
   ["drag", "Drag a ref onto another ref (to), or to x/y: sortable lists, kanban cards, sliders, map pins.",
-    obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, tabId: T.tab }, ["ref"])],
-  ["upload", "Put files from this computer (absolute paths) into a file input, or the button that opens one, or drop them on a drop zone ref.",
-    obj({ ref: T.ref, paths: { type: "array", items: T.str }, tabId: T.tab }, ["ref", "paths"])],
-  ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, tabId: T.tab }, ["code"])],
+    obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, ...tabSel }, ["ref"]), A_ACT],
+  ["upload", "Put files from this computer (absolute paths) into a file input, or the button that opens one, or drop them on a drop zone ref/target.",
+    obj({ ref: T.ref, target: T.target, waitMs: T.waitMs, paths: { type: "array", items: T.str }, ...tabSel }, ["paths"]), A_ACT],
+  ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, ...tabSel }, ["code"]), A_ACT],
   ["console_messages", "Console output and errors of a tab the user is recording (popup: Record this tab); otherwise it says how.",
-    obj({ tabId: T.tab, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool })],
+    obj({ ...tabSel, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool }), A_READ_WEB],
   ["network", 'Requests of a tab the user is recording: [id] method status type size time url. filter (URL part), types ("xhr,fetch"), onlyErrors; id: that response body, if the user kept bodies.',
-    obj({ tabId: T.tab, filter: T.str, types: T.str, onlyErrors: T.bool, limit: T.num, clear: T.bool, id: T.str })],
+    obj({ ...tabSel, filter: T.str, types: T.str, onlyErrors: T.bool, limit: T.num, clear: T.bool, id: T.str }), A_READ_WEB],
   ["wait", "Wait seconds; until text/selector appears (gone: disappears) or the URL contains url; or change: until new text appears, returning it. timeout in s.",
-    obj({ tabId: T.tab, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, timeout: T.num })],
-  ["batch", 'Several calls in order, e.g. [{"tool":"click","args":{"ref":3}},{"tool":"type","args":{"text":"hi"}}]. Only the last reports changes; stops at the first error.',
-    obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"])],
-].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
+    obj({ ...tabSel, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, timeout: T.num }), A_READ_WEB],
+  ["batch", 'Several calls in order; tab/tabId from an earlier step carries forward to later steps. Only the last reports changes; stops at the first error.',
+    obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"]), A_ACT],
+].map(([name, description, inputSchema, annotations]) => ({ name, description, inputSchema, annotations }));
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input", "upload", "drag"]);
 
@@ -728,13 +889,26 @@ async function runBatch(steps) {
   if (!Array.isArray(steps) || !steps.length) throw new Error("batch needs steps: [{tool, args}]");
   if (steps.length > 25) throw new Error("batch takes at most 25 steps");
   const content = [];
+  // Carry tabId / tab query forward across steps so 1-call target batches don't repeat it.
+  let stickyTabId = null, stickyTab = null;
   for (let i = 0; i < steps.length; i++) {
     const { tool: name, args = {} } = steps[i] || {};
     const last = i === steps.length - 1;
-    const stepArgs = !last && CHANGE_TOOLS.has(name) && args.changes === undefined ? { ...args, changes: false } : args;
+    let stepArgs = { ...args };
+    if (stepArgs.tabId != null) { stickyTabId = stepArgs.tabId; stickyTab = null; }
+    else if (stepArgs.tab) { stickyTab = stepArgs.tab; stickyTabId = null; }
+    else if (name !== "status" && name !== "tabs") {
+      if (stickyTabId != null) stepArgs.tabId = stickyTabId;
+      else if (stickyTab) stepArgs.tab = stickyTab;
+    }
+    if (!last && CHANGE_TOOLS.has(name) && stepArgs.changes === undefined) stepArgs.changes = false;
     try {
       if (name === "batch") throw new Error("batch can't contain batch");
       const r = await runTool(name, stepArgs);
+      if (name === "tabs" && (args.action === "create" || args.action === "select")) {
+        const m = r.content?.[0]?.text?.match(/^\D?(\d+)\s/);
+        if (m) { stickyTabId = Number(m[1]); stickyTab = null; }
+      }
       for (const c of r.content) content.push(c.type === "text" ? { type: "text", text: `${i + 1}. ${c.text}` } : c);
     } catch (e) {
       // Nothing is retried. After a step whose outcome is unknown the page may not be where the rest expects.
@@ -749,11 +923,18 @@ async function runBatch(steps) {
   return { content };
 }
 
-const mcp = new Server({ name: "remora", version: "0.4.1" }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+function withUpdateNotice(name, res) {
+  if (name === "status") return res; // status already returns structured JSON with `update`
+  const u = bridge.updateInfo();
+  if (!u || !res?.content) return res;
+  return { ...res, content: [...res.content, { type: "text", text: `\n[Remora Update] ${u.notice}` }] };
+}
+
+const mcp = new Server({ name: "remora", version: SERVER_VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
-    return await runTool(req.params.name, req.params.arguments ?? {});
+    return withUpdateNotice(req.params.name, await runTool(req.params.name, req.params.arguments ?? {}));
   } catch (e) {
     return { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true };
   }

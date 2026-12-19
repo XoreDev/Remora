@@ -21,6 +21,7 @@ function render(s) {
   $("pair").textContent = s.status === "approval" ? "Waiting for approval…" : "Get token";
   renderPause(s);
   renderShare(s);
+  renderUpdate(s);
   // The header says what the agent can do right now: nothing while paused, one tab's reads while sharing.
   if (paused && s.status === "connected") { $("dot").className = "dot approval"; $("status").textContent = "Paused"; }
   else if (sharing && s.status === "connected") $("status").textContent = "Connected: one tab, read-only";
@@ -73,6 +74,52 @@ $("shareOn").onclick = async () => {
   if (tab) shareMessage({ action: "start", tabId: tab.id, minutes: Number($("shareMinutes").value) });
 };
 $("shareOff").onclick = () => shareMessage({ action: "stop" });
+
+// Update notice: shown only when Chrome Web Store has a staged update or extension/connector versions differ.
+const cmpVer = (a, b) => {
+  const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+};
+function renderUpdate(s) {
+  const box = $("updateBox"), note = $("updateNote"), btn = $("updateApply");
+  if (!box) return;
+  const extV = s.version || "";
+  const bridgeV = s.bridgeVersion || "";
+  const pending = s.pendingUpdate || "";
+  if (pending && cmpVer(pending, extV) > 0) {
+    box.hidden = false;
+    btn.hidden = false;
+    note.textContent = `Remora v${pending} is ready to install (currently v${extV}). Reload to apply, then ask your AI to update the local connector if needed.`;
+  } else if (extV && bridgeV && cmpVer(extV, bridgeV) > 0) {
+    box.hidden = false;
+    btn.hidden = true;
+    note.textContent = `Extension updated to v${extV}, while your local connector is still v${bridgeV}. Ask your AI to update Remora.`;
+  } else if (extV && bridgeV && cmpVer(bridgeV, extV) > 0) {
+    box.hidden = false;
+    btn.hidden = false;
+    btn.textContent = "Check for extension update";
+    note.textContent = `Local connector is v${bridgeV}, while this extension is v${extV}.`;
+  } else {
+    box.hidden = true;
+  }
+}
+$("updateApply")?.addEventListener("click", async () => {
+  const btn = $("updateApply");
+  btn.disabled = true;
+  const r = await api.runtime.sendMessage({ type: "applyUpdate" }).catch((e) => ({ error: e.message }));
+  if (r?.reloading) {
+    $("updateNote").textContent = "Applying update and reloading Remora…";
+    return;
+  }
+  btn.disabled = false;
+  if (r?.error) $("updateNote").textContent = r.error;
+  else if (r?.status === "no_update") $("updateNote").textContent = "No newer store build found yet — Chrome checks automatically in the background.";
+  else if (r?.status === "throttled") $("updateNote").textContent = "Chrome throttled update checks; it will apply automatically soon.";
+});
 
 // Taken over by another browser: Connect takes it back (the setting is still "enabled").
 const offNow = () => !enabled || status === "replaced";
@@ -212,3 +259,17 @@ $("save").onclick = async () => {
   $("save").textContent = "Saved";
   setTimeout(() => ($("save").textContent = "Save settings"), 1200);
 };
+
+async function renderSiteMem() {
+  const st = await api.runtime.sendMessage({ type: "siteMemory", action: "stats" }).catch(() => null);
+  if (!st || st.error) return;
+  $("siteMemState").textContent = st.sites
+    ? `Site memory: ${st.sites} site${st.sites === 1 ? "" : "s"}, ${st.controls} cached control${st.controls === 1 ? "" : "s"} (${st.hits} fast hit${st.hits === 1 ? "" : "s"}).`
+    : "Site memory: 0 sites learned (UI selectors only, never text or passwords).";
+  $("clearSites").disabled = !st.sites;
+}
+$("clearSites").onclick = async () => {
+  await api.runtime.sendMessage({ type: "siteMemory", action: "clear" }).catch(() => {});
+  renderSiteMem();
+};
+renderSiteMem();

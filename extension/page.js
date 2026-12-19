@@ -3,18 +3,36 @@
 //
 // Output is written for an AI agent's context window: one short line per element, refs as [12],
 // same-origin links as paths, and by default only what's in the viewport.
+// Refs live in memory (window[Symbol.for("remora.refs")] via WeakMap + WeakRef), never mutating
+// host DOM attributes, and traversal pierces open Shadow DOMs.
 
-// opts: { filter: "interactive"|"all", query, maxChars, scope: "viewport"|"page", mode: "text"|"state"|"diff" }
+// opts: { filter: "interactive"|"all", query, maxChars, scope: "viewport"|"page", mode: "text"|"state"|"diff", margin }
 // mode "state" returns data for change reports; "diff" returns only lines changed since the last read_page.
 export function snapshotPage(opts) {
-  const { filter = "interactive", query = null, maxChars = 12000, scope = "viewport", mode = "text", within = null } = opts || {};
+  const { filter = "interactive", query = null, maxChars = 12000, scope = "viewport", mode = "text", within = null, margin = 0 } = opts || {};
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
+  const getRef = (id) => {
+    const wr = reg.byId.get(String(id));
+    const el = wr?.deref?.();
+    if (el && el.isConnected) return el;
+    if (wr) reg.byId.delete(String(id));
+    return null;
+  };
+  const ensureRef = (el) => {
+    let id = reg.byEl.get(el);
+    if (!id) { id = String(reg.next++); reg.byEl.set(el, id); reg.byId.set(id, new WeakRef(el)); }
+    else if (reg.byId.get(id)?.deref?.() !== el) reg.byId.set(id, new WeakRef(el));
+    return id;
+  };
+  const up = (n) => n.parentElement || n.getRootNode?.()?.host || null;
   // The panel around an element (the chat pane around a message box): the highest ancestor that is
   // still narrower than most of the window. Replies to what's typed there show up inside it.
   const paneOf = (ref) => {
-    const el = ref != null && document.querySelector(`[data-remora-ref="${ref}"]`);
+    const el = ref != null && getRef(ref);
     if (!el) return document.body || document.documentElement;
     let pane = null;
-    for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+    for (let e = up(el); e && e !== document.body; e = up(e)) {
       const r = e.getBoundingClientRect();
       if (r.width < innerWidth * 0.85 && r.height > innerHeight * 0.4) pane = e;
       else if (pane) break;
@@ -24,18 +42,20 @@ export function snapshotPage(opts) {
   const region = paneOf(within);
   const INTERACTIVE =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
-    '[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],' +
-    '[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+    '[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],' +
+    '[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
   const CONTENT = "h1,h2,h3,h4,h5,h6,p,li,td,th,label,img[alt],figcaption,blockquote,pre";
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
-  const visible = (el) => {
-    const r = el.getBoundingClientRect();
+  const vw = innerWidth, vh = innerHeight;
+  const visibleWithRect = (el, r) => {
     if (r.width === 0 && r.height === 0) return false;
+    if (typeof el.checkVisibility === "function") return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
     const s = getComputedStyle(el);
     return s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0";
   };
-  const vw = innerWidth, vh = innerHeight;
-  const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw; };
+  const visible = (el) => visibleWithRect(el, el.getBoundingClientRect());
+  const inRectView = (r, m = 0) => r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
+  const inView = (el, m = 0) => inRectView(el.getBoundingClientRect(), m);
   const roleOf = (el) => {
     const r = el.getAttribute("role");
     if (r) return r;
@@ -49,13 +69,41 @@ export function snapshotPage(opts) {
     return { A: "link", BUTTON: "button", SELECT: "combobox", TEXTAREA: "textbox", SUMMARY: "button", IMG: "img" }[t] ||
       (/^H[1-6]$/.test(t) ? "heading" : t.toLowerCase());
   };
+  const byIdInRoot = (el, id) => {
+    if (!id) return null;
+    const root = el.getRootNode?.();
+    return (root && typeof root.getElementById === "function" && root.getElementById(id)) || document.getElementById(id);
+  };
+  const idsText = (el, attr) => {
+    const raw = (el.getAttribute(attr) || "").trim();
+    if (!raw) return "";
+    return clean(raw.split(/\s+/).map((id) => byIdInRoot(el, id)?.innerText || "").join(" "));
+  };
+  // Smart icon fallback: when an icon-only button has no aria-label or text, inspect child SVG title/label
+  // or readable data-testid/data-icon/data-tooltip so buttons read as "Reply" instead of "".
+  const iconNameOf = (el) => {
+    const sub = el.querySelector?.("svg title, svg[aria-label], [aria-label], [title], img[alt]");
+    if (sub) {
+      const t = sub.tagName?.toLowerCase() === "title" ? sub.textContent
+        : sub.getAttribute("aria-label") || sub.getAttribute("title") || sub.getAttribute("alt");
+      if (t && clean(t)) return clean(t);
+    }
+    for (const attr of ["data-tooltip", "data-icon", "data-action", "data-testid"]) {
+      const v = el.getAttribute(attr);
+      if (!v || v.length > 48 || /^[0-9a-f_-]{12,}$/i.test(v)) continue;
+      const nice = clean(v.replace(/[-_./]+/g, " "));
+      if (nice && /[a-z]{2,}/i.test(nice)) return nice;
+    }
+    return "";
+  };
   const nameOf = (el) => clean(
     el.getAttribute("aria-label") ||
-    (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby"))?.innerText) ||
+    idsText(el, "aria-labelledby") ||
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) ||
+    iconNameOf(el) || ""
   ).slice(0, 100);
   // Same-origin links as a path; long query strings dropped (they're rarely what the agent needs).
   const shortHref = (h) => {
@@ -76,33 +124,70 @@ export function snapshotPage(opts) {
   const sensitive = (el) => (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
     (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) &&
       (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
+
+  // Zero-layout pre-filter for find (query != null): skips getBoundingClientRect/getComputedStyle/innerText
+  // on the 99% of elements that cannot possibly match the query (cuts 15k-element find from ~1.2s to ~30ms).
+  // Checks whitespace-split query tokens against textContent so span-split text ("<span>Alex</span><span>Morgan</span>") matches.
+  const qTokens = query ? query.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const hasTokens = (s) => !!s && qTokens.every((tok) => s.includes(tok));
+  const quickMatch = (el, q) => {
+    const tc = el.textContent;
+    if (tc && hasTokens(tc.toLowerCase())) return true;
+    if (roleOf(el).toLowerCase().includes(q)) return true;
+    if (el.hasAttributes?.()) {
+      for (const a of el.attributes) {
+        const n = a.name;
+        if (n === "class" || n === "style" || n === "id" || n === "type" || n === "name") continue;
+        if (a.value && a.value.toLowerCase().includes(q)) return true;
+      }
+    }
+    if (!sensitive(el) && el.value && String(el.value).toLowerCase().includes(q)) return true;
+    if ((el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") && (el.id || el.parentElement?.tagName === "LABEL") && el.labels?.length && el.labels[0]?.textContent?.toLowerCase().includes(q)) return true;
+    if (el.getAttribute("aria-labelledby") && idsText(el, "aria-labelledby").toLowerCase().includes(q)) return true;
+    if (el.firstElementChild && !(tc && tc.trim()) && el.querySelector("svg title, svg[aria-label], [aria-label], [title], img[alt]")) return true;
+    return false;
+  };
+
+  // Walk light DOM + open Shadow DOM in tree order.
+  const inter = new Set();
+  const nodes = [];
+  const wantAll = filter === "all";
+  const visit = (root) => {
+    if (!root) return;
+    if (root.nodeType === 1) {
+      const isInter = root.matches(INTERACTIVE);
+      if (isInter) { inter.add(root); nodes.push(root); }
+      else if (wantAll && root.matches(CONTENT)) nodes.push(root);
+      if (root.shadowRoot) visit(root.shadowRoot);
+    }
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) visit(c);
+  };
+  visit(within != null ? region : (document.documentElement || document.body));
+
   const bares = {};
-  let next = window.__remoraNextRef || 1;
-  const inter = new Set(document.querySelectorAll(INTERACTIVE));
-  const all = filter === "all" ? document.querySelectorAll(INTERACTIVE + "," + CONTENT) : inter;
-  const nodes = within != null ? [...all].filter((el) => region.contains(el)) : all;
   const q = query ? query.toLowerCase() : null;
   const lines = [], seenLines = new Set(), offscreen = [];
   let size = 0, truncated = false, outside = 0, moreMatches = 0;
   // What each ref looked like when the agent last saw it, so an action can tell if a site reused the
   // element for something else (virtualized lists do) and follow the original instead.
-  const sigs = window.__remoraSigs || (window.__remoraSigs = {});
-  const usedRefs = new Set();
+  const sigs = reg.sigs;
 
   for (const el of nodes) {
-    if (!visible(el)) continue;
-    // find and change tracking look at the whole page / viewport respectively.
-    if (scope === "viewport" && !q && !inView(el)) { if (inter.has(el)) outside++; continue; }
+    if (q && !quickMatch(el, q)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    const inVp = inRectView(rect, margin);
+    // Viewport mode skips getComputedStyle + nameOf on offscreen elements completely.
+    if (scope === "viewport" && !q && !inVp) { if (inter.has(el)) outside++; continue; }
+    if (!visibleWithRect(el, rect)) continue;
     let line, bare = null; // bare: the line without the field's value (kept for the diff cache)
     if (inter.has(el)) {
-      // Sites that clone elements copy our attribute too; each element must have its own ref.
-      if (!el.dataset.remoraRef || usedRefs.has(el.dataset.remoraRef)) el.dataset.remoraRef = String(next++);
-      usedRefs.add(el.dataset.remoraRef);
+      const refId = ensureRef(el);
       const role = roleOf(el), name = nameOf(el);
       // A ref remembers what the agent was shown. State snapshots (for change reports) aren't shown, so
       // they only fill in refs that have no memory yet; the report itself records what it mentions.
-      if (mode !== "state" || !sigs[el.dataset.remoraRef]) sigs[el.dataset.remoraRef] = role + "|" + name;
-      line = `[${el.dataset.remoraRef}] ${role} "${name}"`;
+      if (mode !== "state" || !sigs[refId]) sigs[refId] = role + "|" + name;
+      line = `[${refId}] ${role} "${name}"`;
       if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
       let value = "";
       if (sensitive(el)) {
@@ -111,7 +196,29 @@ export function snapshotPage(opts) {
       } else if (["textbox", "combobox", "searchbox"].includes(role) && el.value) value = ` ="${clean(String(el.value)).slice(0, 60)}"`;
       let rest = "";
       if (el.type === "checkbox" || el.type === "radio") rest += el.checked ? " [x]" : " [ ]";
-      if (el.disabled) rest += " (disabled)";
+      else {
+        const ac = el.getAttribute("aria-checked");
+        if (ac === "true") rest += " [x]";
+        else if (ac === "false") rest += " [ ]";
+        else if (ac === "mixed") rest += " [-]";
+      }
+      if (el.disabled || el.getAttribute("aria-disabled") === "true") rest += " (disabled)";
+      const exp = el.getAttribute("aria-expanded");
+      if (exp === "true") rest += " (expanded)";
+      else if (exp === "false") rest += " (collapsed)";
+      if (el.getAttribute("aria-selected") === "true") rest += " (selected)";
+      const prs = el.getAttribute("aria-pressed");
+      if (prs === "true") rest += " (pressed)";
+      else if (prs === "mixed") rest += " (mixed)";
+      const cur = el.getAttribute("aria-current");
+      if (cur && cur !== "false") rest += " (current)";
+      if (el.required || el.getAttribute("aria-required") === "true") rest += " (required)";
+      if (el.getAttribute("aria-busy") === "true") rest += " (busy)";
+      const inv = el.getAttribute("aria-invalid");
+      if (inv && inv !== "false") {
+        const errMsg = idsText(el, "aria-errormessage") || idsText(el, "aria-describedby");
+        rest += errMsg ? ` (invalid: "${errMsg.slice(0, 60)}")` : " (invalid)";
+      }
       if (value) bare = line + rest;
       line += value + rest;
     } else {
@@ -120,9 +227,11 @@ export function snapshotPage(opts) {
       line = `${roleOf(el)}: ${text.slice(0, 160)}`;
     }
     if (q && !line.toLowerCase().includes(q)) continue;
-    if (scope !== "viewport" && !inView(el)) {
-      if (mode === "state") { if (inter.has(el)) offscreen.push(el.dataset.remoraRef); }
+    if (scope !== "viewport" && !inRectView(rect, 0)) {
+      if (mode === "state") { if (inter.has(el)) offscreen.push(ensureRef(el)); }
       else { line += " (offscreen)"; if (bare) bare += " (offscreen)"; }
+    } else if (mode === "state" && margin > 0 && !inRectView(rect, 0) && inter.has(el)) {
+      offscreen.push(ensureRef(el));
     }
     if (seenLines.has(line)) continue; // nested elements often repeat the same text
     if (q && lines.length >= 25) { moreMatches++; continue; }
@@ -132,25 +241,42 @@ export function snapshotPage(opts) {
     if (bare) bares[line] = bare;
     size += line.length + 1;
   }
-  window.__remoraNextRef = next;
 
   if (mode === "state") {
-    // Visible text near the elements (toasts, errors, new list items) for change reports.
+    // Visible text near the elements (toasts, errors, new list items) for change reports, including open Shadow DOM.
     const texts = new Set();
-    const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n && texts.size < 400; n = walker.nextNode()) {
-      const t = clean(n.nodeValue);
-      if (t.length < 2 || !n.parentElement || n.parentElement.closest("script,style,noscript")) continue;
-      const p = n.parentElement;
-      if (!visible(p) || !inView(p)) continue;
-      texts.add(t.slice(0, 140));
-    }
+    const walkTexts = (root) => {
+      if (!root || texts.size >= 400) return;
+      for (let n = root.firstChild; n && texts.size < 400; n = n.nextSibling) {
+        if (n.nodeType === 3) {
+          const t = clean(n.nodeValue);
+          const p = n.parentElement;
+          if (t.length >= 2 && p && !p.closest("script,style,noscript") && visible(p) && inView(p)) texts.add(t.slice(0, 140));
+        } else if (n.nodeType === 1) {
+          if (n.matches("script,style,noscript")) continue;
+          if (n.shadowRoot) walkTexts(n.shadowRoot);
+          walkTexts(n);
+        }
+      }
+    };
+    walkTexts(region);
     let a = document.activeElement;
     while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    const aRef = a ? reg.byEl.get(a) : null;
     const focus = a && a !== document.body && a !== document.documentElement
-      ? `${a.dataset?.remoraRef ? `[${a.dataset.remoraRef}] ` : ""}${roleOf(a)} "${nameOf(a)}"` : "";
-    const dialogs = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog]')]
-      .filter(visible).map((d) => `dialog "${nameOf(d).slice(0, 60)}"`);
+      ? `${aRef ? `[${aRef}] ` : ""}${roleOf(a)} "${nameOf(a)}"` : "";
+    const dialogs = [];
+    const findDialogs = (root) => {
+      if (!root) return;
+      if (root.nodeType === 1) {
+        if (root.matches('dialog[open],[role=dialog],[role=alertdialog]') && visible(root)) {
+          dialogs.push(`dialog "${nameOf(root).slice(0, 60)}"`);
+        }
+        if (root.shadowRoot) findDialogs(root.shadowRoot);
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) findDialogs(c);
+    };
+    findDialogs(document.documentElement || document.body);
     return { url: location.href, title: document.title, lines, offscreen, texts: [...texts], focus, dialogs,
       scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight, total: inter.size };
   }
@@ -162,11 +288,11 @@ export function snapshotPage(opts) {
     // older Remora are plain arrays without the value-free lines: cut the value out of those.)
     const cache = window.__remoraLastSnap;
     const prevLines = Array.isArray(cache) ? cache : cache?.lines || [], prevBares = cache?.bares || {};
-    const secretNow = (r) => { const e = document.querySelector(`[data-remora-ref="${r}"]`); return !!e && sensitive(e); };
+    const secretNow = (r) => { const e = getRef(r); return !!e && sensitive(e); };
     const scrub = (l) => {
       const r = l.match(/^\[(\d+)\]/)?.[1];
       if (!r || !secretNow(r)) return l;
-      return prevBares[l] ?? l.replace(/ ="[\s\S]*"((?: \(disabled\))?(?: \(offscreen\))?)$/, "$1");
+      return prevBares[l] ?? l.replace(/ ="[\s\S]*"((?: \([^)]*\))*)$/, "$1");
     };
     const prev = prevLines.map(scrub);
     window.__remoraLastSnap = { lines, bares };
@@ -184,6 +310,211 @@ export function snapshotPage(opts) {
   return `${head}\n` + (lines.join("\n") || (q ? `No elements match "${query}".` : "No visible elements.")) + (tail ? "\n" + tail : "");
 }
 
+// Resolves a single best visible interactive element matching `query` (for ref-less target actions
+// and single-call batch chains), piercing open Shadow DOM and registering its WeakMap ref immediately.
+// When Site Memory passes `opts.cached = { sel, role, shadow }`, checks that selector first (<1 ms)
+// and auto-heals if the page changed; also returns a stable structural selector (never for sensitive fields).
+export function findTarget(query, opts) {
+  const { prefer = null, cached = null } = opts || {};
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return { ok: false, error: "target query is empty" };
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
+  const ensureRef = (el) => {
+    let id = reg.byEl.get(el);
+    if (!id) { id = String(reg.next++); reg.byEl.set(el, id); reg.byId.set(id, new WeakRef(el)); }
+    else if (reg.byId.get(id)?.deref?.() !== el) reg.byId.set(id, new WeakRef(el));
+    return id;
+  };
+  const INTERACTIVE =
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
+    '[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],' +
+    '[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const vw = innerWidth, vh = innerHeight;
+  const roleOf = (el) => {
+    const r = el.getAttribute("role");
+    if (r) return r;
+    const t = el.tagName;
+    if (t === "INPUT") {
+      const ty = (el.type || "text").toLowerCase();
+      if (["submit", "reset", "button", "image"].includes(ty)) return "button";
+      if (["checkbox", "radio", "range", "file", "color", "date"].includes(ty)) return ty;
+      return "textbox";
+    }
+    return { A: "link", BUTTON: "button", SELECT: "combobox", TEXTAREA: "textbox", SUMMARY: "button", IMG: "img" }[t] ||
+      (/^H[1-6]$/.test(t) ? "heading" : t.toLowerCase());
+  };
+  const byIdInRoot = (el, id) => {
+    if (!id) return null;
+    const root = el.getRootNode?.();
+    return (root && typeof root.getElementById === "function" && root.getElementById(id)) || document.getElementById(id);
+  };
+  const iconNameOf = (el) => {
+    const sub = el.querySelector?.("svg title, svg[aria-label], [aria-label], [title], img[alt]");
+    if (sub) {
+      const t = sub.tagName?.toLowerCase() === "title" ? sub.textContent
+        : sub.getAttribute("aria-label") || sub.getAttribute("title") || sub.getAttribute("alt");
+      if (t && clean(t)) return clean(t);
+    }
+    for (const attr of ["data-tooltip", "data-icon", "data-action", "data-testid"]) {
+      const v = el.getAttribute(attr);
+      if (!v || v.length > 48 || /^[0-9a-f_-]{12,}$/i.test(v)) continue;
+      const nice = clean(v.replace(/[-_./]+/g, " "));
+      if (nice && /[a-z]{2,}/i.test(nice)) return nice;
+    }
+    return "";
+  };
+  const nameOf = (el) => clean(
+    el.getAttribute("aria-label") ||
+    (el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim().split(/\s+/).map((id) => byIdInRoot(el, id)?.innerText || "").join(" ")) ||
+    (el.labels && el.labels[0] && el.labels[0].innerText) ||
+    el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
+    (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) ||
+    iconNameOf(el) || ""
+  ).slice(0, 120);
+  const isVis = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    return typeof el.checkVisibility === "function"
+      ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      : (() => { const s = getComputedStyle(el); return s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0"; })();
+  };
+  const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+  const isSensitive = (el) => (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) &&
+      (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
+  const cssEsc = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
+  const attrEsc = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  // Builds a value-free, structural CSS selector for Site Memory. Returns null for sensitive fields
+  // or elements without stable structural attributes (so personal contact names / dynamic rows are never cached).
+  const buildSelector = (el) => {
+    if (!el || isSensitive(el)) return null;
+    const root = el.getRootNode?.() || document;
+    const isUnique = (sel) => { try { return root.querySelectorAll(sel).length === 1; } catch { return false; } };
+    const tag = el.tagName.toLowerCase();
+    const shadow = root !== document;
+    const testid = el.getAttribute("data-testid");
+    if (testid && testid.length <= 64 && !/^[0-9a-f-]{16,}$/i.test(testid)) {
+      const sel = `[data-testid="${attrEsc(testid)}"]`;
+      if (isUnique(sel)) return { sel, shadow };
+    }
+    const id = el.getAttribute("id");
+    // Skip generated React/framework IDs (:r1:, ember123, long hashes).
+    if (id && id.length <= 48 && !/^:|^ember\d|^mui-|^radix-|\d{5,}|^[0-9a-f-]{12,}$/i.test(id)) {
+      const sel = `#${cssEsc(id)}`;
+      if (isUnique(sel)) return { sel, shadow };
+    }
+    for (const attr of ["aria-label", "placeholder", "name", "data-icon", "data-action", "data-tooltip"]) {
+      const v = el.getAttribute(attr);
+      if (!v || v.length > 64) continue;
+      const sel = `${tag}[${attr}="${attrEsc(v)}"]`;
+      if (isUnique(sel)) return { sel, shadow };
+      const role = el.getAttribute("role");
+      if (role) {
+        const rsel = `[role="${attrEsc(role)}"][${attr}="${attrEsc(v)}"]`;
+        if (isUnique(rsel)) return { sel: rsel, shadow };
+      }
+    }
+    return null;
+  };
+  const qTokens = q.split(/\s+/).filter(Boolean);
+  const hasTokens = (s) => !!s && qTokens.every((tok) => s.includes(tok));
+
+  // Fast path (<1 ms): check cached structural selector from Site Memory before walking the DOM.
+  if (cached?.sel) {
+    let hit = null;
+    try {
+      if (!cached.shadow) {
+        hit = document.querySelector(cached.sel);
+      } else {
+        const findInShadow = (root) => {
+          if (!root) return null;
+          if (root.nodeType === 1 && root.shadowRoot) {
+            const h = root.shadowRoot.querySelector(cached.sel);
+            if (h) return h;
+            const deep = findInShadow(root.shadowRoot);
+            if (deep) return deep;
+          }
+          for (let c = root.firstElementChild; c; c = c.nextElementSibling) {
+            const h = findInShadow(c);
+            if (h) return h;
+          }
+          return null;
+        };
+        hit = findInShadow(document.documentElement);
+      }
+    } catch { hit = null; }
+    if (hit && hit.isConnected && isVis(hit) && !(hit.disabled || hit.getAttribute("aria-disabled") === "true")) {
+      const role = roleOf(hit), name = nameOf(hit);
+      const roleOk = !cached.role || role === cached.role;
+      const nameOk = hasTokens(`${role} ${name}`.toLowerCase());
+      if (roleOk && nameOk) {
+        const ref = ensureRef(hit);
+        reg.sigs[ref] = `${role}|${name.slice(0, 100)}`;
+        return { ok: true, ref, role, name: name.slice(0, 80), fromCache: true, sel: cached.sel, shadow: !!cached.shadow };
+      }
+    }
+  }
+
+  const PREFER = {
+    input: new Set(["textbox", "searchbox", "combobox"]),
+    click: new Set(["button", "link", "tab", "menuitem", "option", "checkbox", "radio", "switch"]),
+    form: new Set(["textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider"]),
+  }[prefer] || null;
+  let best = null, bestScore = -1, bestRole = "", bestName = "";
+  const visit = (root) => {
+    if (!root) return;
+    if (root.nodeType === 1) {
+      if (root.matches(INTERACTIVE)) {
+        const tc = root.textContent;
+        const quick = (tc && hasTokens(tc.toLowerCase())) ||
+          roleOf(root).toLowerCase().includes(q) ||
+          ["aria-label", "placeholder", "title", "alt", "data-testid", "data-icon", "data-tooltip", "data-action", "aria-labelledby"].some((a) => root.getAttribute(a)?.toLowerCase().includes(q)) ||
+          ((root.tagName === "INPUT" || root.tagName === "SELECT" || root.tagName === "TEXTAREA") && (root.id || root.parentElement?.tagName === "LABEL") && root.labels?.length && root.labels[0]?.textContent?.toLowerCase().includes(q)) ||
+          (!!root.firstElementChild && !(tc && tc.trim()) && !!root.querySelector("svg title, svg[aria-label], [aria-label], [title], img[alt]"));
+        if (quick) {
+          const r = root.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) {
+            const vis = typeof root.checkVisibility === "function"
+              ? root.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+              : (() => { const s = getComputedStyle(root); return s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0"; })();
+            if (vis) {
+              const role = roleOf(root), name = nameOf(root), nl = name.toLowerCase(), rl = `${role} ${nl}`;
+              let sc = 0;
+              if (nl === q) sc = 100;
+              else if (nl.startsWith(q)) sc = 82;
+              else if (new RegExp(`(^|[^\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(nl)) sc = 72;
+              else if (nl.includes(q)) sc = 55;
+              else if (rl.includes(q)) sc = 45;
+              if (sc > 0) {
+                if (r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) sc += 15;
+                if (PREFER?.has(role)) sc += 20;
+                // Slightly prefer tighter/leaf controls over huge wrapper divs carrying the whole list text.
+                if (name.length > q.length * 4 && name.length > 50) sc -= 12;
+                if (root.disabled || root.getAttribute("aria-disabled") === "true") sc -= 30;
+                if (sc > bestScore) { best = root; bestScore = sc; bestRole = role; bestName = name; }
+              }
+            }
+          }
+        }
+      }
+      if (root.shadowRoot) visit(root.shadowRoot);
+    }
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) visit(c);
+  };
+  visit(document.documentElement || document.body);
+  if (!best) return { ok: false };
+  const ref = ensureRef(best);
+  reg.sigs[ref] = `${bestRole}|${bestName.slice(0, 100)}`;
+  const built = buildSelector(best);
+  return {
+    ok: true, ref, role: bestRole, name: bestName.slice(0, 80), fromCache: false,
+    ...(built ? { sel: built.sel, shadow: built.shadow } : {}),
+  };
+}
+
 // Runs in every frame: for a child frame, its URL and whether any of it is on screen. With no explicit
 // root, IntersectionObserver measures against the top-level viewport, cross-origin frames included.
 export function frameProbe() {
@@ -199,9 +530,33 @@ export function frameProbe() {
   });
 }
 
+// Temporary bridge for MAIN-world actions (upload, HTML5 drag): stamps a one-shot attribute on the
+// target element (which the MAIN-world function removes immediately on entry).
+export function markTmpRef(ref, token) {
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return false;
+  el.setAttribute("data-remora-tmp", token);
+  return true;
+}
+
+export function clearTmpRef(token) {
+  const visit = (root) => {
+    if (!root) return false;
+    if (root.nodeType === 1) {
+      if (root.getAttribute("data-remora-tmp") === token) { root.removeAttribute("data-remora-tmp"); return true; }
+      if (root.shadowRoot && visit(root.shadowRoot)) return true;
+    }
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) if (visit(c)) return true;
+    return false;
+  };
+  return visit(document.documentElement);
+}
+
 export function refCenter(ref, scroll) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
-  if (!el) return null;
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return null;
   if (scroll) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -209,21 +564,56 @@ export function refCenter(ref, scroll) {
 
 // Element box in CSS px (for element screenshots), scrolled into view.
 export function refRect(ref) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
-  if (!el) return null;
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return null;
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const r = el.getBoundingClientRect();
   return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 
 // Main content as text, in pages of maxChars. Without <main>/<article>, page chrome (nav, header,
-// footer, aside) is left out.
+// footer, aside) is left out. Open Shadow DOM text is included too.
 export function pageText(maxChars, offset, fromEnd) {
+  const skip = "nav,header,footer,aside,[role=navigation],[role=banner],[role=contentinfo],script,style,noscript";
   const root = document.querySelector("article") || document.querySelector("main") || document.querySelector("[role=main]");
+  const hasShadow = (el) => {
+    if (!el) return false;
+    if (el.shadowRoot) return true;
+    for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (hasShadow(c)) return true;
+    return false;
+  };
+  const collectDeep = (el, filterChrome) => {
+    const chunks = [];
+    const vis = (e) => {
+      const s = getComputedStyle(e);
+      return s.display !== "none" && s.visibility !== "hidden";
+    };
+    const walk = (node, topLevel) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const t = node.nodeValue.trim();
+        if (t) chunks.push(t);
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (node.matches("script,style,noscript")) return;
+        if (topLevel && filterChrome && node.matches(skip)) return;
+        if (!vis(node)) return;
+        if (node.shadowRoot) walk(node.shadowRoot, false);
+      }
+      for (let c = node.firstChild; c; c = c.nextSibling) walk(c, false);
+    };
+    if (root) walk(root, false);
+    else for (let c = el?.firstElementChild; c; c = c.nextElementSibling) walk(c, true);
+    return chunks.join("\n");
+  };
   let text;
-  if (root) text = root.innerText || "";
-  else {
-    const skip = "nav,header,footer,aside,[role=navigation],[role=banner],[role=contentinfo],script,style,noscript";
+  if (hasShadow(root || document.body)) {
+    text = collectDeep(root || document.body, !root);
+  } else if (root) {
+    text = root.innerText || "";
+  } else {
     text = [...(document.body?.children || [])].filter((c) => !c.matches(skip)).map((c) => c.innerText || "").join("\n");
   }
   text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -240,8 +630,9 @@ export function pageText(maxChars, offset, fromEnd) {
 }
 
 export function setValue(ref, value) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
-  if (!el) return { ok: false, error: `ref ${ref} not found; call read_page again` };
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return { ok: false, error: `ref ${ref} not found; call read_page again` };
   el.scrollIntoView({ block: "center", behavior: "instant" });
   if (el.tagName === "SELECT") {
     const opt = [...el.options].find((o) => o.value == value || o.text.trim() == value);
@@ -260,39 +651,89 @@ export function setValue(ref, value) {
   } else {
     return { ok: false, error: `ref ${ref} is a ${el.tagName.toLowerCase()}, not a form field` };
   }
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   return { ok: true };
 }
 
 export function scrollRefIntoView(ref) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
-  if (!el) return false;
-  el.scrollIntoView({ block: "center", behavior: "instant" });
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return false;
+  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   return true;
 }
 
 // Resolves once the DOM has been quiet for quietMs (or after maxMs), so change reports see the result.
+// Ignores high-frequency churning nodes (tickers, rAF redraws, animations) after 3 mutations so live apps
+// don't burn the entire maxMs ceiling on every single click or keystroke.
 export function settle(quietMs, maxMs) {
   return new Promise((resolve) => {
     const start = Date.now();
-    let timer;
-    const done = () => { mo.disconnect(); clearTimeout(timer); resolve(Date.now() - start); };
-    const mo = new MutationObserver(() => {
-      clearTimeout(timer);
-      timer = setTimeout(done, quietMs);
+    let timer, maxTimer;
+    const hits = new WeakMap();
+    const noisy = new WeakSet();
+    const done = () => { mo.disconnect(); clearTimeout(timer); clearTimeout(maxTimer); resolve(Date.now() - start); };
+    const mo = new MutationObserver((muts) => {
+      let real = false;
+      for (const m of muts) {
+        const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+        if (!t || noisy.has(t)) continue;
+        let skip = false;
+        for (let p = t.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+          if (noisy.has(p)) { skip = true; break; }
+        }
+        if (skip) continue;
+        const c = (hits.get(t) || 0) + 1;
+        hits.set(t, c);
+        if (c >= 3) { noisy.add(t); continue; }
+        real = true;
+      }
+      if (real) {
+        clearTimeout(timer);
+        timer = setTimeout(done, quietMs);
+      }
     });
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     timer = setTimeout(done, quietMs);
-    setTimeout(done, maxMs);
+    maxTimer = setTimeout(done, maxMs);
   });
 }
 
-// Polls for a condition: text present, selector present, or either gone. Returns ms waited or -1.
+// Polls for a condition: text present, selector present, or either gone. Pierces open Shadow DOMs. Returns ms waited or -1.
 export function waitForCondition(cond, timeoutMs) {
+  const hasDeepText = (want) => {
+    if ((document.body?.innerText || "").includes(want)) return true;
+    const visit = (root) => {
+      if (!root) return false;
+      for (let n = root.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3 && n.nodeValue?.includes(want)) return true;
+        if (n.nodeType === 1) {
+          if (n.matches("script,style,noscript")) continue;
+          if (n.shadowRoot && visit(n.shadowRoot)) return true;
+          if (visit(n)) return true;
+        }
+      }
+      return false;
+    };
+    return visit(document.body || document.documentElement);
+  };
+  const hasDeepSel = (sel) => {
+    if (document.querySelector(sel)) return true;
+    const visit = (root) => {
+      if (!root) return false;
+      if (root.nodeType === 1) {
+        if (root.matches(sel)) return true;
+        if (root.shadowRoot && visit(root.shadowRoot)) return true;
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) if (visit(c)) return true;
+      return false;
+    };
+    return visit(document.documentElement);
+  };
   const check = () => {
-    const hasText = cond.text ? (document.body?.innerText || "").includes(cond.text) : null;
-    const hasSel = cond.selector ? !!document.querySelector(cond.selector) : null;
+    const hasText = cond.text ? hasDeepText(cond.text) : null;
+    const hasSel = cond.selector ? hasDeepSel(cond.selector) : null;
     const met = [hasText, hasSel].filter((v) => v !== null);
     if (!met.length) return true;
     return cond.gone ? met.every((v) => !v) : met.every(Boolean);
@@ -313,10 +754,19 @@ export function waitForCondition(cond, timeoutMs) {
 // If it changed, the element that now shows the remembered content is used instead (and reported),
 // or the action is refused with what changed.
 export function resolveRef(ref) {
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
+  const getRef = (id) => {
+    const wr = reg.byId.get(String(id));
+    const el = wr?.deref?.();
+    if (el && el.isConnected) return el;
+    if (wr) reg.byId.delete(String(id));
+    return null;
+  };
   const INTERACTIVE =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
-    '[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],' +
-    '[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+    '[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],' +
+    '[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const roleOf = (el) => {
     const r = el.getAttribute("role");
@@ -331,23 +781,55 @@ export function resolveRef(ref) {
     return { A: "link", BUTTON: "button", SELECT: "combobox", TEXTAREA: "textbox", SUMMARY: "button", IMG: "img" }[t] ||
       (/^H[1-6]$/.test(t) ? "heading" : t.toLowerCase());
   };
+  const byIdInRoot = (el, id) => {
+    if (!id) return null;
+    const root = el.getRootNode?.();
+    return (root && typeof root.getElementById === "function" && root.getElementById(id)) || document.getElementById(id);
+  };
+  const iconNameOf = (el) => {
+    const sub = el.querySelector?.("svg title, svg[aria-label], [aria-label], [title], img[alt]");
+    if (sub) {
+      const t = sub.tagName?.toLowerCase() === "title" ? sub.textContent
+        : sub.getAttribute("aria-label") || sub.getAttribute("title") || sub.getAttribute("alt");
+      if (t && clean(t)) return clean(t);
+    }
+    for (const attr of ["data-tooltip", "data-icon", "data-action", "data-testid"]) {
+      const v = el.getAttribute(attr);
+      if (!v || v.length > 48 || /^[0-9a-f_-]{12,}$/i.test(v)) continue;
+      const nice = clean(v.replace(/[-_./]+/g, " "));
+      if (nice && /[a-z]{2,}/i.test(nice)) return nice;
+    }
+    return "";
+  };
   const nameOf = (el) => clean(
     el.getAttribute("aria-label") ||
-    (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby"))?.innerText) ||
+    (el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim().split(/\s+/).map((id) => byIdInRoot(el, id)?.innerText || "").join(" ")) ||
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) ||
+    iconNameOf(el) || ""
   ).slice(0, 100);
   // Words that tick (12s, 3m) never identify anything.
   const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w));
-  const want = (window.__remoraSigs || {})[ref];
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
+  const want = reg.sigs[ref];
+  const el = getRef(ref);
   if (!want) return el ? { ok: true, ref } : { ok: false, error: `ref ${ref} not found; call read_page or find again` };
   const [wantRole, ...rest] = want.split("|");
   const wantName = rest.join("|");
+  // Fast path: when the element is still connected with the exact same role & name, skip the full-DOM peer scan.
+  if (el && roleOf(el) === wantRole && nameOf(el) === wantName) return { ok: true, ref };
   // Words most elements of this role share ("New Chat", "View") say nothing about which one it is.
-  const peers = [...document.querySelectorAll(INTERACTIVE)].filter((c) => roleOf(c) === wantRole);
+  const peers = [];
+  const collectPeers = (root) => {
+    if (!root) return;
+    if (root.nodeType === 1) {
+      if (root.matches(INTERACTIVE) && roleOf(root) === wantRole) peers.push(root);
+      if (root.shadowRoot) collectPeers(root.shadowRoot);
+    }
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) collectPeers(c);
+  };
+  collectPeers(document.documentElement || document.body);
   const freq = new Map();
   for (const c of peers) for (const w of new Set(words(nameOf(c)))) freq.set(w, (freq.get(w) || 0) + 1);
   const common = (w) => peers.length >= 4 && (freq.get(w) || 0) > peers.length * 0.3;
@@ -372,29 +854,37 @@ export function resolveRef(ref) {
   if (!best || bestScore < 0.5) {
     return { ok: false, error: `ref ${ref} changed: it was ${wantRole} "${wantName.slice(0, 40)}" and ${now}. Call find again.` };
   }
-  // Give it a ref of its own: it may carry a copied one (even this very ref), and acting on a shared
-  // ref would hit whichever element comes first.
-  if (!best.dataset.remoraRef || document.querySelectorAll(`[data-remora-ref="${best.dataset.remoraRef}"]`).length > 1) {
-    const n = window.__remoraNextRef || 1;
-    best.dataset.remoraRef = String(n);
-    window.__remoraNextRef = n + 1;
+  // Give it a ref of its own in the WeakMap registry (cloned elements never share refs now).
+  let bestId = reg.byEl.get(best);
+  if (!bestId) {
+    bestId = String(reg.next++);
+    reg.byEl.set(best, bestId);
+    reg.byId.set(bestId, new WeakRef(best));
+  } else if (reg.byId.get(bestId)?.deref?.() !== best) {
+    reg.byId.set(bestId, new WeakRef(best));
   }
-  window.__remoraSigs[best.dataset.remoraRef] = wantRole + "|" + nameOf(best);
-  return { ok: true, ref: best.dataset.remoraRef, note: `[${ref}] ${now}; used [${best.dataset.remoraRef}] "${nameOf(best).slice(0, 40)}"` };
+  reg.sigs[bestId] = wantRole + "|" + nameOf(best);
+  return { ok: true, ref: bestId, note: `[${ref}] ${now}; used [${bestId}] "${nameOf(best).slice(0, 40)}"` };
 }
 
 // Watching for new text (a chat reply, a result, an error) in two quick calls, so the timing loop runs
 // in the extension: page timers are throttled in background tabs (to once a minute after a while), and
 // MutationObserver callbacks and script injection are not.
-// watchStart records what's visible now and starts noting elements that get new content.
+// watchStart records what's visible now and starts noting elements that get new content (including open Shadow DOM).
 export function watchStart(within) {
+  const reg = window[Symbol.for("remora.refs")];
+  const getRef = (id) => {
+    const el = reg?.byId.get(String(id))?.deref?.();
+    return el && el.isConnected ? el : null;
+  };
+  const up = (n) => n.parentElement || n.getRootNode?.()?.host || null;
   // The panel around an element (the chat pane around a message box): the highest ancestor that is
   // still narrower than most of the window. Replies to what's typed there show up inside it.
   const paneOf = (ref) => {
-    const el = ref != null && document.querySelector(`[data-remora-ref="${ref}"]`);
+    const el = ref != null && getRef(ref);
     if (!el) return document.body || document.documentElement;
     let pane = null;
-    for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+    for (let e = up(el); e && e !== document.body; e = up(e)) {
       const r = e.getBoundingClientRect();
       if (r.width < innerWidth * 0.85 && r.height > innerHeight * 0.4) pane = e;
       else if (pane) break;
@@ -405,11 +895,13 @@ export function watchStart(within) {
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
   const old = window.__remoraWatch;
-  if (old) old.mo.disconnect();
+  if (old) { old.mo?.disconnect(); for (const m of old.mos || []) m.disconnect(); }
   // Replies and results arrive as new elements, or as text in an element that was empty. Recycled
   // list rows (an existing element whose text is swapped for another person's) don't count.
   const fresh = new Set();
-  const mo = new MutationObserver((muts) => {
+  const observed = new Set();
+  const mos = [];
+  const onMuts = (muts) => {
     for (const m of muts) {
       if (m.type === "characterData") {
         if (!(m.oldValue || "").trim() && m.target.parentElement) fresh.add(m.target.parentElement);
@@ -417,19 +909,41 @@ export function watchStart(within) {
       }
       const had = [...m.removedNodes].map((r) => r.textContent || "").join("").trim();
       for (const n of m.addedNodes) {
-        if (n.nodeType === 1) fresh.add(n);
+        if (n.nodeType === 1) { fresh.add(n); observeShadows(n); }
         else if (n.nodeType === 3 && !had) fresh.add(m.target);
       }
     }
-  });
-  mo.observe(region, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  };
+  const attachObs = (target) => {
+    if (!target || observed.has(target)) return;
+    observed.add(target);
+    const mo = new MutationObserver(onMuts);
+    mo.observe(target, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+    mos.push(mo);
+  };
+  const observeShadows = (root) => {
+    if (!root) return;
+    if (root.nodeType === 1 && root.shadowRoot) { attachObs(root.shadowRoot); observeShadows(root.shadowRoot); }
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) observeShadows(c);
+  };
+  attachObs(region);
+  observeShadows(region);
   const before = new Set();
-  const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n && before.size < 5000; n = walker.nextNode()) {
-    const t = clean(n.nodeValue);
-    if (t.length >= 2) before.add(t.slice(0, 300).replace(TICK, "#"));
-  }
-  window.__remoraWatch = { mo, fresh, before, region };
+  const walkTexts = (root) => {
+    if (!root || before.size >= 5000) return;
+    for (let n = root.firstChild; n && before.size < 5000; n = n.nextSibling) {
+      if (n.nodeType === 3) {
+        const t = clean(n.nodeValue);
+        if (t.length >= 1) before.add(t.slice(0, 300).replace(TICK, "#"));
+      } else if (n.nodeType === 1) {
+        if (n.matches("script,style,noscript")) continue;
+        if (n.shadowRoot) walkTexts(n.shadowRoot);
+        walkTexts(n);
+      }
+    }
+  };
+  walkTexts(region);
+  window.__remoraWatch = { mo: mos[0], mos, fresh, before, region };
   return true;
 }
 
@@ -440,28 +954,44 @@ export function watchCollect() {
   if (!w) return { lost: true };
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
-  const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|·|sending\.*|delivered|received|seen|opened)$/i;
-  const isFresh = (el) => { for (let e = el, i = 0; e && i < 8; e = e.parentElement, i++) if (w.fresh.has(e)) return true; return false; };
+  const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|[·•|:\-]|sending\.*|delivered|received|seen|opened|drag\s*&\s*drop to upload|drop files? here)$/i;
+  const isFresh = (el) => {
+    for (let e = el, i = 0; e && i < 24; e = e.parentElement || e.getRootNode?.()?.host, i++) {
+      if (w.fresh.has(e)) return true;
+      if (e === w.region) break;
+    }
+    return false;
+  };
   const real = [], pending = [];
   if (w.fresh.size) {
     const seen = new Set();
-    const walker = document.createTreeWalker(w.region.isConnected ? w.region : document.body, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const p = n.parentElement;
-      if (!p || !isFresh(p) || p.closest("script,style,noscript")) continue;
-      const t = clean(n.nodeValue).slice(0, 300);
-      if (t.length < 2 || CLOCK.test(t) || seen.has(t) || w.before.has(t.replace(TICK, "#"))) continue;
-      const r = p.getBoundingClientRect();
-      if (!r.width && !r.height) continue;
-      seen.add(t);
-      (/typing|is writing|…$/i.test(t) ? pending : real).push(t);
-    }
+    const walk = (root) => {
+      if (!root) return;
+      for (let n = root.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) {
+          const p = n.parentElement;
+          if (!p || !isFresh(p) || p.closest("script,style,noscript")) continue;
+          const t = clean(n.nodeValue).slice(0, 300);
+          if (!t || CLOCK.test(t) || seen.has(t) || w.before.has(t.replace(TICK, "#"))) continue;
+          const r = p.getBoundingClientRect();
+          if (!r.width && !r.height) continue;
+          seen.add(t);
+          (/typing|is writing|…$/i.test(t) ? pending : real).push(t);
+        } else if (n.nodeType === 1) {
+          if (n.matches("script,style,noscript")) continue;
+          if (n.shadowRoot) walk(n.shadowRoot);
+          walk(n);
+        }
+      }
+    };
+    walk(w.region.isConnected ? w.region : document.body);
   }
   return { real, pending, typing: /typing/i.test(document.title) };
 }
 
 export function watchStop() {
-  window.__remoraWatch?.mo.disconnect();
+  const w = window.__remoraWatch;
+  if (w) { w.mo?.disconnect(); for (const m of w.mos || []) m.disconnect(); }
   window.__remoraWatch = null;
   return true;
 }
@@ -470,9 +1000,10 @@ export function watchStop() {
 // Remora never repeats back? Same rule as snapshotPage's sensitive(), so the receipt can leave out even the
 // length of the text.
 export function focusedSensitive(ref) {
-  let a = ref != null ? document.querySelector(`[data-remora-ref="${ref}"]`) : document.activeElement;
+  const reg = window[Symbol.for("remora.refs")];
+  let a = ref != null ? reg?.byId.get(String(ref))?.deref?.() : document.activeElement;
   while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  if (!a) return false;
+  if (!a || !a.isConnected) return false;
   const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
   return (a.tagName === "INPUT" && (a.type || "").toLowerCase() === "password") ||
     (/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) &&
@@ -481,16 +1012,18 @@ export function focusedSensitive(ref) {
 
 // Records what refs looked like in a change report the agent was shown ([[ref, "role|name"], ...]).
 export function rememberSigs(pairs) {
-  const sigs = window.__remoraSigs || (window.__remoraSigs = {});
-  for (const [ref, sig] of pairs) sigs[ref] = sig;
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
+  for (const [ref, sig] of pairs) reg.sigs[ref] = sig;
   return true;
 }
 
 // Is the element under (x, y) still the ref, still showing what the agent saw? Run right before a
 // debugger click presses, so a list that moved can't turn the click into a click on someone else.
 export function hitCheck(ref, x, y) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
-  if (!el) return { ok: false, why: "gone" };
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return { ok: false, why: "gone" };
   let hit = document.elementFromPoint(x, y);
   while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
   let inside = false;
@@ -498,19 +1031,40 @@ export function hitCheck(ref, x, y) {
   if (!inside) return { ok: false, why: "something else is under the pointer" };
   // Also what it shows: a list can swap the row's content between the ref check and the press, and
   // a click on the wrong person is worse than a refused one.
-  const want = (window.__remoraSigs || {})[ref];
+  const want = reg?.sigs?.[ref];
   if (!want) return { ok: true };
   const first = (s) => (s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^\d+[smhdw]?$/.test(w))[0] || "");
   const wantName = want.split("|").slice(1).join("|");
-  // Same naming rules as snapshotPage, so labels (checkboxes), alt text and placeholders compare equal.
-  const nowName = (
+  const byIdInRoot = (id) => {
+    const root = el.getRootNode?.();
+    return (root && typeof root.getElementById === "function" && root.getElementById(id)) || document.getElementById(id);
+  };
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const iconNameOf = (e) => {
+    const sub = e.querySelector?.("svg title, svg[aria-label], [aria-label], [title], img[alt]");
+    if (sub) {
+      const t = sub.tagName?.toLowerCase() === "title" ? sub.textContent
+        : sub.getAttribute("aria-label") || sub.getAttribute("title") || sub.getAttribute("alt");
+      if (t && clean(t)) return clean(t);
+    }
+    for (const attr of ["data-tooltip", "data-icon", "data-action", "data-testid"]) {
+      const v = e.getAttribute(attr);
+      if (!v || v.length > 48 || /^[0-9a-f_-]{12,}$/i.test(v)) continue;
+      const nice = clean(v.replace(/[-_./]+/g, " "));
+      if (nice && /[a-z]{2,}/i.test(nice)) return nice;
+    }
+    return "";
+  };
+  // Same naming rules as snapshotPage, so labels (checkboxes), alt text, placeholders and icon labels compare equal.
+  const nowName = clean(
     el.getAttribute("aria-label") ||
-    (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby"))?.innerText) ||
+    (el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim().split(/\s+/).map((id) => byIdInRoot(id)?.innerText || "").join(" ")) ||
     (el.labels && el.labels[0] && el.labels[0].innerText) ||
     el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") ||
     (el.tagName === "INPUT" && ["submit", "button"].includes(el.type) ? el.value : "") ||
-    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) || ""
-  ).replace(/\s+/g, " ").trim().slice(0, 100);
+    (el.tagName === "SELECT" ? [...el.options].map((o) => o.text).join(" ") : el.innerText) ||
+    iconNameOf(el) || ""
+  ).slice(0, 100);
   return first(wantName) === first(nowName) ? { ok: true } : { ok: false, why: `it now shows "${nowName.slice(0, 40)}"` };
 }
 

@@ -6,7 +6,7 @@
 // (focus, caret moves, text insertion, form submit, scrolling). Events have isTrusted === false,
 // so sites that check it can ignore them, and native widgets (dropdown lists, file pickers) can't open.
 
-export function domInput(action, a) {
+export async function domInput(action, a) {
   const notes = [];
   const deepActive = () => {
     let el = document.activeElement;
@@ -29,9 +29,14 @@ export function domInput(action, a) {
   const modInit = { ctrlKey: !!m.ctrl, shiftKey: !!m.shift, altKey: !!m.alt, metaKey: !!m.meta };
   const originX = window.mozInnerScreenX ?? window.screenX, originY = window.mozInnerScreenY ?? window.screenY;
 
+  const getRef = (id) => {
+    const reg = window[Symbol.for("remora.refs")];
+    const el = reg?.byId.get(String(id))?.deref?.();
+    return el && el.isConnected ? el : null;
+  };
   function locate() {
     if (a.ref != null) {
-      const el = document.querySelector(`[data-remora-ref="${a.ref}"]`);
+      const el = getRef(a.ref);
       if (!el) return { error: `ref_${a.ref} not found on the page; call read_page or find again` };
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       const r = el.getBoundingClientRect();
@@ -202,27 +207,89 @@ export function domInput(action, a) {
     return true;
   }
 
-  function scrollFrom(t, dx, dy) {
+  function scrollFrom(t, dx, dy, jump, cachedSel) {
     const canScroll = (n) => {
       if (n === document.documentElement || n === document.body) return false;
       const s = getComputedStyle(n);
+      if (jump) return n.scrollHeight > n.clientHeight + 2 && /(auto|scroll|overlay)/.test(s.overflowY);
       return (dy && n.scrollHeight > n.clientHeight && /(auto|scroll|overlay)/.test(s.overflowY) &&
               (dy < 0 ? n.scrollTop > 0 : n.scrollTop + n.clientHeight < n.scrollHeight - 1)) ||
              (dx && n.scrollWidth > n.clientWidth && /(auto|scroll|overlay)/.test(s.overflowX) &&
               (dx < 0 ? n.scrollLeft > 0 : n.scrollLeft + n.clientWidth < n.scrollWidth - 1));
     };
-    let n = t;
+    const stableSel = (el) => {
+      if (!el || el === document.body || el === document.documentElement) return null;
+      const root = el.getRootNode?.();
+      if (root !== document) return null;
+      const esc = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const tid = el.getAttribute("data-testid");
+      if (tid && tid.length <= 64 && document.querySelectorAll(`[data-testid="${esc(tid)}"]`).length === 1) return `[data-testid="${esc(tid)}"]`;
+      const id = el.getAttribute("id");
+      if (id && id.length <= 48 && !/^:|^ember\d|^mui-|^radix-|\d{5,}|^[0-9a-f-]{12,}$/i.test(id)) {
+        const s = `#${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id}`;
+        try { if (document.querySelectorAll(s).length === 1) return s; } catch {}
+      }
+      const aria = el.getAttribute("aria-label");
+      if (aria && aria.length <= 64) {
+        const s = `${el.tagName.toLowerCase()}[aria-label="${esc(aria)}"]`;
+        try { if (document.querySelectorAll(s).length === 1) return s; } catch {}
+      }
+      return null;
+    };
+    let n = t, usedCached = false;
     while (n && !(n.nodeType === 1 && canScroll(n))) n = up(n);
-    const sc = n || document.scrollingElement || document.documentElement;
-    sc.scrollBy({ left: dx, top: dy, behavior: "instant" });
+    const doc = document.scrollingElement || document.documentElement;
+    // Full-height SPAs (Snapchat, Discord, Slack) keep doc unscrollable and scroll an inner pane instead:
+    // try Site Memory's cached container selector first (<0.1 ms), else find the largest visible scrollable container.
+    if (!n && doc.scrollHeight <= doc.clientHeight + 2 && (dy || jump)) {
+      if (cachedSel) {
+        try {
+          const hit = document.querySelector(cachedSel);
+          if (hit && hit.isConnected && canScroll(hit)) { n = hit; usedCached = true; }
+        } catch {}
+      }
+      if (!n) {
+        let best = null, bestArea = 0;
+        const visit = (root) => {
+          if (!root) return;
+          if (root.nodeType === 1) {
+            if (canScroll(root)) {
+              const r = root.getBoundingClientRect();
+              const area = r.width * r.height;
+              if (area > bestArea && r.width > 120 && r.height > 120) { best = root; bestArea = area; }
+            }
+            if (root.shadowRoot) visit(root.shadowRoot);
+          }
+          for (let c = root.firstElementChild; c; c = c.nextElementSibling) visit(c);
+        };
+        visit(document.body || document.documentElement);
+        n = best;
+      }
+    }
+    const sc = n || doc;
+    if (jump === "bottom") sc.scrollTo({ top: sc.scrollHeight, behavior: "instant" });
+    else if (jump === "top") sc.scrollTo({ top: 0, behavior: "instant" });
+    else sc.scrollBy({ left: dx, top: dy, behavior: "instant" });
+    const learnedSel = n ? (usedCached ? cachedSel : stableSel(n)) : null;
+    return { y: Math.round(sc.scrollTop), h: sc.scrollHeight, ...(learnedSel ? { scrollSel: learnedSel, scrollCached: usedCached } : {}) };
   }
 
   function moveFocus(dir) {
-    const list = [...document.querySelectorAll(FOCUSABLE)].filter((n) =>
+    const all = [];
+    const visit = (root) => {
+      if (!root) return;
+      if (root.nodeType === 1) {
+        if (root.matches(FOCUSABLE)) all.push(root);
+        if (root.shadowRoot) visit(root.shadowRoot);
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) visit(c);
+    };
+    visit(document.documentElement);
+    const list = all.filter((n) =>
       !n.disabled && n.tabIndex >= 0 && n.getClientRects().length && getComputedStyle(n).visibility !== "hidden");
     const order = [...list.filter((n) => n.tabIndex > 0).sort((p, q) => p.tabIndex - q.tabIndex), ...list.filter((n) => n.tabIndex === 0)];
     if (!order.length) return;
-    const i = order.indexOf(document.activeElement);
+    const i = order.indexOf(deepActive());
     const next = i < 0 ? order[dir > 0 ? 0 : order.length - 1] : order[(i + dir + order.length) % order.length];
     next.focus();
     if (isField(next)) try { next.select(); } catch {}
@@ -397,31 +464,71 @@ export function domInput(action, a) {
     }
     if (action === "scroll") {
       const t = deepAt(a.x, a.y) || document.scrollingElement || document.documentElement;
+      if (a.jump) {
+        const pos = scrollFrom(t, 0, 0, a.jump, a.scrollSel);
+        return { ok: true, pos, notes };
+      }
       const go = t.dispatchEvent(new WheelEvent("wheel", {
         bubbles: true, cancelable: true, composed: true, clientX: a.x, clientY: a.y,
         deltaX: a.dx, deltaY: a.dy, deltaMode: 0, ...modInit,
       }));
-      if (go) scrollFrom(t, a.dx, a.dy);
+      let pos = null;
+      if (go) pos = scrollFrom(t, a.dx, a.dy, null, a.scrollSel);
       else notes.push("the page handled the wheel event itself");
-      return { ok: true, notes };
+      return { ok: true, pos, notes };
     }
     if (action === "type") {
+      const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+      const isSensitive = (e) => !!e && (
+        (e.tagName === "INPUT" && (e.type || "").toLowerCase() === "password") ||
+        (/^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) &&
+          (e.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)))
+      );
       let el = deepActive();
-      // type with a ref: that field, even where the browser won't move focus into it (Firefox keeps focus
-      // in the parent page when a field there had it, so a field in an iframe can't take it).
-      const want = a.ref != null ? document.querySelector(`[data-remora-ref="${a.ref}"]`) : null;
-      if (want && el !== want) { want.focus({ preventScroll: true }); el = deepActive(); }
-      if (want && el !== want && isField(want)) {
+      // type with a ref: focus it cleanly inside this single injection (clicking only if not already focused),
+      // even where the browser won't move focus into it (Firefox iframe focus quirk).
+      const want = a.ref != null ? getRef(a.ref) : null;
+      if (a.ref != null && !want) return { ok: false, error: `ref_${a.ref} not found on the page; call read_page or find again` };
+      if (want && el !== want && !within(el, want)) {
+        want.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        const r = want.getBoundingClientRect();
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const hit = deepAt(cx, cy);
+        const t = hit && within(hit, want) ? hit : want;
+        hoverTo(t, cx, cy);
+        const pd = mouse("pointerdown", t, cx, cy, { button: 0, buttons: 1, detail: 1 });
+        const md = pd ? mouse("mousedown", t, cx, cy, { button: 0, buttons: 1, detail: 1 }) : true;
+        if (md) focusFor(t, cx, cy);
+        mouse("pointerup", t, cx, cy, { button: 0, buttons: 0, detail: 1 });
+        if (pd) mouse("mouseup", t, cx, cy, { button: 0, buttons: 0, detail: 1 });
+        mouse("click", t, cx, cy, { button: 0, buttons: 0, detail: 1 });
+        el = deepActive();
+        if (el !== want && !within(el, want)) { want.focus({ preventScroll: true }); el = deepActive(); }
+      }
+      if (a.clear) {
+        if (want && el !== want && !within(el, want) && isField(want)) {
+          setNative(want, "");
+          fireInput(want, "deleteContent");
+        } else {
+          press("ctrl+a");
+          press("Backspace");
+        }
+      }
+      const targetEl = (want && el !== want && !within(el, want) && isField(want)) ? want : el;
+      const secret = isSensitive(targetEl);
+      if (want && el !== want && !within(el, want) && isField(want)) {
         const s = want.selectionStart ?? want.value.length, e = want.selectionEnd ?? want.value.length;
         try { want.setRangeText(a.text, s, e, "end"); } catch { setNative(want, want.value + a.text); }
         fireInput(want, "insertText", a.text);
-        return { ok: true, notes: [...notes, "typed into the field directly: the browser kept focus elsewhere"] };
+        if (a.submit) { await new Promise((r) => setTimeout(r, 30)); press("Enter"); }
+        return { ok: true, secret, notes: [...notes, "typed into the field directly: the browser kept focus elsewhere"] };
       }
       if (!el || el === document.body || el === document.documentElement) {
         return { ok: false, error: "Nothing is focused. Click a text field first." };
       }
       if (!insertText(el, a.text)) return { ok: false, error: `The focused element (${describe(el)}) doesn't accept text.` };
-      return { ok: true, notes };
+      if (a.submit) { await new Promise((r) => setTimeout(r, 30)); press("Enter"); }
+      return { ok: true, secret, notes };
     }
     if (action === "key") {
       for (let r = 0; r < (a.repeat || 1); r++) for (const c of a.combos) press(c);
@@ -464,8 +571,22 @@ export function viewportInfo() {
 
 // upload: files ({ name, type, data: base64 }) into a file input, or dropped on a drop zone.
 // Sites usually hide the real <input type=file> behind a button, so a ref to the button finds its input.
-export function putFiles(ref, files) {
-  const el = document.querySelector(`[data-remora-ref="${ref}"]`);
+export function putFiles(ref, files, tmpToken) {
+  const takeTmp = (tok) => {
+    if (!tok) return null;
+    const visit = (root) => {
+      if (!root) return null;
+      if (root.nodeType === 1) {
+        if (root.getAttribute("data-remora-tmp") === tok) { root.removeAttribute("data-remora-tmp"); return root; }
+        if (root.shadowRoot) { const hit = visit(root.shadowRoot); if (hit) return hit; }
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) { const hit = visit(c); if (hit) return hit; }
+      return null;
+    };
+    return visit(document.documentElement);
+  };
+  const regEl = window[Symbol.for("remora.refs")]?.byId.get(String(ref))?.deref?.();
+  const el = (regEl && regEl.isConnected ? regEl : null) || takeTmp(tmpToken);
   if (!el) return { ok: false, error: `ref ${ref} not found on the page; call read_page or find again` };
   const isFile = (e) => e && e.tagName === "INPUT" && e.type === "file";
   const labelled = el.control || el.closest("label")?.control;
@@ -509,13 +630,17 @@ export function putFiles(ref, files) {
 // drag: where to press and release, and whether the source uses native HTML drag and drop
 // (draggable elements: real mouse input starts a browser drag the page never sees as mouse moves).
 export function dragPoints(fromRef, toRef, x, y) {
-  const src = document.querySelector(`[data-remora-ref="${fromRef}"]`);
+  const getRef = (id) => {
+    const el = window[Symbol.for("remora.refs")]?.byId.get(String(id))?.deref?.();
+    return el && el.isConnected ? el : null;
+  };
+  const src = getRef(fromRef);
   if (!src) return { ok: false, error: `ref ${fromRef} not found on the page; call read_page or find again` };
   src.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const center = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
   let to;
   if (toRef != null) {
-    const dst = document.querySelector(`[data-remora-ref="${toRef}"]`);
+    const dst = getRef(toRef);
     if (!dst) return { ok: false, error: `ref ${toRef} not found on the page; call read_page or find again` };
     to = center(dst);
   } else to = { x, y };
@@ -524,12 +649,29 @@ export function dragPoints(fromRef, toRef, x, y) {
 }
 
 // Page-event drag: HTML5 drag events for draggable sources, pointer + mouse events otherwise.
-export async function dragDom(fromRef, toRef, x, y) {
-  const src = document.querySelector(`[data-remora-ref="${fromRef}"]`);
+export async function dragDom(fromRef, toRef, x, y, tmpFrom, tmpTo) {
+  const takeTmp = (tok) => {
+    if (!tok) return null;
+    const visit = (root) => {
+      if (!root) return null;
+      if (root.nodeType === 1) {
+        if (root.getAttribute("data-remora-tmp") === tok) { root.removeAttribute("data-remora-tmp"); return root; }
+        if (root.shadowRoot) { const hit = visit(root.shadowRoot); if (hit) return hit; }
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) { const hit = visit(c); if (hit) return hit; }
+      return null;
+    };
+    return visit(document.documentElement);
+  };
+  const getRef = (id, tok) => {
+    const el = window[Symbol.for("remora.refs")]?.byId.get(String(id))?.deref?.();
+    return (el && el.isConnected ? el : null) || takeTmp(tok);
+  };
+  const src = getRef(fromRef, tmpFrom);
   if (!src) return { ok: false, error: `ref ${fromRef} not found` };
   const center = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
   const a = center(src);
-  const dst = toRef != null ? document.querySelector(`[data-remora-ref="${toRef}"]`) : null;
+  const dst = toRef != null ? getRef(toRef, tmpTo) : null;
   if (toRef != null && !dst) return { ok: false, error: `ref ${toRef} not found` };
   const b = dst ? center(dst) : { x, y };
   const tick = () => new Promise((r) => setTimeout(r, 16));

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Remora",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxpDiEMrm0iXkDJtTufv15+CwhiH9m68ha3YKO1uG2khdI9rj2190NmTng8Q1Ob3AhPgCRe9EAw3ztnSZMI8afn9eQ1nj3ZT9MWStmAd0LgQYEQLBAV/w+tOZubFTsWEX4/72OvB49oGNhnNjmsLhPvPSfLULKgf3uc7TWg5LmluSRQ9Ubl6YMe6S62A+0saq991jYaxhcUZWOEa8JfMO59+W+UvTzmSQv6GxC1qvVcGANUXnGNkNMubOVAz9ldPI+JtGZqC+JVr++UuWoBfjrjubU9fRWbFBtYhmbqFKLzuPXJTjYClPMDYcseLocvlJPaPkVFp0ggtUOLd+/pKeaQIDAQAB",
   "description": "Your AI agent rides along in this browser: it reads and drives your tabs over a private connection on your own computer.",
   "icons": {
@@ -32,6 +32,15 @@
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"
+    }
+  },
+  "commands": {
+    "pause-remora": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Pause Remora immediately"
     }
   }
 }

@@ -7,7 +7,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, harness, approveWhenAsked } from "./shared.mjs";
+import { ROOT, SERVER, TOKEN, extToken, cleanupKeys, sleep, results, check, startWeb, mcpClient, textOf, call, driveSuite, dialogSuite, frameSuite, uploadDragSuite, agentTabsSuite, sensitiveSuite, diagSuite, nativeDialogSuite, screenshotFocusSuite, ownershipSuite, setupCheckSuite, pauseSuite, editorSuite, wave1Suite, speedSuite, siteMemorySuite, harness, approveWhenAsked } from "./shared.mjs";
 import { shareSuite } from "./share.mjs";
 const ONLY_DONE = new Error("REMORA_ONLY: done");
 
@@ -169,6 +169,8 @@ try {
     setShotDelay: (ms) => popupEval(`browser.runtime.getBackgroundPage().then((w) => { w.__remoraTestShotDelay = ${ms}; return true; })`),
     plantLegacyOwners: (ids) => popupEval(`browser.storage.session.set({ agentTabs: ${JSON.stringify(ids)} }).then(() => browser.runtime.getBackgroundPage()).then((w) => w.remoraReloadOwners())`),
     shotCache: async () => JSON.parse(await popupEval("browser.runtime.getBackgroundPage().then((w) => JSON.stringify(w.remoraShotCache()))")),
+    siteMemory: async () => JSON.parse(await popupEval("browser.runtime.getBackgroundPage().then((w) => w.remoraSiteMemory()).then((r) => JSON.stringify(r))")),
+    clearSiteMemory: async () => JSON.parse(await popupEval("browser.runtime.getBackgroundPage().then((w) => w.remoraClearSiteMemory()).then((r) => JSON.stringify(r))")),
     user: {
       async answer(tabId, selector, accept) {
         const context = await contextOf(tabId);
@@ -209,6 +211,9 @@ try {
   await pauseSuite(hub, WEB_PORT, "firefox");
   await shareSuite(hub, WEB_PORT, "firefox");
   await editorSuite(hub, WEB_PORT, "firefox", { driver: "dom" });
+  await wave1Suite(hub, WEB_PORT, "firefox", { driver: "dom" });
+  await speedSuite(hub, WEB_PORT, "firefox", { driver: "dom" });
+  await siteMemorySuite(hub, WEB_PORT, "firefox");
   await agentTabsSuite(hub, WEB_PORT, "firefox", async (a, b) => {
     const r = await popupEval(`Promise.all([browser.tabs.get(${a}), browser.tabs.get(${b})]).then(([x, y]) => JSON.stringify({ group: typeof browser.tabs.group, x: x.groupId, y: y.groupId }))`);
     const v = JSON.parse(r);
