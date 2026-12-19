@@ -185,7 +185,7 @@ if (FROM) {
   const installedWith = beforePkg !== afterPkg ? installDeps() : null;
   actions.push({ step: "git_pull", installedWith });
 } else if (process.env.REMORA_UPDATE_REPO || git.mode === "local") {
-  const url = await resolveGitHubZip(process.env.REMORA_UPDATE_REPO || "XoreDev/remora");
+  const url = await resolveGitHubZip(process.env.REMORA_UPDATE_REPO || "XoreDev/Remora");
   actions.push({ step: "connector_github_release", ...(await applyZipUpdate(url)) });
 } else {
   actions.push({

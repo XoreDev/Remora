@@ -8,19 +8,48 @@ Like a remora riding with a shark, your AI works inside the browser you already 
 MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-## Quick Setup (60 Seconds — Let Your AI Do It)
+## Quick Setup (60 Seconds — Chrome Web Store + Your AI)
 
-1. **Install the Remora browser extension** (from the Chrome Web Store, or load `extension/` unpacked) and pin it to your toolbar.
+**Chrome Web Store:** [Install Remora on Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) *(works in Chrome, Opera GX, Brave, Edge, Arc, Vivaldi)*
+
+1. **Install the extension** from the [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) and pin **Remora** to your toolbar.
 2. **Copy-paste this prompt into your AI assistant** (Claude Code, Antigravity, Cursor, Codex, etc.):
 
 ```text
-Set up Remora from https://github.com/XoreDev/remora — I already installed the Chrome Web Store extension, follow SETUP.md.
+Set up Remora from https://github.com/XoreDev/Remora — I already installed the Chrome Web Store extension, follow SETUP.md.
 ```
 
-*(If you did **not** install from the Chrome Web Store, leave off that clause and your AI will walk you through loading the extension too.)*
-
 3. **Pair in one click:** click the Remora icon in your toolbar → press **Get token** → tell your AI the 6-digit code shown in the popup to approve it.
-4. **Stay up to date automatically:** when a new version ships on the Chrome Web Store, your AI will notify you after Remora calls and offer to run `node setup/update.mjs` to keep your local connector in sync.
+4. **Automatic updates:** when a new Remora version releases on the Chrome Web Store, Chrome updates the extension automatically and your AI will notify you after Remora calls and offer to run `node setup/update.mjs` to update your local connector.
+
+## Manual Install (Without Chrome Web Store)
+
+Prefer to install unpacked from source (or use Firefox / Safari)?
+
+1. **Clone or download Remora** into a folder you'll keep (e.g. `Documents/Remora`):
+   ```bash
+   git clone https://github.com/XoreDev/Remora.git
+   cd Remora/server
+   npm install
+   ```
+   *(Or download `remora-0.5.0.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
+2. **Load the extension in your browser:**
+   - **Chrome / Opera GX / Brave / Edge / Vivaldi / Arc:** open `chrome://extensions` (or `opera://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `Remora/extension` folder. Pin **Remora** to your toolbar.
+   - **Firefox / Safari:** see the full step-by-step guide in [docs/manual-setup.md](docs/manual-setup.md).
+3. **Connect your AI app (MCP):**
+   - **Claude Code:** `claude mcp add remora --scope user -- node <path-to-Remora>/server/index.mjs`
+   - **Cursor / Claude Desktop / other MCP apps:** add to `mcpServers`:
+     ```json
+     "remora": { "command": "node", "args": ["<path-to-Remora>/server/index.mjs"] }
+     ```
+   - **Start always-on bridge (optional):** `node setup/daemon.mjs start`
+4. **Pair:** click the Remora icon → **Get token** → approve the 6-digit code with:
+   ```bash
+   node setup/pair.mjs approve <code>
+   ```
+5. **Verify:** run `node setup/check.mjs`.
+
+*(Or just clone/download the repo and tell your AI `"set up Remora using SETUP.md"` — it handles steps 1–5 for you.)*
 
 ## Why Remora Instead of Playwright?
 
@@ -87,9 +116,8 @@ To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
 
 ## Setup
 
-- **Chrome Web Store + Your AI (fastest):** install the extension, then paste the prompt in [Quick Setup](#quick-setup-60-seconds--let-your-ai-do-it) above into your AI assistant. It clones this repo, installs `server/` dependencies, registers the MCP server, starts the local bridge, and pairs with your browser.
-- **Unpacked / zip install:** download `remora-<version>.zip` (or clone this repo) and tell your AI `"set up Remora using SETUP.md"`. It finds your browsers, asks which one you want, and puts every path you need on your clipboard.
-- **By hand:** [docs/manual-setup.md](docs/manual-setup.md), about 10 minutes.
+- **Chrome Web Store + Your AI (fastest):** install from the [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg), then paste the prompt in [Quick Setup](#quick-setup-60-seconds--chrome-web-store--your-ai) above into your AI assistant.
+- **Manual / unpacked install:** follow [Manual Install](#manual-install-without-chrome-web-store) above, or [docs/manual-setup.md](docs/manual-setup.md) for detailed Windows / macOS / Linux / Firefox / Safari instructions.
 - **Check it:** `node setup/check.mjs` checks bridge, pairing, connection, site access and what the browser can do,
   each with one fix, then clicks and reads a local demo page the bridge serves (in a background tab it closes;
   `--no-demo` skips it).

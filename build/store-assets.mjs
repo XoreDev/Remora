@@ -174,6 +174,160 @@ const PROMO_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const MARQUEE_HTML = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1400px; height: 560px; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: radial-gradient(760px 520px at 18% 50%, rgba(224,17,43,0.26), transparent 66%),
+                radial-gradient(640px 440px at 86% 20%, rgba(255,59,82,0.14), transparent 62%),
+                #0a0b0f;
+    color: #f3f4f6;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 64px 96px; gap: 64px;
+  }
+  .hero { display: flex; align-items: center; gap: 42px; max-width: 820px; }
+  .hero svg { width: 156px; height: 156px; flex: none; filter: drop-shadow(0 18px 42px rgba(224,17,43,0.45)); }
+  .copy { display: flex; flex-direction: column; gap: 16px; }
+  .kicker {
+    font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #ff6b7a;
+  }
+  h1 { font-size: 62px; font-weight: 850; letter-spacing: -0.04em; line-height: 1.02; }
+  h1 span { color: #ff3b52; }
+  p { font-size: 21px; line-height: 1.45; color: #a1a8b8; }
+  .pills { display: flex; flex-direction: column; gap: 14px; width: 340px; flex: none; }
+  .pill {
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);
+    border-left: 3px solid #e0112b; border-radius: 12px; padding: 15px 18px;
+  }
+  .pill strong { display: block; font-size: 15px; color: #f9fafb; margin-bottom: 3px; }
+  .pill span { font-size: 13px; color: #9ca3af; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    ${logoSvg}
+    <div class="copy">
+      <div class="kicker">Local MCP Browser Bridge · 127.0.0.1</div>
+      <h1>Remora <span>v0.5</span></h1>
+      <p>Let your AI drive the browser you already use — with your real logins, zero cloud servers, and instant human takeover.</p>
+    </div>
+  </div>
+  <div class="pills">
+    <div class="pill"><strong>Your Real Browser, Not Playwright</strong><span>No blank automation profiles or endless re-logins.</span></div>
+    <div class="pill"><strong>Site Memory Speed</strong><span>Learns value-free UI selectors for &lt;1 ms lookups.</span></div>
+    <div class="pill"><strong>100% Local &amp; Pausable</strong><span>Alt+Shift+P instant pause · paired keys on 127.0.0.1.</span></div>
+  </div>
+</body>
+</html>`;
+
+const SCREENSHOT2_HTML = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1280px; height: 800px; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: radial-gradient(840px 560px at 80% 18%, rgba(224,17,43,0.18), transparent 64%),
+                #0b0c10;
+    color: #f3f4f6;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: 58px 78px;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand svg { width: 44px; height: 44px; }
+  .brand span { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+  .tag {
+    font-size: 13px; font-weight: 600; color: #ff6b7a;
+    background: rgba(224,17,43,0.14); border: 1px solid rgba(255,71,87,0.32);
+    padding: 6px 14px; border-radius: 999px;
+  }
+  h1 { font-size: 44px; font-weight: 800; letter-spacing: -0.035em; margin-top: 14px; }
+  h1 span { color: #ff3b52; }
+  .cols { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 36px; margin-top: 26px; flex: 1; align-items: stretch; }
+  .panel {
+    background: #13141a; border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 18px; padding: 28px 30px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .panel h2 { font-size: 20px; font-weight: 700; margin-bottom: 18px; color: #f9fafb; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+  th { text-align: left; padding: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #8b93a6; border-bottom: 1px solid rgba(255,255,255,0.1); }
+  td { padding: 14px 10px 14px 0; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; line-height: 1.4; }
+  tr:last-child td { border-bottom: 0; }
+  .k { font-weight: 700; color: #e5e7eb; width: 145px; }
+  .good { color: #f3f4f6; }
+  .good b { color: #4ade80; }
+  .bad { color: #9ca3af; }
+
+  .steps { display: flex; flex-direction: column; gap: 16px; }
+  .step { display: flex; gap: 14px; align-items: flex-start; }
+  .num {
+    width: 28px; height: 28px; border-radius: 999px; background: #e0112b; color: #fff;
+    font-size: 14px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex: none; margin-top: 2px;
+  }
+  .step strong { display: block; font-size: 15px; color: #f9fafb; margin-bottom: 3px; }
+  .step p { font-size: 13.5px; color: #9ca3af; line-height: 1.45; }
+  .prompt {
+    margin-top: 10px; background: #0a0b0f; border: 1px solid rgba(255,71,87,0.34);
+    border-radius: 10px; padding: 12px 14px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: #fca5a5; line-height: 1.5;
+  }
+  .foot { font-size: 13px; color: #8b93a6; display: flex; justify-content: space-between; margin-top: 18px; }
+</style>
+</head>
+<body>
+  <div>
+    <div class="top">
+      <div class="brand">${logoSvg}<span>Remora</span></div>
+      <div class="tag">Built for real daily browser work</div>
+    </div>
+    <h1>Why Remora beats <span>Playwright</span> in your own browser.</h1>
+  </div>
+
+  <div class="cols">
+    <div class="panel">
+      <div>
+        <h2>Remora vs. Playwright</h2>
+        <table>
+          <thead><tr><th></th><th>Remora</th><th>Playwright</th></tr></thead>
+          <tbody>
+            <tr><td class="k">Browser</td><td class="good"><b>✓</b> Your real browser &amp; tabs</td><td class="bad">Separate blank profile</td></tr>
+            <tr><td class="k">Logins &amp; 2FA</td><td class="good"><b>✓</b> Already signed in</td><td class="bad">Re-login every session</td></tr>
+            <tr><td class="k">Takeover</td><td class="good"><b>✓</b> Alt+Shift+P live pause</td><td class="bad">Headless / isolated</td></tr>
+            <tr><td class="k">Speed</td><td class="good"><b>✓</b> Semantic refs + Site Memory</td><td class="bad">Heavy snapshots</td></tr>
+            <tr><td class="k">Footprint</td><td class="good"><b>✓</b> Zero extra Chromium binary</td><td class="bad">Hundreds of MB download</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div>
+        <h2>60-Second AI Setup</h2>
+        <div class="steps">
+          <div class="step"><div class="num">1</div><div><strong>Install Remora &amp; pin it</strong><p>Add the extension from Chrome Web Store.</p></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Paste 1 line to your AI</strong><p>Works with Claude, Antigravity, Cursor, Codex &amp; MCP apps:</p><div class="prompt">Set up Remora from github.com/XoreDev/Remora — I installed the Chrome Web Store extension, follow SETUP.md.</div></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Click Get token &amp; confirm</strong><p>Approve the 6-digit code once. Everything stays on 127.0.0.1.</p></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>github.com/XoreDev/Remora</span>
+    <span>Open source · Localhost 127.0.0.1 only · Zero telemetry</span>
+  </div>
+</body>
+</html>`;
+
 const browser = await webkit.launch();
 try {
   const p1 = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
@@ -187,6 +341,18 @@ try {
   await p2.screenshot({ path: path.join(outDir, "promo-small-440x280.png"), omitBackground: false });
   await p2.close();
   console.log("docs/store/promo-small-440x280.png");
+
+  const p3 = await browser.newPage({ viewport: { width: 1400, height: 560 }, deviceScaleFactor: 1 });
+  await p3.setContent(MARQUEE_HTML);
+  await p3.screenshot({ path: path.join(outDir, "marquee-1400x560.png"), omitBackground: false });
+  await p3.close();
+  console.log("docs/store/marquee-1400x560.png");
+
+  const p4 = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+  await p4.setContent(SCREENSHOT2_HTML);
+  await p4.screenshot({ path: path.join(outDir, "screenshot-2-1280x800.png"), omitBackground: false });
+  await p4.close();
+  console.log("docs/store/screenshot-2-1280x800.png");
 } finally {
   await browser.close();
 }
