@@ -97,7 +97,7 @@ const SCREENSHOT_HTML = `<!doctype html>
     </div>
     <div class="badge">100% Local · 127.0.0.1 Bridge · Zero Cloud Telemetry</div>
     <h1>Let your AI drive <span>your real browser.</span></h1>
-    <p class="lead">Connect Claude, Codex, Cursor, or any MCP-compatible AI directly to your logged-in tabs over a private localhost bridge — with instant human takeover whenever you need it.</p>
+    <p class="lead">Connect any MCP-compatible AI assistant directly to your logged-in tabs over a private localhost bridge — with instant human takeover whenever you need it.</p>
     <div class="grid">
       <div class="card">
         <h3>Private Localhost Only</h3>
@@ -314,7 +314,7 @@ const SCREENSHOT2_HTML = `<!doctype html>
         <h2>60-Second AI Setup</h2>
         <div class="steps">
           <div class="step"><div class="num">1</div><div><strong>Install Remora &amp; pin it</strong><p>Add the extension from Chrome Web Store.</p></div></div>
-          <div class="step"><div class="num">2</div><div><strong>Paste 1 line to your AI</strong><p>Works with Claude, Antigravity, Cursor, Codex &amp; MCP apps:</p><div class="prompt">Set up Remora from github.com/XoreDev/Remora — I installed the Chrome Web Store extension, follow SETUP.md.</div></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Paste 1 line to your AI</strong><p>Works with any MCP-compatible AI assistant:</p><div class="prompt">Set up Remora from github.com/XoreDev/Remora — I installed the Chrome Web Store extension, follow SETUP.md.</div></div></div>
           <div class="step"><div class="num">3</div><div><strong>Click Get token &amp; confirm</strong><p>Approve the 6-digit code once. Everything stays on 127.0.0.1.</p></div></div>
         </div>
       </div>

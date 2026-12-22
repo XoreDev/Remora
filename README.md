@@ -2,10 +2,39 @@
 
 *Your AI rides along in your real browser.*
 
-Like a remora riding with a shark, your AI works inside the browser you already use instead of launching a blank headless browser. Connect Claude Code, Claude Desktop, Antigravity, Codex, Cursor, or any MCP client to **your own browser** with your real tabs, logins, and extensions — strictly over a private `127.0.0.1` bridge.
+Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use — with your existing tabs, logins, bookmarks, and extensions — over a private, paired `127.0.0.1` connection.
 
 ```
 MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
+```
+
+## What You Can Use Remora For
+
+Because Remora runs inside your real browser with native file uploads, compact DOM understanding, Site Memory, and instant human takeover (`Alt+Shift+P`), it shines on everyday tasks that need your actual accounts, files, or live judgment:
+
+- **Selling & listing items (Facebook Marketplace, eBay, Craigslist, Depop):** Point your AI at a local folder of photos and rough notes. Remora uploads the images straight from your computer, fills out titles, descriptions, categories, condition, and pricing across multiple listings, and stops before publishing so you can review and click **Post**.
+- **Live web-app debugging & QA:** Developing on `localhost` or staging? Turn on opt-in **Record this tab** in Remora's popup so your AI can reproduce flows in your actual browser, inspect console errors and failed network calls (with response bodies if enabled), and verify UI fixes in real time.
+- **Multi-tab product, travel & vendor research:** Ask your AI to compare specs, prices, flights, apartments, or suppliers across 5–10 tabs — even on sites where you're already signed in. Remora opens them neatly inside a `"Remora"` tab group, extracts the exact details, and gives you a clean comparison table.
+- **Forms, admin portals & cloud dashboards:** Knock out repetitive multi-step forms, expense reports, CMS updates, store listings, or dashboard configurations using your existing SSO session. Hit **`Alt+Shift+P`** (or **Pause**) anytime to step in for 2FA, payment, or final approval, then press **Resume**.
+- **Creator & project workspace chores:** Upload media and thumbnails, fill metadata/release descriptions, organize bookmarks, triage GitHub issues, or update Notion, Linear, and Jira boards — with multi-step **batched actions** and **Site Memory** speeding up sites you visit often.
+- **Safe read-only help on sensitive pages:** Turn on **Share only this tab** (5–60 min, read-only) when you want your AI to analyze a report, analytics dashboard, or complex document while every click, keystroke, upload, and other tab stays completely blocked.
+
+### Example Prompts You Can Try Right Away
+
+```text
+"Draft a Facebook Marketplace listing using the photos in ~/Desktop/bike-photos: 2024 mountain bike, barely ridden, $650 OBO, local pickup. Fill everything out and pause before clicking Publish so I can review it."
+```
+
+```text
+"Open these 5 monitor links in a Remora tab group, pull panel type, refresh rate, brightness, USB-C wattage, and current price from each page, and build me a ranked comparison table."
+```
+
+```text
+"I turned on Record this tab on localhost:3000. Click through the checkout flow, grab any console errors or 4xx/5xx network responses, and tell me what broke."
+```
+
+```text
+"I shared only this tab (read-only). Read the billing table on screen and flag any unexpected charges compared to last month."
 ```
 
 ## Quick Setup (60 Seconds — Chrome Web Store + Your AI)
@@ -51,14 +80,21 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
 
 *(Or just clone/download the repo and tell your AI `"set up Remora using SETUP.md"` — it handles steps 1–5 for you.)*
 
-## Why Remora Instead of Playwright?
+## Different Tools for Different Jobs (Remora vs. Playwright)
 
-| | Remora (your real browser) | Playwright (separate automation browser) |
+Playwright is an outstanding tool for **automated end-to-end testing, CI pipelines, and reproducible clean-slate browser automation**. Remora is built for a different job: **interactive day-to-day work inside the browser you already have open**.
+
+| Best for… | **Remora** | **Playwright** |
 |---|---|---|
-| **Logins & 2FA** | Uses your real signed-in tabs & cookies | Blank profile; re-login / 2FA every time |
-| **Human + AI teamwork** | Watch live; press `Alt+Shift+P` to pause & take over for logins/checkouts | Isolated window or headless process |
-| **Speed on real apps** | Compact semantic refs, DOM change diffs, 1-turn batches & value-free Site Memory | Heavy full-page snapshots / extra browser startup |
-| **Privacy** | 100% local `127.0.0.1`, paired keys, password/OTP redaction, 1-tab read-only share | Separate binary & profile management |
+| **Primary job** | Everyday human + AI collaboration in your own browser | Automated E2E tests, CI checks, and isolated headless runs |
+| **Sessions & logins** | Reuses the signed-in tabs, cookies, and extensions you already have | Starts from a clean, reproducible test profile |
+| **Human handoff** | Watch live; press `Alt+Shift+P` anytime to take over for 2FA, checkout, or final review | Designed for unattended scripted runs |
+| **Context & speed for AI** | Compact semantic refs, DOM change diffs, 1-turn batches, and value-free Site Memory | Full programmatic DOM/network testing framework |
+| **Safety controls** | Built-in Pause, timed read-only 1-tab Share, password/OTP redaction, 6-digit localhost pairing | Configured per test suite |
+
+Use **Playwright** when you want repeatable automated test suites or clean headless execution. Use **Remora** when you want your AI assistant helping directly inside your live browser session.
+
+## Browser Support & Drivers
 
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
@@ -255,11 +291,10 @@ Everything a tool returns ends up in the AI's context, so the bridge is designed
 | Click, then check the result | 1,817 (needs a screenshot) | 39 |
 | **Whole session, incl. definitions** | **51,078** | **23,672** |
 
-`node test/scenario.mjs` runs a whole conversation, "go to Mayusi and keep replying", in a messenger that rebuilds
-its list from copied rows (like Snapchat's), shows "typing…", answers in bursts, then goes quiet, with the chat in a
-background tab: find the tab, find the person, open the chat, then one call per message that sends and returns the
-answer (or "no reply in Ns" to stop). **7 agent turns and about 215 tokens** for three exchanges. Each turn is a full
-model round trip, so fewer calls is what cuts the agent's thinking time between messages.
+`node test/scenario.mjs` benchmarks a multi-step interactive workflow in a synthetic SPA that dynamically rebuilds
+list rows from cloned DOM nodes on every update while running in a background tab: locate the tab, search and open a
+row, submit updates, and wait for live UI responses. **7 agent turns and about 215 tokens** across three round trips —
+minimizing tool turns cuts model round-trip latency dramatically.
 
 ## Limits
 
