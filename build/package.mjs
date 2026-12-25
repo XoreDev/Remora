@@ -30,7 +30,7 @@ const INCLUDE = [
   "README.md", "SETUP.md", "PRIVACY.md", "docs/manual-setup.md", "docs/releasing.md", "docs/themes.png",
   "extension", "dist/firefox", "dist/safari", "build/build.mjs", "build/safari-xcode.mjs", "setup",
   "server/index.mjs", "server/cli.mjs", "server/pairing.mjs", "server/audio.mjs",
-  "server/chat-loop.mjs", "server/workflows.mjs", "server/stt_worker.py",
+  "server/chat-loop.mjs", "server/workflows.mjs", "server/pdf.mjs", "server/stt_worker.py",
   "server/package.json", "server/pnpm-lock.yaml",
 ];
 const SKIP = (rel) => /(^|\/)remora\.svg$/.test(rel); // the icons' source; browsers use the PNGs

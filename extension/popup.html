@@ -128,6 +128,15 @@
     <button id="listenOff" hidden>Stop listening</button>
     <p id="listenHelp">Lets your AI transcribe live tab audio (videos, calls, streams) locally on this PC. Audio stays audible; Pause or Disconnect stops it.</p>
   </section>
+  <details id="wfBox">
+    <summary>Record Workflow (0-token macro)</summary>
+    <div class="settings">
+      <p id="wfState" style="margin:0;color:var(--muted);font-size:12px;">Click Record, perform a task once, and replay it at 0 LLM tokens.</p>
+      <input id="wfName" type="text" placeholder="workflow-name (e.g. ebay-draft)" autocomplete="off">
+      <button id="wfStart" type="button">Record Workflow</button>
+      <button id="wfStop" type="button" hidden>Stop &amp; Save Workflow</button>
+    </div>
+  </details>
   <details id="activityBox">
     <summary>Recent activity (value-free)</summary>
     <ul id="activityList"></ul>
@@ -138,6 +147,10 @@
     <div class="settings">
       <label class="check"><input id="ghostHalo" type="checkbox"> Show visual highlight halo on clicks</label>
       <label class="check"><input id="actionShield" type="checkbox"> Confirm uploads &amp; sensitive clicks (Shield)</label>
+      <button id="blockSiteBtn" type="button" hidden>Block this site</button>
+      <label>Blocked sites (never accessible to AI)
+        <input id="blockedDomains" type="text" placeholder="chase.com, 1password.com" autocomplete="off">
+      </label>
       <label>Bridge token
         <input id="token" type="password" placeholder="contents of ~/.remora/token" autocomplete="off">
       </label>

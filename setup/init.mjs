@@ -55,10 +55,16 @@ for (const c of CANDIDATES) {
   report.push({ client: c.name, status: DRY_RUN ? (existed ? "would_update" : "would_add") : (existed ? "updated" : "added"), file: c.file });
 }
 
+const version = JSON.parse(fs.readFileSync(path.join(REPO, "extension", "manifest.json"), "utf8")).version;
 console.log(JSON.stringify({
   ok: true,
+  version,
   dryRun: DRY_RUN,
   entry: serverEntry,
   clients: report,
   claudeCodeCmd: `claude mcp add remora --scope user -- node "${ENTRY}"`,
+  ...(process.platform === "darwin" ? {
+    safariAppCmd: `node "${path.join(REPO, "build", "safari-xcode.mjs")}" --build`,
+    launchAgentCmd: `node "${path.join(REPO, "setup", "daemon.mjs")}" install-startup`,
+  } : {}),
 }, null, 2));

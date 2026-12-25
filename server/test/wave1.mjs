@@ -31,7 +31,7 @@ try {
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env, stderr: "pipe" }));
   const { tools } = await client.listTools();
   const byName = new Map(tools.map((t) => [t.name, t]));
-  check("every MCP tool exposes annotations", tools.length === 27 && tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean"),
+  check("every MCP tool exposes annotations", tools.length === 28 && tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean"),
     `${tools.length} tools`);
   const readTools = ["status", "read_page", "find", "get_page_text", "extract", "screenshot", "console_messages", "network", "wait", "listen"];
   check("read tools have readOnlyHint:true and destructiveHint:false",

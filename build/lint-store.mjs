@@ -30,8 +30,12 @@ const manifest = JSON.parse(fs.readFileSync(path.join(EXT, "manifest.json"), "ut
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO, "server", "package.json"), "utf8"));
 const privacy = fs.readFileSync(path.join(REPO, "PRIVACY.md"), "utf8");
 
-// 1. Version parity
+// 1. Unified version parity across extension, server, and every browser target (Chromium, Firefox, Safari)
 assert("version parity (manifest === package.json)", manifest.version === pkg.version, `manifest=${manifest.version} pkg=${pkg.version}`);
+for (const target of ["chromium", "firefox", "safari"]) {
+  const tm = JSON.parse(fs.readFileSync(path.join(REPO, "dist", target, "manifest.json"), "utf8"));
+  assert(`version parity (dist/${target} === ${manifest.version})`, tm.version === manifest.version, `got ${tm.version}`);
+}
 
 // 2. Permission parity with PRIVACY.md
 for (const perm of manifest.permissions || []) {
@@ -39,7 +43,7 @@ for (const perm of manifest.permissions || []) {
 }
 
 // 3. Required extension files exist
-for (const f of ["background.js", "page.js", "dom.js", "report.js", "overlay.js", "audio-hook.js", "offscreen.html", "offscreen.js", "popup.html", "popup.js", "bg/activity.js", "bg/shield.js"]) {
+for (const f of ["background.js", "page.js", "dom.js", "report.js", "overlay.js", "recorder.js", "audio-hook.js", "offscreen.html", "offscreen.js", "popup.html", "popup.js", "bg/activity.js", "bg/shield.js"]) {
   assert(`extension/${f} exists`, fs.existsSync(path.join(EXT, f)));
 }
 

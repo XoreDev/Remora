@@ -24,6 +24,7 @@ const suites = [
   { file: "audio.mjs", evidence: "local audio pipeline (ffmpeg/WAV/STT) and Fast-Chat Autopilot loop (Node only)", ready: true },
   { file: "chat-speed.mjs", evidence: `hot-focus typing speed, Think-Time Masking pulse & Engine A voice-note grab (${path.basename(chromium)})`, ready: fs.existsSync(chromium), need: "OPERA_EXE" },
   { file: "v1-features.mjs", evidence: `v1.0 Phases 1-4: ask_user, Shield, SoM, extract, WebMCP, captions, workflow, CLI & store lint (${path.basename(chromium)})`, ready: fs.existsSync(chromium), need: "OPERA_EXE" },
+  { file: "v1-1-features.mjs", evidence: `v1.1 Phases 1-6: injection guard, blocklist, parallel extract/batch, devtools perf/a11y/emulate, recorder, fullPage/diff, downloads & PDF`, ready: true },
   { file: "e2e-webkit.mjs", evidence: "WebKit page harness: the extension's page code in WebKit, not the Safari extension runtime",
     ready: !!process.env.PLAYWRIGHT_CORE, need: "PLAYWRIGHT_CORE" },
   { file: "e2e.mjs", evidence: `Chromium extension integration (${path.basename(chromium)})`, ready: fs.existsSync(chromium), need: "OPERA_EXE" },

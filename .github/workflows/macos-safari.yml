@@ -48,6 +48,7 @@ jobs:
           node test/wave1.mjs
           node test/update.mjs
           node test/audio.mjs
+          node test/v1-1-features.mjs
 
       - name: Verify macOS LaunchAgent installer (sandboxed REMORA_DIR)
         run: |

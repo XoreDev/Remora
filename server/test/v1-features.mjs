@@ -119,7 +119,7 @@ try {
   const { tools } = await mcp.listTools();
   const schemaBytes = JSON.stringify(tools).length;
   const schemaTokens = Math.round(schemaBytes / 4);
-  check("27-tool MCP schema stays ultra-compact (<3000 tokens)", tools.length === 27 && schemaTokens < 3000, `${tools.length} tools, ${schemaBytes} B (~${schemaTokens} tokens)`);
+  check("MCP tool schema stays ultra-compact (<3500 tokens)", tools.length >= 27 && schemaTokens < 3500, `${tools.length} tools, ${schemaBytes} B (~${schemaTokens} tokens)`);
   console.log(`  (Measured Remora v1.0 full JSON tool schema: ${tools.length} tools, ${schemaBytes} chars ≈ ${schemaTokens} tokens)`);
 
   const lint = spawnSync(process.execPath, [path.join(ROOT, "build", "lint-store.mjs")], { encoding: "utf8" });

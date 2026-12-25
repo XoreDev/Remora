@@ -22,6 +22,7 @@ import { pairingStore } from "./pairing.mjs";
 import { createAudioEngine } from "./audio.mjs";
 import { createChatAutopilot } from "./chat-loop.mjs";
 import { createWorkflowEngine } from "./workflows.mjs";
+import { extractPdfText } from "./pdf.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SELF), "..");
@@ -448,6 +449,15 @@ class Bridge {
       if (role === "extension" && msg.type === "autopilot_stop") {
         if (msg.tabId != null) autopilot.stop(msg.tabId);
         else autopilot.stopAll("stopped from popup");
+        return;
+      }
+      if (role === "extension" && msg.type === "workflow_save") {
+        try {
+          workflowEngine.save({ name: msg.name, description: msg.description || "", steps: msg.steps || [] });
+          log(`saved recorded workflow "${msg.name}" (${(msg.steps || []).length} steps)`);
+        } catch (e) {
+          log("workflow_save error:", e.message);
+        }
         return;
       }
       if (role === "extension") this.#onExtResponse(msg, sock.gen);
@@ -885,10 +895,10 @@ const TOOLS = [
   ["find", "Search page elements.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
   ["get_page_text", "Page text (6000 chars; from:end).",
     obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } }), A_READ_WEB],
-  ["extract", "Structured data: products|table|article|chat|links|forms.",
-    obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms"] }, maxItems: T.num, ...tabSel }), A_READ_WEB],
-  ["screenshot", "Tab JPEG (896px); annotate:true draws [N] badges.",
-    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, annotate: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
+  ["extract", "Structured data: products|table|article|chat|links|forms|pdf. urls[] runs in parallel.",
+    obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms", "pdf"] }, maxItems: T.num, urls: { type: "array", items: T.str }, keepTabs: T.bool, ...tabSel }), A_READ_WEB],
+  ["screenshot", "Tab JPEG (896px); annotate:true draws [N] badges; fullPage/diff supported.",
+    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, annotate: T.bool, fullPage: T.bool, diff: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
   ["click", "Click ref, target, or x/y.",
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str }), A_ACT],
   ["hover", "Hover ref, target, or x/y.", obj({ ...at }), A_NAV],
@@ -913,12 +923,14 @@ const TOOLS = [
     obj({ ...tabSel, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool }), A_READ_WEB],
   ["network", "Recorded tab requests (id=body).",
     obj({ ...tabSel, filter: T.str, types: T.str, onlyErrors: T.bool, limit: T.num, clear: T.bool, id: T.str }), A_READ_WEB],
+  ["devtools", "perf (Core Web Vitals), a11y audit, emulate (mobile/dark/network), reset.",
+    obj({ action: { enum: ["perf", "a11y", "emulate", "reset"] }, preset: { enum: ["iphone", "pixel", "ipad", "desktop"] }, width: T.num, height: T.num, dpr: T.num, mobile: T.bool, colorScheme: { enum: ["dark", "light"] }, reducedMotion: T.bool, network: { enum: ["normal", "slow-3g", "fast-3g", "offline"] }, ...tabSel }, ["action"]), A_NAV],
   ["listen", "Voice notes (<300ms), captions (20ms), or live tab audio.",
     obj({ mode: { enum: ["auto", "voice_note", "captions", "tab", "live"] }, action: { enum: ["capture", "start", "read", "stop"] }, ref: T.ref, target: T.target, duration: T.num, stopOnSilence: T.bool, language: T.str, transcribe: T.bool, saveAudio: T.bool, silent: T.bool, ...tabSel }), A_READ_WEB],
-  ["wait", "Wait seconds, condition, or change:true (replies/audio).",
-    obj({ ...tabSel, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, autoTyping: T.bool, autoListen: T.bool, timeout: T.num }), A_READ_WEB],
-  ["batch", "Run [{tool,args}] in 1 turn.",
-    obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"]), A_ACT],
+  ["wait", "Wait seconds, condition, download:true, or change:true (replies/audio).",
+    obj({ ...tabSel, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, download: T.bool, autoTyping: T.bool, autoListen: T.bool, timeout: T.num }), A_READ_WEB],
+  ["batch", "Run [{tool,args}] in 1 turn (parallel:true for read-only multi-tab fan-out).",
+    obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) }, parallel: T.bool }, ["steps"]), A_ACT],
   ["workflow", "0-token local macros: save|run|list|delete.",
     obj({ action: { enum: ["save", "run", "list", "delete"] }, name: T.str, description: T.str, steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) }, vars: { type: "object" }, ...tabSel }, ["action"]), A_ACT],
   ["chat_autopilot", "Sub-2s local chat loop (Ollama/API).",
@@ -956,7 +968,19 @@ const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v
 async function runTool(name, args) {
   if (!TOOL_NAMES.has(name)) throw new Error(`Unknown tool ${name}`);
   if (name === "status") return text(await bridge.call("__status"));
-  if (name === "batch") return runBatch(args.steps);
+  if (name === "batch") return runBatch(args.steps, !!args.parallel);
+  if (name === "extract" && Array.isArray(args.urls) && args.urls.length) {
+    return runParallelExtract(args);
+  }
+  if (name === "extract" && args.kind === "pdf") {
+    const r = await bridge.call("extract", args);
+    if (!r?.base64) return text(r);
+    const parsed = extractPdfText(Buffer.from(r.base64, "base64"), Number(args.maxItems) > 500 ? Number(args.maxItems) : 12_000);
+    return text({ kind: "pdf", url: r.url, ...parsed });
+  }
+  if (name === "wait" && args.download) {
+    return text(await waitForDownload({ timeoutSec: args.timeout ?? 30 }));
+  }
   if (name === "upload") {
     const { paths, ...rest } = args;
     // Sensitive Action Shield pre-flight: when enabled, ask the user BEFORE reading any bytes from disk!
@@ -969,9 +993,10 @@ async function runTool(name, args) {
   if (name === "screenshot") {
     const r = await bridge.call("screenshot", args);
     if (r.unchanged) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);
+    const diffStr = r.diff ? ` | diff: ${r.diff.changedPct}% changed${r.diff.region ? ` in (${r.diff.region.x},${r.diff.region.y} ${r.diff.region.width}x${r.diff.region.height})` : ""}` : "";
     const note = r.element
       ? `element [${r.element}] ${r.width}x${r.height}; act on it by ref`
-      : `tab ${r.tabId} ${r.width}x${r.height}` + (r.annotatedCount ? ` (${r.annotatedCount} [N] refs annotated)` : "") + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "");
+      : `tab ${r.tabId} ${r.width}x${r.height}${r.fullPage ? " fullPage" : ""}` + (r.annotatedCount ? ` (${r.annotatedCount} [N] refs annotated)` : "") + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "") + diffStr;
     return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${r.switched || ""}${note} via ${r.driver}` }] };
   }
   if (name === "workflow") {
@@ -1052,9 +1077,97 @@ async function runTool(name, args) {
   return text(await bridge.call(name, args));
 }
 
-async function runBatch(steps) {
+const TEMP_DL_RE = /\.(crdownload|part|download|tmp|opdownload)$/i;
+async function waitForDownload({ timeoutSec = 30 } = {}) {
+  const dlDir = process.env.REMORA_DOWNLOADS_DIR || path.join(os.homedir(), "Downloads");
+  if (!fs.existsSync(dlDir)) throw new Error(`Downloads folder not found: ${dlDir}`);
+  const snap = new Map();
+  for (const name of fs.readdirSync(dlDir)) {
+    try {
+      const st = fs.statSync(path.join(dlDir, name));
+      if (st.isFile()) snap.set(name, st.mtimeMs);
+    } catch {}
+  }
+  const deadline = Date.now() + Math.min(Math.max(Number(timeoutSec) || 30, 1), 300) * 1000;
+  const t0 = Date.now();
+  const seenSizes = new Map();
+  while (Date.now() < deadline) {
+    for (const name of fs.readdirSync(dlDir)) {
+      if (TEMP_DL_RE.test(name) || name.startsWith(".")) continue;
+      const full = path.join(dlDir, name);
+      let st;
+      try { st = fs.statSync(full); } catch { continue; }
+      if (!st.isFile() || st.size === 0) continue;
+      const prevMtime = snap.get(name);
+      if (prevMtime != null && st.mtimeMs <= prevMtime) continue;
+      const prev = seenSizes.get(name);
+      if (prev && prev.size === st.size && Date.now() - prev.at >= 350) {
+        return { ok: true, name, path: full, bytes: st.size, elapsedMs: Date.now() - t0 };
+      }
+      if (!prev || prev.size !== st.size) seenSizes.set(name, { size: st.size, at: Date.now() });
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { ok: false, error: `No completed download detected in ${dlDir} within ${timeoutSec}s.` };
+}
+
+const PARALLEL_READ_TOOLS = new Set(["status", "read_page", "find", "get_page_text", "extract", "screenshot", "console_messages", "network", "devtools"]);
+
+async function runParallelExtract({ urls, kind = "article", maxItems = 25, keepTabs = false, browser }) {
+  const list = urls.map((u) => String(u || "").trim()).filter(Boolean).slice(0, 6);
+  if (!list.length) throw new Error("extract urls[] must contain at least one URL");
+  const t0 = Date.now();
+  const opened = [];
+  try {
+    const created = await Promise.allSettled(list.map((url) => bridge.call("tabs", { action: "create", url, active: false, ...(browser ? { browser } : {}) })));
+    const tabs = created.map((r, i) => {
+      if (r.status !== "fulfilled") return { url: list[i], error: r.reason?.message || "tab create failed", tabId: null };
+      const m = String(r.value || "").match(/^\D?(\d+)\s/);
+      const tabId = m ? Number(m[1]) : null;
+      if (tabId != null) opened.push(tabId);
+      return { url: list[i], tabId, error: tabId == null ? "could not parse created tabId" : null };
+    });
+    const extracted = await Promise.allSettled(tabs.map((t) => (
+      t.tabId != null
+        ? bridge.call("extract", { kind, maxItems, tabId: t.tabId, ...(browser ? { browser } : {}) })
+        : Promise.reject(new Error(t.error))
+    )));
+    const results = tabs.map((t, i) => {
+      const r = extracted[i];
+      if (r.status === "fulfilled") return { url: t.url, tabId: keepTabs ? t.tabId : undefined, ok: true, data: r.value };
+      return { url: t.url, tabId: keepTabs ? t.tabId : undefined, ok: false, error: r.reason?.message || String(r.reason) };
+    });
+    return text({ kind, parallel: true, count: results.length, wallMs: Date.now() - t0, results });
+  } finally {
+    if (!keepTabs && opened.length) {
+      await Promise.allSettled(opened.map((tabId) => bridge.call("tabs", { action: "close", tabId, ...(browser ? { browser } : {}) })));
+    }
+  }
+}
+
+async function runBatch(steps, parallel = false) {
   if (!Array.isArray(steps) || !steps.length) throw new Error("batch needs steps: [{tool, args}]");
   if (steps.length > 25) throw new Error("batch takes at most 25 steps");
+  if (parallel) {
+    if (steps.length > 6) throw new Error("parallel batch supports at most 6 concurrent read steps");
+    for (const s of steps) {
+      const okTool = PARALLEL_READ_TOOLS.has(s?.tool) && !(s.tool === "devtools" && (s.args?.action === "emulate" || s.args?.action === "reset"));
+      if (!okTool) throw new Error(`parallel batch only allows read-only tools (${s?.tool} must run sequentially)`);
+    }
+    const settled = await Promise.allSettled(steps.map((s) => runTool(s.tool, s.args ?? {})));
+    const content = [];
+    let anyErr = false;
+    for (let i = 0; i < settled.length; i++) {
+      const r = settled[i];
+      if (r.status === "fulfilled") {
+        for (const c of r.value.content) content.push(c.type === "text" ? { type: "text", text: `${i + 1}. ${c.text}` } : c);
+      } else {
+        anyErr = true;
+        content.push({ type: "text", text: `${i + 1}. ${steps[i].tool} failed: ${r.reason?.message || r.reason}` });
+      }
+    }
+    return anyErr ? { content, isError: true } : { content };
+  }
   const content = [];
   // Carry tabId / tab query forward across steps so 1-call target batches don't repeat it.
   let stickyTabId = null, stickyTab = null;

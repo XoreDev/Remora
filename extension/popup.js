@@ -167,10 +167,11 @@ async function renderGrant() {
 }
 
 (async () => {
-  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect", "ghostHalo", "actionShield"]);
+  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect", "ghostHalo", "actionShield", "blockedDomains"]);
   $("autoConnect").checked = c.autoConnect !== false;
   $("ghostHalo").checked = c.ghostHalo !== false;
   $("actionShield").checked = !!c.actionShield;
+  if ($("blockedDomains")) $("blockedDomains").value = Array.isArray(c.blockedDomains) ? c.blockedDomains.join(", ") : "";
   $("token").value = c.token || "";
   $("port").value = c.port || 17345;
   $("driver").value = c.driver || "auto";
@@ -315,9 +316,35 @@ $("save").onclick = async () => {
     port: Number($("port").value) || 17345,
     driver: $("driver").value,
   });
+  if ($("blockedDomains")) {
+    await api.runtime.sendMessage({ type: "blocklist", action: "set", domains: $("blockedDomains").value }).catch(() => {});
+    renderBlockSite();
+  }
   $("save").textContent = "Saved";
   setTimeout(() => ($("save").textContent = "Save settings"), 1200);
 };
+
+async function renderBlockSite() {
+  const btn = $("blockSiteBtn");
+  if (!btn) return;
+  const tab = diagTab || (await loadDiagTab());
+  let host = "";
+  try { host = tab?.url && /^https?:/.test(tab.url) ? new URL(tab.url).hostname.toLowerCase() : ""; } catch {}
+  if (!host) { btn.hidden = true; return; }
+  const r = await api.runtime.sendMessage({ type: "blocklist", action: "get" }).catch(() => null);
+  const domains = r?.domains || [];
+  if ($("blockedDomains") && document.activeElement !== $("blockedDomains")) {
+    $("blockedDomains").value = domains.join(", ");
+  }
+  const blocked = domains.includes(host);
+  btn.hidden = false;
+  btn.textContent = blocked ? `Unblock ${host}` : `Block ${host}`;
+  btn.onclick = async () => {
+    await api.runtime.sendMessage({ type: "blocklist", action: "toggle", host }).catch(() => {});
+    renderBlockSite();
+  };
+}
+renderBlockSite();
 
 async function renderSiteMem() {
   const st = await api.runtime.sendMessage({ type: "siteMemory", action: "stats" }).catch(() => null);
@@ -361,3 +388,29 @@ $("activityClear")?.addEventListener("click", async () => {
   await api.runtime.sendMessage({ type: "activity", action: "clear" }).catch(() => {});
   renderActivity();
 });
+
+async function renderWfRecord() {
+  if (!$("wfStart")) return;
+  const st = await api.runtime.sendMessage({ type: "wfRecord", action: "status" }).catch(() => ({ active: false }));
+  const on = !!st?.active;
+  $("wfStart").hidden = on;
+  $("wfStop").hidden = !on;
+  if (on) {
+    $("wfState").textContent = `Recording on tab ${st.tabId}: ${st.count} step${st.count === 1 ? "" : "s"} captured (passwords never recorded).`;
+  }
+}
+$("wfStart")?.addEventListener("click", async () => {
+  const tab = diagTab || (await loadDiagTab());
+  if (!tab) return;
+  const r = await api.runtime.sendMessage({ type: "wfRecord", action: "start", tabId: tab.id }).catch((e) => ({ error: e.message }));
+  if (r?.error) $("wfState").textContent = r.error;
+  else renderWfRecord();
+});
+$("wfStop")?.addEventListener("click", async () => {
+  const name = ($("wfName")?.value || "").trim();
+  const r = await api.runtime.sendMessage({ type: "wfRecord", action: "stop", name }).catch((e) => ({ error: e.message }));
+  if (r?.error) $("wfState").textContent = r.error;
+  else $("wfState").textContent = `Saved "${r.name}" (${r.count} steps${r.vars?.length ? `, vars: ${r.vars.join(", ")}` : ""}).`;
+  renderWfRecord();
+});
+renderWfRecord();

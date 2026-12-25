@@ -47,11 +47,22 @@ export function snapshotPage(opts) {
   const CONTENT = "h1,h2,h3,h4,h5,h6,p,li,td,th,label,img[alt],figcaption,blockquote,pre";
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const vw = innerWidth, vh = innerHeight;
+  const isStealthHidden = (el, s) => {
+    const op = parseFloat(s.opacity);
+    if (!Number.isNaN(op) && op < 0.05) return true;
+    const fs = parseFloat(s.fontSize);
+    if (!Number.isNaN(fs) && fs > 0 && fs < 2) return true;
+    if (s.clip === "rect(0px, 0px, 0px, 0px)" || s.clipPath === "inset(100%)" || s.clipPath === "inset(50%)") return true;
+    if (s.color && s.backgroundColor && s.color === s.backgroundColor && !/rgba\([^)]*,\s*0\s*\)|transparent/i.test(s.backgroundColor)) return true;
+    return false;
+  };
   const visibleWithRect = (el, r) => {
     if (r.width === 0 && r.height === 0) return false;
-    if (typeof el.checkVisibility === "function") return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     const s = getComputedStyle(el);
-    return s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0";
+    if (s.visibility === "hidden" || s.display === "none" || s.opacity === "0") return false;
+    if (!inter.has(el) && isStealthHidden(el, s)) return false;
+    return true;
   };
   const visible = (el) => visibleWithRect(el, el.getBoundingClientRect());
   const inRectView = (r, m = 0) => r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
@@ -650,7 +661,14 @@ export function pageText(maxChars, offset, fromEnd) {
     const chunks = [];
     const vis = (e) => {
       const s = getComputedStyle(e);
-      return s.display !== "none" && s.visibility !== "hidden";
+      if (s.display === "none" || s.visibility === "hidden") return false;
+      const op = parseFloat(s.opacity);
+      if (!Number.isNaN(op) && op < 0.05) return false;
+      const fs = parseFloat(s.fontSize);
+      if (!Number.isNaN(fs) && fs > 0 && fs < 2) return false;
+      if (s.clip === "rect(0px, 0px, 0px, 0px)" || s.clipPath === "inset(100%)" || s.clipPath === "inset(50%)") return false;
+      if (s.color && s.backgroundColor && s.color === s.backgroundColor && !/rgba\([^)]*,\s*0\s*\)|transparent/i.test(s.backgroundColor)) return false;
+      return true;
     };
     const walk = (node, topLevel) => {
       if (!node) return;
@@ -671,8 +689,16 @@ export function pageText(maxChars, offset, fromEnd) {
     else for (let c = el?.firstElementChild; c; c = c.nextElementSibling) walk(c, true);
     return chunks.join("\n");
   };
+  const hasStealth = (el) => {
+    if (!el?.querySelector) return false;
+    for (const n of el.querySelectorAll("[style]")) {
+      const st = n.getAttribute("style") || "";
+      if (/opacity\s*:\s*0(\.0[0-4]?)?\b|font-size\s*:\s*[01](px|pt)?\b|clip(-path)?\s*:|color\s*:/i.test(st)) return true;
+    }
+    return false;
+  };
   let text;
-  if (hasShadow(root || document.body)) {
+  if (hasShadow(root || document.body) || hasStealth(root || document.body)) {
     text = collectDeep(root || document.body, !root);
   } else if (root) {
     text = root.innerText || "";
@@ -1567,4 +1593,180 @@ export function restoreDialogs() {
   }
   try { old.restored = true; } catch {}
   return true;
+}
+
+// Phase 3: Live Core Web Vitals & resource timing telemetry (cross-browser: Chromium, Firefox, Safari).
+export function collectPerfMetrics() {
+  const nav = performance.getEntriesByType?.("navigation")?.[0] || null;
+  const paints = performance.getEntriesByType?.("paint") || [];
+  const fcp = paints.find((p) => p.name === "first-contentful-paint")?.startTime ?? null;
+  const fp = paints.find((p) => p.name === "first-paint")?.startTime ?? null;
+  let lcp = null;
+  try {
+    const lcpEntries = performance.getEntriesByType?.("largest-contentful-paint") || [];
+    if (lcpEntries.length) lcp = lcpEntries[lcpEntries.length - 1].startTime;
+  } catch {}
+  let cls = 0;
+  try {
+    for (const e of performance.getEntriesByType?.("layout-shift") || []) {
+      if (!e.hadRecentInput) cls += e.value || 0;
+    }
+  } catch {}
+  let longTasks = 0, longTaskMs = 0;
+  try {
+    for (const e of performance.getEntriesByType?.("longtask") || []) {
+      longTasks++;
+      longTaskMs += e.duration || 0;
+    }
+  } catch {}
+  const resources = (performance.getEntriesByType?.("resource") || [])
+    .filter((r) => r.duration > 0)
+    .sort((a, b) => b.duration - a.duration)
+    .slice(0, 5)
+    .map((r) => ({
+      name: String(r.name || "").slice(0, 80),
+      type: r.initiatorType || "other",
+      ms: Math.round(r.duration),
+      kb: r.transferSize ? Math.round(r.transferSize / 102.4) / 10 : null,
+    }));
+  const r1 = (v) => (v != null && Number.isFinite(v) ? Math.round(v) : null);
+  const mem = performance.memory ? {
+    usedHeapMB: Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10,
+    totalHeapMB: Math.round((performance.memory.totalJSHeapSize / 1048576) * 10) / 10,
+  } : null;
+  return {
+    url: location.href,
+    title: document.title,
+    vitals: {
+      ttfbMs: nav ? r1(nav.responseStart - nav.requestStart) : null,
+      fpMs: r1(fp),
+      fcpMs: r1(fcp),
+      lcpMs: r1(lcp),
+      cls: Math.round(cls * 1000) / 1000,
+      domReadyMs: nav ? r1(nav.domContentLoadedEventEnd) : null,
+      loadMs: nav ? r1(nav.loadEventEnd) : null,
+    },
+    longTasks: { count: longTasks, totalMs: Math.round(longTaskMs) },
+    domNodes: document.querySelectorAll("*").length,
+    ...(mem ? { memory: mem } : {}),
+    slowestResources: resources,
+  };
+}
+
+// Phase 3: Instant WCAG Accessibility Audit returning compact issues with live [N] refs.
+export function runA11yAudit() {
+  const KEY = Symbol.for("remora.refs");
+  const reg = window[KEY] || (window[KEY] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: new Map() });
+  const ensureRef = (el) => {
+    let id = reg.byEl.get(el);
+    if (!id) { id = String(reg.next++); reg.byEl.set(el, id); reg.byId.set(id, new WeakRef(el)); }
+    return id;
+  };
+  const issues = [];
+  const push = (rule, severity, message, el = null) => {
+    if (issues.length >= 60) return;
+    issues.push({ rule, severity, message, ...(el ? { ref: ensureRef(el) } : {}) });
+  };
+  const vis = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden" && parseFloat(s.opacity) > 0.05;
+  };
+  if (!document.documentElement.getAttribute("lang")?.trim()) push("html-lang", "serious", "<html> is missing a lang attribute");
+  if (!document.title?.trim()) push("doc-title", "moderate", "Document has no <title>");
+  if (!document.querySelector("main, [role=main]")) push("landmark-main", "moderate", "Page has no <main> landmark");
+
+  // Missing alt on visible non-decorative images
+  for (const img of document.querySelectorAll("img")) {
+    if (!vis(img)) continue;
+    if (img.getAttribute("aria-hidden") === "true" || img.getAttribute("role") === "presentation" || img.getAttribute("role") === "none") continue;
+    if (!img.hasAttribute("alt")) push("img-alt", "serious", `<img> missing alt (${(img.getAttribute("src") || "").slice(0, 48)})`, img);
+  }
+
+  // Unlabeled interactive controls
+  const hasName = (el) => {
+    if ((el.getAttribute("aria-label") || "").trim()) return true;
+    if ((el.getAttribute("aria-labelledby") || "").trim()) return true;
+    if ((el.getAttribute("title") || "").trim()) return true;
+    if ((el.getAttribute("placeholder") || "").trim()) return true;
+    if (el.labels?.length && [...el.labels].some((l) => (l.innerText || "").trim())) return true;
+    if ((el.innerText || "").trim()) return true;
+    if (el.querySelector?.("img[alt]:not([alt='']), svg title, [aria-label]")) return true;
+    return false;
+  };
+  for (const el of document.querySelectorAll("button, a[href], input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), select, textarea")) {
+    if (!vis(el) || el.getAttribute("aria-hidden") === "true") continue;
+    if (!hasName(el)) push("control-name", "critical", `<${el.tagName.toLowerCase()}> has no accessible name`, el);
+  }
+
+  // Heading hierarchy skips
+  let prevH = 0;
+  for (const h of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+    if (!vis(h)) continue;
+    const lvl = Number(h.tagName[1]);
+    if (prevH && lvl > prevH + 1) push("heading-order", "moderate", `Heading skips from h${prevH} to h${lvl}: "${(h.innerText || "").trim().slice(0, 40)}"`, h);
+    prevH = lvl;
+  }
+
+  // Duplicate IDs
+  const idCounts = new Map();
+  for (const el of document.querySelectorAll("[id]")) {
+    const id = el.id;
+    if (!id) continue;
+    idCounts.set(id, (idCounts.get(id) || 0) + 1);
+  }
+  for (const [id, cnt] of idCounts) {
+    if (cnt > 1) push("duplicate-id", "moderate", `Duplicate id="${id}" appears ${cnt} times`);
+  }
+
+  // WCAG AA contrast ratio check (sampled up to 120 visible text elements)
+  const parseRgba = (str) => {
+    const m = String(str || "").match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] != null ? Number(m[4]) : 1 };
+  };
+  const lum = ({ r, g, b }) => {
+    const f = (c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const effectiveBg = (el) => {
+    for (let p = el; p; p = p.parentElement) {
+      const c = parseRgba(getComputedStyle(p).backgroundColor);
+      if (c && c.a >= 0.85) return c;
+    }
+    return { r: 255, g: 255, b: 255, a: 1 };
+  };
+  let checkedContrast = 0;
+  for (const el of document.querySelectorAll("p, span, a, button, label, h1, h2, h3, h4, li, td, th")) {
+    if (checkedContrast >= 120) break;
+    if (!vis(el) || el.children.length > 0) continue;
+    const txt = (el.innerText || "").trim();
+    if (txt.length < 2) continue;
+    checkedContrast++;
+    const s = getComputedStyle(el);
+    const fg = parseRgba(s.color);
+    const bg = effectiveBg(el);
+    if (!fg || !bg || fg.a < 0.85) continue;
+    const l1 = lum(fg), l2 = lum(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const px = parseFloat(s.fontSize) || 14;
+    const bold = Number(s.fontWeight) >= 700 || s.fontWeight === "bold";
+    const minRatio = (px >= 24 || (bold && px >= 18.66)) ? 3.0 : 4.5;
+    if (ratio < minRatio) {
+      push("color-contrast", "serious", `Low contrast ${ratio.toFixed(2)}:1 (need ${minRatio}:1) on "${txt.slice(0, 32)}"`, el);
+    }
+  }
+
+  const bySeverity = { critical: 0, serious: 0, moderate: 0 };
+  for (const i of issues) bySeverity[i.severity] = (bySeverity[i.severity] || 0) + 1;
+  const penalty = bySeverity.critical * 18 + bySeverity.serious * 10 + bySeverity.moderate * 4;
+  return {
+    ok: true,
+    url: location.href,
+    score: Math.max(0, 100 - penalty),
+    totalIssues: issues.length,
+    bySeverity,
+    issues,
+  };
 }

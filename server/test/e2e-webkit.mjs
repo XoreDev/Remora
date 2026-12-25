@@ -14,7 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, wave1Suite, cleanupKeys, harness } from "./shared.mjs";
 import { domInput, runUserCode, viewportInfo } from "../../extension/dom.js";
-import { snapshotPage, extractPageData, webMcpBridge, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
+import { snapshotPage, extractPageData, webMcpBridge, collectPerfMetrics, runA11yAudit, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
 import { tabLine, describeChanges } from "../../extension/report.js";
 
 const PW = process.env.PLAYWRIGHT_CORE;
@@ -23,6 +23,7 @@ const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
 const WEB_PORT = 17395;
 const RECORDER = fs.readFileSync(path.join(ROOT, "extension", "diagnostics.js"), "utf8");
 const OVERLAY = fs.readFileSync(path.join(ROOT, "extension", "overlay.js"), "utf8");
+const WF_RECORDER = fs.readFileSync(path.join(ROOT, "extension", "recorder.js"), "utf8");
 const AUDIO_HOOK = fs.readFileSync(path.join(ROOT, "extension", "audio-hook.js"), "utf8");
 let OLD_HOOK = null;
 try {
@@ -334,6 +335,32 @@ try {
       return got;
     });
     check("[webkit v1] Engine A audio-hook captures WAV blob in WebKit", grabRes?.ok === true && grabRes.mime === "audio/wav" && grabRes.size === 1024 && !!grabRes.base64, JSON.stringify(grabRes ? { ok: grabRes.ok, mime: grabRes.mime, size: grabRes.size } : null));
+
+    // Remora v1.1 WebKit checks: stealth-hidden injection strip, perf/a11y audit, and Workflow Recorder
+    await page.setContent(`<!doctype html><html><head><title></title></head><body style="background:#fff">
+      <p>Visible WebKit text</p>
+      <span style="opacity:0">HIDDEN_WEBKIT_TRAP</span>
+      <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="20" height="20">
+      <label for="w_in">Note</label><input id="w_in" type="text">
+      <input id="w_pw" type="password">
+      <button id="w_go">Submit</button>
+    </body></html>`);
+    const wkTxt = await exec(page, pageText, 4000, 0, false);
+    check("[webkit v1.1] stealth 0-opacity trap stripped in WebKit pageText", wkTxt.includes("Visible WebKit text") && !wkTxt.includes("HIDDEN_WEBKIT_TRAP"), wkTxt);
+    const wkPerf = await exec(page, collectPerfMetrics);
+    const wkA11y = await exec(page, runA11yAudit);
+    check("[webkit v1.1] collectPerfMetrics & runA11yAudit work in WebKit", wkPerf.domNodes > 3 && wkA11y.ok && wkA11y.issues.some((i) => i.rule === "img-alt"), JSON.stringify({ nodes: wkPerf.domNodes, issues: wkA11y.issues?.length }));
+    await page.evaluate(WF_RECORDER);
+    const wkRec = await page.evaluate(() => {
+      const r = window[Symbol.for("remora.recorder")];
+      r.start();
+      const inp = document.getElementById("w_in"); inp.value = "hello"; inp.dispatchEvent(new Event("change", { bubbles: true }));
+      const pw = document.getElementById("w_pw"); pw.value = "secretpw"; pw.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("w_go").click();
+      return r.stop();
+    });
+    const wkRecStr = JSON.stringify(wkRec);
+    check("[webkit v1.1] workflow recorder captures steps & skips password in WebKit", wkRec.steps.length === 2 && wkRecStr.includes("{{note}}") && !wkRecStr.includes("secretpw"), wkRecStr);
 
     await page.close();
   }

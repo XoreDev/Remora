@@ -93,14 +93,17 @@ function patchEntitlements(file) {
 function patchPbxproj(file) {
   // Xcode 16/26+ synthesizes sandbox entitlements from project.pbxproj build settings rather than
   // static .entitlements files. Ensure Outgoing Network Connections (com.apple.security.network.client)
-  // is enabled everywhere ENABLE_APP_SANDBOX = YES appears so ws://127.0.0.1 works in GUI & CLI builds.
+  // is enabled and MARKETING_VERSION stays locked to Remora's unified version.
   let txt = fs.readFileSync(file, "utf8");
+  let changed = false;
   if (!txt.includes("ENABLE_OUTGOING_NETWORK_CONNECTIONS")) {
-    txt = txt.replace(/ENABLE_APP_SANDBOX = YES;/g, "ENABLE_APP_SANDBOX = YES;\n\t\t\t\tENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;");
-    fs.writeFileSync(file, txt, "utf8");
-    return true;
+    const next = txt.replace(/ENABLE_APP_SANDBOX = YES;/g, "ENABLE_APP_SANDBOX = YES;\n\t\t\t\tENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;");
+    if (next !== txt) { txt = next; changed = true; }
   }
-  return false;
+  const verNext = txt.replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${VERSION};`);
+  if (verNext !== txt) { txt = verNext; changed = true; }
+  if (changed) fs.writeFileSync(file, txt, "utf8");
+  return changed;
 }
 
 function patchMainHtml(file) {
@@ -254,6 +257,8 @@ const baseBuildArgs = [
   "ARCHS=arm64 x86_64",
   "ONLY_ACTIVE_ARCH=NO",
   "ENABLE_OUTGOING_NETWORK_CONNECTIONS=YES",
+  `MARKETING_VERSION=${VERSION}`,
+  `CURRENT_PROJECT_VERSION=${VERSION}`,
 ];
 
 let built = false;
@@ -300,10 +305,18 @@ const appex = fs.existsSync(pluginsDir)
 if (!appex) throw new Error(`No .appex Safari extension found in ${pluginsDir}`);
 
 const appexPath = path.join(pluginsDir, appex);
+const appPlist = path.join(appPath, "Contents", "Info.plist");
 const appexPlist = path.join(appexPath, "Contents", "Info.plist");
+const appPlistCheck = spawnSync("plutil", ["-p", appPlist], { encoding: "utf8" });
 const plistCheck = spawnSync("plutil", ["-p", appexPlist], { encoding: "utf8" });
 if (!/NSAllowsLocalNetworking/i.test(plistCheck.stdout || "")) {
   throw new Error(`Compiled extension Info.plist missing NSAllowsLocalNetworking: ${appexPlist}`);
+}
+for (const [label, out] of [["Remora.app", appPlistCheck.stdout || ""], [appex, plistCheck.stdout || ""]]) {
+  const vm = out.match(/"CFBundleShortVersionString"\s*=>\s*"([^"]+)"/);
+  if (!vm || vm[1] !== VERSION) {
+    throw new Error(`${label} CFBundleShortVersionString mismatch: got "${vm?.[1] || "missing"}", expected "${VERSION}"`);
+  }
 }
 
 // If unsigned fallback was used, ad-hoc sign with explicit sandbox + network.client entitlements.
@@ -326,7 +339,7 @@ const entXml = (entDump.stdout || "") + (entDump.stderr || "");
 if (!entXml.includes("com.apple.security.network.client")) {
   throw new Error(`Compiled ${appex} is missing com.apple.security.network.client entitlement!\n${entXml}`);
 }
-console.log(`[safari-xcode] Verified ${appex} entitlements: app-sandbox=${entXml.includes("app-sandbox")}, network.client=true, NSAllowsLocalNetworking=true`);
+console.log(`[safari-xcode] Verified ${appex} v${VERSION}: app-sandbox=${entXml.includes("app-sandbox")}, network.client=true, NSAllowsLocalNetworking=true`);
 
 const outZip = path.join(DIST, `Remora-macOS-Safari-${VERSION}.zip`);
 fs.rmSync(outZip, { force: true });

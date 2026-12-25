@@ -61,7 +61,7 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
    cd Remora/server
    npm install
    ```
-   *(Or download `remora-0.5.0.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
+   *(Or download `remora-1.1.0.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
 2. **Load the extension in your browser:**
    - **Chrome / Opera GX / Brave / Edge / Vivaldi / Arc:** open `chrome://extensions` (or `opera://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `Remora/extension` folder. Pin **Remora** to your toolbar.
    - **Firefox / Safari:** see the full step-by-step guide in [docs/manual-setup.md](docs/manual-setup.md).
@@ -99,8 +99,8 @@ Use **Playwright** when you want repeatable automated test suites or clean headl
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
 | Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Arc | `extension/` (or `dist/chromium`) | `cdp` (trusted), `dom` | Tested (Opera GX, both drivers) |
-| Firefox 140+ | `dist/firefox` | `dom` | Tested (Firefox 155, Playwright build) |
-| Safari (macOS) | `dist/safari` + Xcode wrapper | `dom` | Page side tested in WebKit 27.2; extension itself needs a Mac |
+| Firefox 140+ | `dist/firefox` | `dom` | Tested (Firefox, Playwright build) |
+| Safari (macOS) | `dist/safari` + Universal `Remora.app` (same Remora version via `build/safari-xcode.mjs --build`) | `dom` | Verified in Apple Silicon CI (WebKit E2E + Xcode Universal build + entitlements) |
 
 Every tool works with every driver. `cdp` uses `chrome.debugger` for trusted input (`isTrusted === true`) and shows
 the browser's "started debugging this browser" bar. `dom` sends page events and performs the default action itself
@@ -171,16 +171,13 @@ is next opened. Uncheck that option to have the browser always start disconnecte
 
 ## Tools
 
-`status`, `tabs` (list with a filter, create, close, select), `navigate` (url / back / forward), `read_page`
-(`[N]` refs; viewport by default, `scope:"page"` for everything, `diff:true` for changes only), `find`,
-`get_page_text` (paged with `offset`, `from:"end"` for the newest part of a chat), `screenshot` (1024 px wide by
-default, `ref` for one element; only a tab on screen, `focus:true` brings one to the front), `click`, `hover`, `type` (`ref` + `submit:true` focuses, types and sends in one
-call; `waitReply` also returns the answer), `key` (`"ctrl+a Backspace"`), `scroll`, `form_input`, `javascript`,
-`console_messages`, `network` (requests with status, size and time; `onlyErrors`; `id` for a response body; both
-only for a tab the user records, see below),
-`upload` (local files into a file input, the button in front of a hidden one, or a drop zone), `drag` (onto a ref
-or to x/y), `wait` (seconds; until text / selector / URL; or `change:true`: until new text appears, such as a
-reply, and return it; up to 10 minutes in one call), `batch` (several steps in one call).
+28 compact tools (~1,420 tokens total):
+
+- **Core Navigation & Reading:** `status`, `tabs` (`list`, `create`, `close`, `select`, `keep`, `close_mine`), `navigate` (`url` / `back` / `forward`), `read_page` (compact `[N]` refs with nav folding, duplicate-button disambiguation, `scope:"page"`, `diff:true`), `find`, `get_page_text` (`from:"end"` for chats), `extract` (`products`, `table`, `article`, `chat`, `links`, `forms`, `pdf` for authenticated PDFs, plus `urls:[]` for **parallel multi-tab extraction**).
+- **Vision & Interaction:** `screenshot` (896 px default, `annotate:true` Set-of-Marks `[N]` badges, `fullPage:true`, `diff:true` pixel-change detector, `ref` element crop), `click`, `hover`, `type` (`ref`/`target`, `clear`, `submit`, `waitReply`, `autoTyping`, `autoListen`), `typing` (live typing-indicator pulse), `key`, `scroll`, `form_input`, `drag`, `upload` (local files, up to 25 MB), `javascript`, `page_tool` (WebMCP discovery & calls).
+- **Human Handoff & Safety:** `ask_user` (in-tab Shadow-DOM handoff card for login/2FA/CAPTCHA/review), **Prompt Injection Firewall** (strips stealth-hidden 0-opacity/1px traps + 1-shot Shield gate on flagged pages), **Domain Blocklist** (never-touch sites in popup Settings), **Sensitive Action Shield**, **Pause** (`Alt+Shift+P`), **Share only this tab** (read-only), and **Value-Free Activity Log**.
+- **DevTools & QA:** `devtools` (`perf` Core Web Vitals + CDP metrics, `a11y` WCAG contrast/label/alt audit with `[N]` refs, `emulate` mobile/dark-mode/reduced-motion/3G/offline, `reset`), `console_messages`, `network` (opt-in per-tab recording).
+- **Audio v2, Workflows & Speed:** `listen` (5 ms instant captions, `<300 ms` Engine A voice-note grabber, live tab audio with local CUDA / Apple Silicon `mlx-whisper` Metal GPU / Cloud STT), `wait` (`seconds`, text/selector/URL, `change:true`, or `download:true` local Downloads watcher), `batch` (1-turn chains + `parallel:true` multi-tab reads), `workflow` (0-token local macro replay + popup **Record Workflow** human recorder), `chat_autopilot` (sub-2 s local chat loop).
 
 - **Iframes**, cross-origin included: `read_page` and `find` list the ones on screen as `iframe N <url>:` with refs
   like `[2.5]`, and every tool that takes a ref works on them.
