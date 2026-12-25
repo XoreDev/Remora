@@ -90,6 +90,19 @@ function patchEntitlements(file) {
   }
 }
 
+function patchPbxproj(file) {
+  // Xcode 16/26+ synthesizes sandbox entitlements from project.pbxproj build settings rather than
+  // static .entitlements files. Ensure Outgoing Network Connections (com.apple.security.network.client)
+  // is enabled everywhere ENABLE_APP_SANDBOX = YES appears so ws://127.0.0.1 works in GUI & CLI builds.
+  let txt = fs.readFileSync(file, "utf8");
+  if (!txt.includes("ENABLE_OUTGOING_NETWORK_CONNECTIONS")) {
+    txt = txt.replace(/ENABLE_APP_SANDBOX = YES;/g, "ENABLE_APP_SANDBOX = YES;\n\t\t\t\tENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;");
+    fs.writeFileSync(file, txt, "utf8");
+    return true;
+  }
+  return false;
+}
+
 function patchMainHtml(file) {
   const orig = fs.readFileSync(file, "utf8");
   // Preserve Apple's generated <head> links/scripts (Style.css, Script.js) so the native
@@ -192,15 +205,18 @@ run("xcrun", [
   "--project-location", PROJECT_DIR,
 ]);
 
-// 3. Patch Info.plist (ATS NSAllowsLocalNetworking), .entitlements (network.client), and Main.html.
+// 3. Patch Info.plist (ATS NSAllowsLocalNetworking), .entitlements / project.pbxproj (network.client), and Main.html.
 const allFiles = walk(PROJECT_DIR);
 const plists = allFiles.filter((f) => path.basename(f) === "Info.plist");
 const ents = allFiles.filter((f) => f.endsWith(".entitlements"));
+const pbxprojs = allFiles.filter((f) => path.basename(f) === "project.pbxproj");
 const mains = allFiles.filter((f) => path.basename(f) === "Main.html");
 for (const f of plists) patchInfoPlist(f);
 for (const f of ents) patchEntitlements(f);
+let pbxPatched = 0;
+for (const f of pbxprojs) if (patchPbxproj(f)) pbxPatched++;
 for (const f of mains) patchMainHtml(f);
-console.log(`[safari-xcode] Patched ${plists.length} Info.plist, ${ents.length} entitlements, ${mains.length} Main.html.`);
+console.log(`[safari-xcode] Patched ${plists.length} Info.plist, ${ents.length} entitlements, ${pbxPatched} pbxproj, ${mains.length} Main.html.`);
 
 if (!DO_BUILD) {
   console.log(`[safari-xcode] Xcode project ready at: ${PROJECT_DIR}`);
@@ -237,14 +253,16 @@ const baseBuildArgs = [
   "-derivedDataPath", DERIVED_DIR,
   "ARCHS=arm64 x86_64",
   "ONLY_ACTIVE_ARCH=NO",
+  "ENABLE_OUTGOING_NETWORK_CONNECTIONS=YES",
 ];
 
 let built = false;
+let usedUnsignedFallback = false;
 if (signId !== "-") {
   run("xcodebuild", [...baseBuildArgs, `CODE_SIGN_IDENTITY=${signId}`, "build"]);
   built = true;
 } else {
-  // Headless ad-hoc signed build (preserves patched entitlements without an Apple Developer account).
+  // Headless ad-hoc signed build (Xcode embeds patched entitlements + DER cleanly without an Apple Dev account).
   const r = spawnSync("xcodebuild", [
     ...baseBuildArgs,
     "CODE_SIGN_STYLE=Manual",
@@ -265,6 +283,7 @@ if (signId !== "-") {
       "build",
     ]);
     built = true;
+    usedUnsignedFallback = true;
   }
 }
 if (!built) throw new Error("xcodebuild did not produce Remora.app");
@@ -280,21 +299,34 @@ const appex = fs.existsSync(pluginsDir)
   : null;
 if (!appex) throw new Error(`No .appex Safari extension found in ${pluginsDir}`);
 
-const appexPlist = path.join(pluginsDir, appex, "Contents", "Info.plist");
+const appexPath = path.join(pluginsDir, appex);
+const appexPlist = path.join(appexPath, "Contents", "Info.plist");
 const plistCheck = spawnSync("plutil", ["-p", appexPlist], { encoding: "utf8" });
 if (!/NSAllowsLocalNetworking/i.test(plistCheck.stdout || "")) {
   throw new Error(`Compiled extension Info.plist missing NSAllowsLocalNetworking: ${appexPlist}`);
 }
 
-// Re-sign ad-hoc with patched entitlements if no Developer ID was supplied so macOS Gatekeeper /
-// Safari "Allow Unsigned Extensions" accepts the app bundle cleanly.
-if (signId === "-") {
-  const extEnt = ents.find((f) => /extension/i.test(f));
-  const appEnt = ents.find((f) => !/extension/i.test(f));
-  const appexPath = path.join(pluginsDir, appex);
-  run("codesign", ["--force", "--sign", "-", ...(extEnt ? ["--entitlements", extEnt] : []), appexPath]);
-  run("codesign", ["--force", "--sign", "-", ...(appEnt ? ["--entitlements", appEnt] : []), appPath]);
+// If unsigned fallback was used, ad-hoc sign with explicit sandbox + network.client entitlements.
+if (usedUnsignedFallback) {
+  const fallbackEnt = path.join(DIST, "safari-fallback.entitlements");
+  fs.writeFileSync(
+    fallbackEnt,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>com.apple.security.app-sandbox</key><true/>\n  <key>com.apple.security.network.client</key><true/>\n</dict></plist>\n`,
+    "utf8",
+  );
+  const extEnt = ents.find((f) => /extension/i.test(f)) || fallbackEnt;
+  const appEnt = ents.find((f) => !/extension/i.test(f)) || fallbackEnt;
+  run("codesign", ["--force", "--sign", "-", "--entitlements", extEnt, appexPath]);
+  run("codesign", ["--force", "--sign", "-", "--entitlements", appEnt, appPath]);
 }
+
+// Hard gate: verify the signed Safari extension binary actually embeds com.apple.security.network.client!
+const entDump = spawnSync("codesign", ["-d", "--entitlements", ":-", appexPath], { encoding: "utf8" });
+const entXml = (entDump.stdout || "") + (entDump.stderr || "");
+if (!entXml.includes("com.apple.security.network.client")) {
+  throw new Error(`Compiled ${appex} is missing com.apple.security.network.client entitlement!\n${entXml}`);
+}
+console.log(`[safari-xcode] Verified ${appex} entitlements: app-sandbox=${entXml.includes("app-sandbox")}, network.client=true, NSAllowsLocalNetworking=true`);
 
 const outZip = path.join(DIST, `Remora-macOS-Safari-${VERSION}.zip`);
 fs.rmSync(outZip, { force: true });
