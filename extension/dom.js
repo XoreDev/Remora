@@ -132,7 +132,18 @@ export async function domInput(action, a) {
 
   function insertText(el, text) {
     if (editorTook(el, "insertText", text)) return true;
-    if (document.execCommand("insertText", false, text)) return true;
+    // Rich-editor paste fallback (Lexical/Slate/DraftJS/ProseMirror when beforeinput wasn't handled directly).
+    if (el.isContentEditable && typeof ClipboardEvent === "function" && typeof DataTransfer === "function") {
+      const before = el.textContent || "";
+      if (document.execCommand("insertText", false, text) && (el.textContent || "") !== before) return true;
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", text);
+        const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+        const handled = !el.dispatchEvent(ev);
+        if (handled && (el.textContent || "") !== before) return true;
+      } catch {}
+    } else if (document.execCommand("insertText", false, text)) return true;
     if (isField(el)) {
       try { el.setRangeText(text, el.selectionStart, el.selectionEnd, "end"); } catch { setNative(el, el.value + text); }
       fireInput(el, "insertText", text);
@@ -510,7 +521,8 @@ export async function domInput(action, a) {
           setNative(want, "");
           fireInput(want, "deleteContent");
         } else {
-          press("ctrl+a");
+          const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test((navigator.platform || "") + " " + (navigator.userAgent || ""));
+          press(isMac ? "meta+a" : "ctrl+a");
           press("Backspace");
         }
       }
@@ -526,9 +538,42 @@ export async function domInput(action, a) {
       if (!el || el === document.body || el === document.documentElement) {
         return { ok: false, error: "Nothing is focused. Click a text field first." };
       }
-      if (!insertText(el, a.text)) return { ok: false, error: `The focused element (${describe(el)}) doesn't accept text.` };
+      if (a.burst && !secret && a.text.length >= 2) {
+        // Hybrid human-cadence burst: first character via key event to trigger native "typing...",
+        // followed by 1-2 fast chunks (~160ms total) so typing indicators fire without adding lag.
+        const first = [...a.text][0];
+        const rest = a.text.slice(first.length);
+        press(first);
+        if (rest.length) {
+          const mid = Math.ceil(rest.length / 2);
+          await new Promise((r) => setTimeout(r, 70));
+          if (!insertText(el, rest.slice(0, mid))) return { ok: false, error: `The focused element (${describe(el)}) doesn't accept text.` };
+          if (rest.length > mid) {
+            await new Promise((r) => setTimeout(r, 70));
+            insertText(el, rest.slice(mid));
+          }
+        }
+      } else if (!insertText(el, a.text)) {
+        return { ok: false, error: `The focused element (${describe(el)}) doesn't accept text.` };
+      }
       if (a.submit) { await new Promise((r) => setTimeout(r, 30)); press("Enter"); }
       return { ok: true, secret, notes };
+    }
+    if (action === "typing_pulse") {
+      const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+      const want = a.ref != null ? getRef(a.ref) : null;
+      let el = deepActive();
+      if (want && el !== want && !within(el, want)) { want.focus({ preventScroll: true }); el = deepActive(); }
+      if (!el || el === document.body || el === document.documentElement) return { ok: false, skipped: "no_focus" };
+      const sensitive = (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+        (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
+      if (sensitive) return { ok: false, skipped: "sensitive" };
+      const cur = el.isContentEditable ? (el.textContent || "") : (el.value || "");
+      if (cur.replace(/\u200B|\uFEFF/g, "").trim().length > 0) return { ok: false, skipped: "not_empty" };
+      press("Space");
+      await new Promise((r) => setTimeout(r, 45));
+      press("Backspace");
+      return { ok: true, notes };
     }
     if (action === "key") {
       for (let r = 0; r < (a.repeat || 1); r++) for (const c of a.combos) press(c);

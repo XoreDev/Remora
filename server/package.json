@@ -1,17 +1,20 @@
 {
-  "name": "remora-server",
-  "version": "0.5.0",
+  "name": "remora-mcp",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Remora: MCP server that lets an AI agent drive your own browser (Chrome, Edge, Brave, Opera, Firefox, Safari) through the Remora extension.",
+  "description": "Remora: private localhost AI browser bridge (MCP + CLI) for your real browser.",
   "main": "index.mjs",
   "bin": {
-    "remora": "index.mjs"
+    "remora": "cli.mjs",
+    "remora-mcp": "cli.mjs"
   },
   "scripts": {
     "start": "node index.mjs",
+    "cli": "node cli.mjs",
     "token": "node index.mjs --print-token",
     "test": "node test/run-all.mjs",
+    "lint-store": "node ../build/lint-store.mjs",
     "perf": "node test/perf.mjs"
   },
   "engines": {

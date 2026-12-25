@@ -62,19 +62,19 @@ export function describeChanges(before, after, newTabs = []) {
   if (removed.length) out.push(removed.length <= 3 ? removed.map((l) => "- " + l).join("\n") : `- ${removed.length} elements gone`);
   if (reordered) out.push(`~ ${reordered} items reordered`);
   const seen = new Set(before.texts.map(tickless)), inLines = [...added, ...changed].join("\n");
-  let budget = 400;
+  let budget = 280;
   for (const t of after.texts) {
     if (seen.has(tickless(t)) || CLOCK.test(t) || inLines.includes(t) || budget <= 0) continue;
-    out.push(`+ "${clip(t, Math.min(140, budget))}"`);
+    out.push(`+ "${clip(t, Math.min(120, budget))}"`);
     budget -= t.length;
   }
   if (after.focus && after.focus !== before.focus) out.push(`focus: ${after.focus}`);
   if (Math.abs(after.scrollY - before.scrollY) > 4) out.push(`scrolled to ${after.scrollY}/${after.height}`);
   if (!out.length) return "\nno visible change";
-  // Hard cap so one busy page can't flood the context.
+  // Hard cap so one busy page can't flood the context (tightened to 650 chars for minimal token use).
   let text = "", n = 0;
   for (const line of out) {
-    if (text.length + line.length > 900) break;
+    if (text.length + line.length > 650) break;
     text += "\n" + line;
     n++;
   }

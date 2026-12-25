@@ -8,6 +8,8 @@ export const BROWSER =
   /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR)\//.test(ua) ? "safari" :
   "chromium";
 
+export const IS_MAC = /Mac|iPhone|iPad/i.test((navigator.platform || "") + " " + ua);
+
 // Only Chromium browsers give extensions a debugger (CDP), which sends trusted input.
 export const HAS_DEBUGGER = !!api.debugger?.attach;
 

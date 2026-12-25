@@ -1,0 +1,76 @@
+name: macOS & Safari Build + WebKit E2E
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos-safari:
+    name: macOS Apple Silicon (Xcode Safari App + WebKit E2E)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm install --no-audit --no-fund
+
+      - name: Ensure ffmpeg is available (Homebrew)
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Lint extension manifests & release package audit
+        run: |
+          node build/lint-store.mjs
+          node build/package.mjs
+
+      - name: Run macOS Node test suites
+        working-directory: server
+        run: |
+          node test/handover.mjs
+          node test/interrupted.mjs
+          node test/readiness.mjs
+          node test/pairing.mjs
+          node test/wave1.mjs
+          node test/update.mjs
+          node test/audio.mjs
+
+      - name: Verify macOS LaunchAgent installer (sandboxed REMORA_DIR)
+        run: |
+          REMORA_DIR=/tmp/remora-ci-test node setup/daemon.mjs status
+          REMORA_DIR=/tmp/remora-ci-test node setup/daemon.mjs install-startup
+          test -f "$HOME/Library/LaunchAgents/dev.remora.daemon.plist"
+          plutil -lint "$HOME/Library/LaunchAgents/dev.remora.daemon.plist"
+          REMORA_DIR=/tmp/remora-ci-test node setup/daemon.mjs uninstall-startup
+          test ! -f "$HOME/Library/LaunchAgents/dev.remora.daemon.plist"
+
+      - name: Run WebKit (Safari engine) E2E suite on macOS
+        run: |
+          mkdir -p /tmp/pw-webkit
+          npm --prefix /tmp/pw-webkit install --no-audit --no-fund playwright-core
+          /tmp/pw-webkit/node_modules/.bin/playwright-core install webkit
+          PLAYWRIGHT_CORE=/tmp/pw-webkit/node_modules/playwright-core node server/test/e2e-webkit.mjs
+
+      - name: Build Universal macOS Safari Remora.app via Xcode
+        run: node build/safari-xcode.mjs --build
+
+      - name: Upload Remora-macOS-Safari artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Remora-macOS-Safari
+          path: dist/Remora-macOS-Safari-*.zip
+          if-no-files-found: error

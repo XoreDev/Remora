@@ -10,8 +10,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = path.join(root, "extension");
 const base = JSON.parse(fs.readFileSync(path.join(src, "manifest.json"), "utf8"));
 
-// Firefox and Safari: no debugger API; tab grouping (where it exists) uses tabs.group, no tabGroups permission.
-const withoutDebugger = (perms) => perms.filter((p) => p !== "debugger" && p !== "tabGroups");
+// Firefox and Safari: no debugger, tabGroups, tabCapture or offscreen APIs.
+const CHROMIUM_ONLY_PERMS = new Set(["debugger", "tabGroups", "tabCapture", "offscreen"]);
+const CHROMIUM_ONLY_FILES = new Set(["offscreen.html", "offscreen.js"]);
+const withoutChromiumOnly = (perms) => perms.filter((p) => !CHROMIUM_ONLY_PERMS.has(p));
+const stripChromiumCommands = (cmds) => {
+  if (!cmds || typeof cmds !== "object") return cmds;
+  const { "listen-tab": _drop, ...rest } = cmds;
+  return rest;
+};
 // Firefox's default MV3 policy adds upgrade-insecure-requests, which turns ws://127.0.0.1 into
 // wss:// and the connection fails. Keep the default script rule, allow plain ws only to localhost.
 const LOCAL_WS_CSP = { extension_pages: "script-src 'self'; connect-src 'self' ws://127.0.0.1:*" };
@@ -24,7 +31,8 @@ const targets = {
     const { minimum_chrome_version, key, ...rest } = m;
     return {
       ...rest,
-      permissions: withoutDebugger(m.permissions),
+      permissions: withoutChromiumOnly(m.permissions),
+      commands: stripChromiumCommands(m.commands),
       // Firefox MV3 has no extension service workers; it runs background scripts as an event page.
       background: { scripts: ["background.js"], type: "module" },
       content_security_policy: LOCAL_WS_CSP,
@@ -37,7 +45,8 @@ const targets = {
     const { minimum_chrome_version, key, ...rest } = m;
     return {
       ...rest,
-      permissions: withoutDebugger(m.permissions),
+      permissions: withoutChromiumOnly(m.permissions),
+      commands: stripChromiumCommands(m.commands),
       // MV3 background pages are always non-persistent in Safari; "persistent" is an MV2-only key there.
       // Floor is Safari 16.4: storage.session, scripting.registerContentScripts and module backgrounds.
       background: { scripts: ["background.js"], type: "module" },
@@ -51,7 +60,15 @@ for (const name of wanted.length ? wanted : Object.keys(targets)) {
   if (!targets[name]) throw new Error(`Unknown target ${name}; use ${Object.keys(targets).join(", ")}`);
   const out = path.join(root, "dist", name);
   fs.rmSync(out, { recursive: true, force: true });
-  fs.cpSync(src, out, { recursive: true, filter: (p) => path.basename(p) !== "manifest.json" });
+  fs.cpSync(src, out, {
+    recursive: true,
+    filter: (p) => {
+      const baseName = path.basename(p);
+      if (baseName === "manifest.json") return false;
+      if (name !== "chromium" && CHROMIUM_ONLY_FILES.has(baseName)) return false;
+      return true;
+    },
+  });
   fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify(targets[name](base), null, 2) + "\n");
   console.log(`built dist/${name}`);
 }

@@ -40,6 +40,13 @@
   #updateBox { display:grid; gap:6px; background:var(--surface); box-shadow:inset 0 0 0 1px var(--accent); border-radius:var(--radius); padding:10px; }
   #updateNote { margin:0; font-size:12px; color:var(--fg); }
   #updateApply { background:var(--accent); color:var(--on-accent); }
+  #autopilotBox { display:grid; gap:6px; background:var(--surface); box-shadow:inset 0 0 0 1px var(--ok); border-radius:var(--radius); padding:10px; }
+  #autopilotNote { margin:0; font-size:12px; color:var(--fg); }
+  #autopilotStop { background:var(--bad); color:#fff; }
+  #activityList { list-style:none; margin:8px 0; padding:0; max-height:150px; overflow:auto; display:grid; gap:4px; font-size:11px; color:var(--muted); }
+  #activityList li { display:flex; justify-content:space-between; gap:6px; padding:3px 6px; border-radius:4px; background:var(--surface); }
+  #activityList li.fail { color:var(--bad); }
+  #activityClear { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
   #shareBox { display:grid; gap:6px; }
   #shareBox .row { display:flex; gap:8px; }
   #shareBox .row select { flex:none; }
@@ -48,14 +55,14 @@
   #shareBox.on { background:var(--surface); box-shadow:inset 0 0 0 1px var(--accent); border-radius:var(--radius); padding:10px; }
   #shareNote { margin:0; color:var(--muted); font-size:12px; }
   #shareBox.on #shareNote { color:var(--fg); }
-  #diag { border-top:1px solid var(--line); padding-top:10px; display:grid; gap:8px; }
-  #diag .row { display:flex; gap:8px; }
-  #diag .row select { flex:none; }
-  #diag .row button { flex:1; }
-  #diag h2 { font-size:12px; margin:0; font-weight:600; }
-  #diag p { margin:0; color:var(--muted); font-size:12px; }
-  #diagState.on { color:var(--fg); }
-  #diagOn, #diagOff { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
+  #diag, #listenBox { border-top:1px solid var(--line); padding-top:10px; display:grid; gap:8px; }
+  #diag .row, #listenBox .row { display:flex; gap:8px; }
+  #diag .row select, #listenBox .row select { flex:none; }
+  #diag .row button, #listenBox .row button { flex:1; }
+  #diag h2, #listenBox h2 { font-size:12px; margin:0; font-weight:600; }
+  #diag p, #listenBox p { margin:0; color:var(--muted); font-size:12px; }
+  #diagState.on, #listenState.on { color:var(--fg); }
+  #diagOn, #diagOff, #listenOn, #listenOff { background:var(--secondary); color:var(--on-secondary); box-shadow:inset 0 0 0 1px var(--line); }
   #tokenHelpCmd { display:block; margin-top:4px; padding:5px 7px; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
 </style>
 </head>
@@ -68,6 +75,10 @@
   <section id="updateBox" aria-label="Update available" hidden>
     <p id="updateNote" role="status" aria-live="polite"></p>
     <button id="updateApply" type="button" hidden>Apply update &amp; reload</button>
+  </section>
+  <section id="autopilotBox" aria-label="Chat autopilot active" hidden>
+    <p id="autopilotNote" role="status" aria-live="polite"></p>
+    <button id="autopilotStop" type="button">Stop Autopilot</button>
   </section>
   <section id="pauseBox" aria-label="Pause">
     <button id="pause" aria-describedby="pauseNote">Pause: I'll do this part</button>
@@ -103,9 +114,30 @@
     <button id="diagOff" hidden>Stop recording</button>
     <p id="diagHelp">Your AI app can read a tab's console and network requests only while you record it. Disconnect stops it.</p>
   </section>
+  <section id="listenBox" aria-labelledby="listenTitle">
+    <h2 id="listenTitle">Tab audio listening</h2>
+    <p id="listenState" role="status" aria-live="polite">Off for this tab.</p>
+    <div id="listenStart" class="row">
+      <select id="listenMinutes" aria-label="How long to listen">
+        <option value="5">5 min</option>
+        <option value="15" selected>15 min</option>
+        <option value="60">1 hour</option>
+      </select>
+      <button id="listenOn">Listen to this tab</button>
+    </div>
+    <button id="listenOff" hidden>Stop listening</button>
+    <p id="listenHelp">Lets your AI transcribe live tab audio (videos, calls, streams) locally on this PC. Audio stays audible; Pause or Disconnect stops it.</p>
+  </section>
+  <details id="activityBox">
+    <summary>Recent activity (value-free)</summary>
+    <ul id="activityList"></ul>
+    <button id="activityClear" type="button">Clear activity</button>
+  </details>
   <details id="settingsBox">
     <summary>Settings</summary>
     <div class="settings">
+      <label class="check"><input id="ghostHalo" type="checkbox"> Show visual highlight halo on clicks</label>
+      <label class="check"><input id="actionShield" type="checkbox"> Confirm uploads &amp; sensitive clicks (Shield)</label>
       <label>Bridge token
         <input id="token" type="password" placeholder="contents of ~/.remora/token" autocomplete="off">
       </label>

@@ -31,12 +31,12 @@ try {
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env, stderr: "pipe" }));
   const { tools } = await client.listTools();
   const byName = new Map(tools.map((t) => [t.name, t]));
-  check("every MCP tool exposes annotations", tools.length === 20 && tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean"),
+  check("every MCP tool exposes annotations", tools.length === 27 && tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean"),
     `${tools.length} tools`);
-  const readTools = ["status", "read_page", "find", "get_page_text", "screenshot", "console_messages", "network", "wait"];
+  const readTools = ["status", "read_page", "find", "get_page_text", "extract", "screenshot", "console_messages", "network", "wait", "listen"];
   check("read tools have readOnlyHint:true and destructiveHint:false",
     readTools.every((n) => byName.get(n)?.annotations?.readOnlyHint === true && byName.get(n)?.annotations?.destructiveHint === false));
-  const actTools = ["tabs", "click", "type", "key", "form_input", "drag", "upload", "javascript", "batch"];
+  const actTools = ["tabs", "click", "type", "typing", "key", "form_input", "drag", "upload", "javascript", "page_tool", "batch", "workflow", "chat_autopilot"];
   check("mutating tools have readOnlyHint:false and destructiveHint:true",
     actTools.every((n) => byName.get(n)?.annotations?.readOnlyHint === false && byName.get(n)?.annotations?.destructiveHint === true));
   await client.close();

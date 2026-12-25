@@ -7,10 +7,26 @@
 //   dom — page events + default actions (every browser)
 // "auto" picks cdp where it exists. Users can force one in the popup; each call can override it.
 
-import { api, BROWSER, HAS_DEBUGGER, assertScriptable } from "./platform.js";
-import { snapshotPage, findTarget, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, markTmpRef, clearTmpRef, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { api, BROWSER, HAS_DEBUGGER, IS_MAC, assertScriptable } from "./platform.js";
+let isMac = IS_MAC;
+api.runtime.getPlatformInfo?.().then((p) => { if (p?.os) isMac = p.os === "mac"; }).catch(() => {});
+import { snapshotPage, collectBoxes, extractPageData, grabInstantCaptions, webMcpBridge, findTarget, checkFastInput, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, markTmpRef, clearTmpRef, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
 import { domInput, runUserCode, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
+import { createActivityLog } from "./bg/activity.js";
+import { classifyRisk } from "./bg/shield.js";
+
+const activity = createActivityLog(api);
+let uxPrefs = { ghostHalo: true, actionShield: false };
+const uxLoaded = api.storage.local.get(["ghostHalo", "actionShield"]).catch(() => ({})).then((c) => {
+  uxPrefs = { ghostHalo: c.ghostHalo !== false, actionShield: !!c.actionShield };
+});
+api.storage.onChanged.addListener((ch, area) => {
+  if (area !== "local") return;
+  if ("ghostHalo" in ch) uxPrefs.ghostHalo = ch.ghostHalo.newValue !== false;
+  if ("actionShield" in ch) { uxPrefs.actionShield = !!ch.actionShield.newValue; sendPauseState(); }
+});
+let autopilotSummary = null; // synced from local hub via WS { type: "autopilot", summary }
 
 const DEFAULT_PORT = 17345;
 const CONFIG_KEYS = ["token", "port", "enabled"];
@@ -58,7 +74,7 @@ const updateLoaded = Promise.all([
 const updatePayload = () => ({ version: EXT_VERSION, bridgeVersion, pendingUpdate, justUpdated });
 const pushPopupState = () => api.runtime.sendMessage({
   type: "state",
-  state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), ...updatePayload() },
+  state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), autopilot: autopilotSummary, ...updatePayload() },
 }).catch(() => {});
 // The user's "Share only this tab" (see "share just this tab" below). In storage.local: a restart can't widen it.
 let share = null; // { tabId, origin, until, startedAt }
@@ -222,12 +238,12 @@ async function connect({ manual = false } = {}) {
       ...(justUpdated ? { justUpdated } : {}),
     }));
     clearInterval(pingTimer);
-    // Traffic every 20s keeps the background alive while connected. The API call also
+    // Traffic every 15-20s keeps the background alive while connected. The API call also
     // resets the idle timer of Firefox/Safari event pages.
     pingTimer = setInterval(() => {
       if (sock.readyState === WebSocket.OPEN) sock.send('{"type":"ping"}');
       api.runtime.getPlatformInfo?.().catch?.(() => {});
-    }, 20_000);
+    }, BROWSER === "safari" ? 15_000 : 20_000);
   };
   sock.onmessage = async (ev) => {
     let msg;
@@ -242,6 +258,11 @@ async function connect({ manual = false } = {}) {
       }
       Promise.all([pauseLoaded, updateLoaded]).then(sendPauseState);
       setState("connected");
+      pushPopupState();
+      return;
+    }
+    if (msg.type === "autopilot") {
+      autopilotSummary = msg.summary || null;
       pushPopupState();
       return;
     }
@@ -274,7 +295,16 @@ async function connect({ manual = false } = {}) {
 }
 
 api.alarms.create("remora-reconnect", { periodInMinutes: 0.5 });
-api.alarms.onAlarm.addListener((a) => { if (a.name === "remora-reconnect") { connect(); expireGrants(); } });
+api.alarms.onAlarm.addListener((a) => {
+  if (a.name === "remora-reconnect") {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send('{"type":"ping"}'); } catch {}
+    } else {
+      connect();
+    }
+    expireGrants();
+  }
+});
 // "Connect automatically when the browser opens" (autoConnect, default on). Applied once per
 // browser session: on, it connects even if Disconnect was pressed last time; off, it starts
 // disconnected until Connect is pressed. storage.session is empty again after every browser start,
@@ -357,6 +387,29 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "diag") {
     diagMessage(msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
+  }
+  if (msg?.type === "listen") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can manage audio listening" });
+    listenMessage(msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg?.type === "offscreen-audio-ended") {
+    if (msg.tabId != null) stopTabListen(msg.tabId, "the audio stream ended").catch(() => {});
+    return false;
+  }
+  if (msg?.type === "activity") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can view activity" });
+    const run = msg.action === "clear" ? activity.clear() : activity.list(msg.limit || 40);
+    run.then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg?.type === "stopAutopilot") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ error: "only Remora's popup can stop autopilot" });
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "autopilot_stop", tabId: msg.tabId ?? null }));
+    autopilotSummary = null;
+    pushPopupState();
+    sendResponse({ ok: true });
+    return false;
   }
   if (msg?.type === "retireOldHook") {
     retireOldHook().then(sendResponse, () => sendResponse(0));
@@ -653,7 +706,7 @@ async function pickDriver(requested, tab) {
   if (tab) {
     if (!tab.active) return "dom";
     const w = await api.windows.get(tab.windowId).catch(() => null);
-    if (w?.state === "minimized") return "dom";
+    if (w && (w.state === "minimized" || !w.focused)) return "dom";
   }
   return "cdp";
 }
@@ -786,6 +839,7 @@ async function attach(tabId) {
 }
 
 function detachAll() {
+  stopAllTypingPulses();
   if (!HAS_DEBUGGER) return;
   // onDetach doesn't fire for our own detach, so forget the tab here: the next action attaches again.
   for (const tabId of [...attached]) { attached.delete(tabId); api.debugger.detach({ tabId }).catch(() => {}); }
@@ -1000,6 +1054,8 @@ api.tabs.onUpdated.addListener((id, info) => {
   if (info.status === "loading" && grants[id]?.backend === "dom") injectRecording(id).catch(() => {});
 });
 function endAgentSession(why) {
+  stopAllTypingPulses();
+  stopAllTabListen(why);
   disarmAllDialogs();
   for (const id of Object.keys(grants)) endDiag(Number(id), why);
 }
@@ -1020,8 +1076,13 @@ function recordingOff(tabId, what) {
 }
 
 if (HAS_DEBUGGER) {
-  api.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
+  api.debugger.onDetach.addListener((src) => { attached.delete(src.tabId); watchBindings.delete(src.tabId); });
   api.debugger.onEvent.addListener((src, method, p) => {
+    if (method === "Runtime.bindingCalled" && p?.name === "__remoraWatchPush") {
+      const wake = watchWakeups.get(src.tabId);
+      if (wake) { watchWakeups.delete(src.tabId); wake(); }
+      return;
+    }
     if (method === "Page.javascriptDialogOpening") return onDialogOpening(src.tabId, p);
     if (method.startsWith("Network.")) return onNetwork(src.tabId, method, p);
     if (method === "Page.javascriptDialogClosed") return void dialogs.delete(src.tabId);
@@ -1170,40 +1231,279 @@ async function changesAround(tab, changes, run, within, dialogsAfter) {
   return result + report;
 }
 
+// ------------------------------------------------------------------ think-time typing presence & audio listening
+// Think-Time Masking: the instant a reply arrives, Remora pulses a clean non-destructive keystroke
+// (Space -> 45ms -> Backspace) on an empty non-sensitive composer while the AI is thinking, so the
+// other person sees "typing..." within ~200ms with ZERO extra latency when the reply submits.
+const typingPulses = new Map(); // tabId -> { startedAt, alive, interval, capTimer, ref, d }
+const watchWakeups = new Map(); // tabId -> () => void
+const watchBindings = new Set(); // tabId with CDP Runtime.addBinding("__remoraWatchPush")
+
+async function pulseTypingOnce(tabId, ref, d) {
+  if (pause.paused) return false;
+  const tab = await api.tabs.get(tabId).catch(() => null);
+  if (!tab) return false;
+  const fast = await timeout(inject(tabId, checkFastInput, [ref != null ? normRef(ref) : null, null]), 1500).catch(() => null);
+  if (!fast || fast.secret || !fast.empty) return false;
+  if (!fast.focused && ref != null) {
+    if (d === "dom") {
+      const r = await dom(tab, "typing_pulse", { ref: normRef(ref) }).catch(() => null);
+      return !!r?.ok;
+    }
+    return false;
+  }
+  const w = await api.windows.get(tab.windowId).catch(() => null);
+  if (d === "cdp" && attached.has(tabId) && w?.focused) {
+    await pressCombo(tabId, "space").catch(() => {});
+    await sleep(45);
+    await pressCombo(tabId, "backspace").catch(() => {});
+    return true;
+  }
+  const r = await dom(tab, "typing_pulse", { ref: ref != null ? normRef(ref) : null }).catch(() => null);
+  return !!r?.ok;
+}
+
+function startTypingPulse(tabId, ref = null, d = "cdp", maxMs = 12_000) {
+  stopTypingPulse(tabId);
+  if (pause.paused) return null;
+  const entry = { startedAt: Date.now(), alive: true, ref, d, interval: null, capTimer: null };
+  typingPulses.set(tabId, entry);
+  const fire = () => {
+    if (!entry.alive || typingPulses.get(tabId) !== entry) return;
+    pulseTypingOnce(tabId, ref, d).catch(() => {});
+  };
+  fire();
+  entry.interval = setInterval(fire, 2800);
+  entry.capTimer = setTimeout(() => stopTypingPulse(tabId), Math.min(Math.max(maxMs, 1000), 25_000));
+  return entry;
+}
+
+function stopTypingPulse(tabId) {
+  const entry = typingPulses.get(tabId);
+  if (!entry) return 0;
+  entry.alive = false;
+  clearInterval(entry.interval);
+  clearTimeout(entry.capTimer);
+  typingPulses.delete(tabId);
+  return Date.now() - entry.startedAt;
+}
+
+function stopAllTypingPulses() {
+  for (const id of [...typingPulses.keys()]) stopTypingPulse(id);
+}
+
+// Engine B: MV3 Offscreen Tab Audio Capture (explicit timed user grant from popup or Alt+Shift+L).
+const listenGrants = new Map(); // tabId -> { until, startedAt }
+const listenEnded = {}; // tabId -> { at, why }
+const hasOffscreen = () => typeof api.offscreen?.createDocument === "function";
+
+async function ensureOffscreen() {
+  if (!hasOffscreen()) throw new Error("Tab audio capture requires a Chromium browser with MV3 offscreen support.");
+  const ctxs = api.runtime.getContexts
+    ? await api.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] }).catch(() => [])
+    : [];
+  if (ctxs.length > 0) return;
+  await api.offscreen.createDocument({
+    url: "offscreen.html",
+    reasons: ["USER_MEDIA"],
+    justification: "Capture user-approved tab audio for local transcription and listening.",
+  });
+}
+
+async function closeOffscreenIfIdle() {
+  if (listenGrants.size > 0 || !hasOffscreen()) return;
+  await api.offscreen.closeDocument?.().catch(() => {});
+}
+
+async function startTabListen(tabId, streamId, minutes = 15) {
+  if (!streamId) throw new Error("Missing tabCapture streamId (must be started from the Remora popup or shortcut).");
+  await ensureOffscreen();
+  const r = await api.runtime.sendMessage({ target: "offscreen", type: "start-tab-audio", tabId, streamId });
+  if (!r?.ok) throw new Error(r?.error || "Failed to start tab audio capture.");
+  const m = Math.min(Math.max(Number(minutes) || 15, 1), 120);
+  const until = Date.now() + m * 60_000;
+  listenGrants.set(tabId, { until, startedAt: Date.now() });
+  delete listenEnded[tabId];
+  api.alarms.create(`remora-listen-${tabId}`, { when: until });
+  return listenInfo(tabId);
+}
+
+async function stopTabListen(tabId, why = "stopped") {
+  const had = listenGrants.delete(tabId);
+  api.alarms.clear(`remora-listen-${tabId}`).catch?.(() => {});
+  if (had) listenEnded[tabId] = { at: Date.now(), why };
+  if (hasOffscreen()) {
+    await api.runtime.sendMessage({ target: "offscreen", type: "stop-tab-audio", tabId }).catch(() => {});
+    await closeOffscreenIfIdle();
+  }
+  return listenInfo(tabId);
+}
+
+function stopAllTabListen(why) {
+  for (const id of [...listenGrants.keys()]) stopTabListen(id, why).catch(() => {});
+}
+
+function listenInfo(tabId) {
+  const g = listenGrants.get(tabId);
+  if (g && Date.now() >= g.until) { stopTabListen(tabId, "its time was up").catch(() => {}); return { on: false, ended: listenEnded[tabId] || null }; }
+  return g ? { on: true, until: g.until, startedAt: g.startedAt } : { on: false, ended: listenEnded[tabId] || null };
+}
+
+async function listenMessage(msg) {
+  if (msg.action === "start") return startTabListen(msg.tabId, msg.streamId, msg.minutes);
+  if (msg.action === "stop") return stopTabListen(msg.tabId, "the user stopped it");
+  return listenInfo(msg.tabId);
+}
+
+async function grabVoiceNote(tab, { ref = null, silent = true, waitMs = 3500 } = {}) {
+  await timeout(api.scripting.executeScript({ target: { tabId: tab.id }, files: ["audio-hook.js"], world: "MAIN" }), 4000);
+  return timeout(
+    inject(tab.id, (opts) => window[Symbol.for("remora.audio")]?.grab(opts) ?? { ok: false, error: "audio hook missing" }, [{ ref: ref != null ? normRef(ref) : null, silent, waitMs }], "MAIN"),
+    Math.max(waitMs + 4000, 8000)
+  );
+}
+
+api.tabs.onRemoved.addListener((id) => {
+  stopTypingPulse(id);
+  watchBindings.delete(id);
+  if (listenGrants.has(id)) stopTabListen(id, "the tab was closed").catch(() => {});
+});
+api.tabs.onUpdated.addListener((id, info) => {
+  if (info.url) stopTypingPulse(id);
+});
+api.alarms.onAlarm.addListener((a) => {
+  const m = String(a?.name || "").match(/^remora-listen-(\d+)$/);
+  if (m) stopTabListen(Number(m[1]), "its time was up").catch(() => {});
+});
+
+// ------------------------------------------------------------------ overlay: ghost halo, ask_user & action shield
+async function ensureOverlay(tabId) {
+  await timeout(api.scripting.executeScript({ target: { tabId }, files: ["overlay.js"] }), 2500);
+}
+
+function fireGhostHalo(tab, rect, kind = "click") {
+  if (!uxPrefs.ghostHalo || !rect || tab?.frameId) return;
+  ensureOverlay(tab.id)
+    .then(() => inject(tab.id, (r, k) => window[Symbol.for("remora.overlay")]?.flashHalo(r, k), [rect, kind], undefined, 1500))
+    .catch(() => {});
+}
+
+async function promptInTab(tabId, { badge = "Remora", title = "Needs your approval", message = "", primaryLabel = "Allow once", secondaryLabel = "Cancel", timeoutMs = 120_000, detachCdp = false } = {}) {
+  const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  if (detachCdp && attached.has(tabId)) {
+    attached.delete(tabId);
+    watchBindings.delete(tabId);
+    await api.debugger.detach({ tabId }).catch(() => {});
+  }
+  await ensureOverlay(tabId);
+  await inject(tabId, (o) => window[Symbol.for("remora.overlay")]?.showCard(o), [{ token, badge, title, message, primaryLabel, secondaryLabel }], undefined, 2500);
+  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 5000), 600_000);
+  try {
+    while (Date.now() < deadline) {
+      if (pause.paused) return { status: "paused" };
+      const st = await inject(tabId, (tok) => window[Symbol.for("remora.overlay")]?.pollCard(tok), [token], undefined, 2000).catch(() => ({ status: "gone" }));
+      if (st?.status === "done") return st;
+      if (st?.status === "gone") return { status: "gone" };
+      await sleep(220);
+    }
+    return { status: "timeout" };
+  } finally {
+    inject(tabId, (tok) => window[Symbol.for("remora.overlay")]?.dismissCard(tok), [token], undefined, 1500).catch(() => {});
+  }
+}
+
+async function guardSensitiveAction(tab, method, params, label = "") {
+  await uxLoaded;
+  if (!uxPrefs.actionShield) return;
+  const risk = classifyRisk(method, params, label);
+  if (!risk.risky) return;
+  const ans = await promptInTab(tab.id, {
+    badge: "Shield",
+    title: risk.title,
+    message: risk.detail,
+    primaryLabel: "Allow once",
+    secondaryLabel: "Cancel",
+    timeoutMs: 90_000,
+    detachCdp: false,
+  });
+  if (ans.status !== "done" || ans.choice !== "ok") {
+    throw new Error(`Blocked by Sensitive Action Shield: ${risk.detail} (user cancelled or timed out).`);
+  }
+}
+
+async function ensureWatchPush(tabId) {
+  if (!HAS_DEBUGGER || !attached.has(tabId) || watchBindings.has(tabId)) return;
+  try {
+    await cdp(tabId, "Runtime.enable");
+    await cdp(tabId, "Runtime.addBinding", { name: "__remoraWatchPush" });
+    watchBindings.add(tabId);
+  } catch {}
+}
+
+function waitWatchTick(tabId, fallbackMs = 120) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; clearTimeout(t); if (watchWakeups.get(tabId) === finish) watchWakeups.delete(tabId); resolve(); };
+    const t = setTimeout(finish, fallbackMs);
+    watchWakeups.set(tabId, finish);
+  });
+}
+
 // ------------------------------------------------------------------ waiting for replies
 // The loop runs here, not in the page: background tabs throttle page timers (down to once a minute),
-// while script injection and MutationObserver keep working. Waits past "typing…" and lets a burst of
-// messages finish (up to 8 s) before returning.
-async function awaitNewText(tabId, limitMs, exclude = "", quietMs = 450) {
+// while script injection and MutationObserver keep working. Uses CDP push wakeups (~5ms) when attached,
+// adaptive quiet window (150ms idle vs 3.5s while the other person is typing), sticky watcher reuse,
+// and optional immediate Think-Time Masking typing pulse the moment a reply lands.
+async function awaitNewText(tabId, limitMs, exclude = "", opts = {}) {
+  const { quietMs = 150, keepAlive = true, autoTyping = false, composerRef = null, driver = "cdp" } =
+    typeof opts === "number" ? { quietMs: opts } : opts;
+  await ensureWatchPush(tabId);
   const start = Date.now();
-  let firstAt = 0, lastAt = 0, lastCount = 0, last = null;
+  let firstAt = 0, lastAt = 0, lastCount = 0, lastMediaCount = 0, last = null, lastMedia = [];
   const mine = (t) => exclude && (exclude.includes(t) || t.includes(exclude));
   for (;;) {
     if (pause.paused) break; // the call itself was already stopped; stop watching the page too
     setStage(tabId, "waiting for new text");
     const r = await timeout(inject(tabId, watchCollect), 3000).catch(() => ({ lost: true }));
-    if (r.lost) await timeout(inject(tabId, watchStart), 3000).catch(() => {}); // page reloaded or navigated
+    if (r.lost) await timeout(inject(tabId, watchStart, [composerRef != null ? normRef(composerRef) : null, { keepAlive }]), 3000).catch(() => {});
     else {
-      const real = r.real.filter((t) => !mine(t));
-      if (real.length) {
-        if (real.length !== lastCount) { lastCount = real.length; lastAt = Date.now(); }
+      const real = (r.real || []).filter((t) => !mine(t));
+      const media = r.media || [];
+      if (real.length || media.length) {
+        if (real.length !== lastCount || media.length !== lastMediaCount) {
+          lastCount = real.length;
+          lastMediaCount = media.length;
+          lastAt = Date.now();
+        }
         last = real;
+        lastMedia = media;
         if (!firstAt) firstAt = Date.now();
-        const quiet = Date.now() - lastAt >= quietMs && !r.typing && !r.pending.length;
-        if (quiet || Date.now() - firstAt >= 8000) break;
+        const busy = !!(r.typing || (r.pending && r.pending.length));
+        const waitQuiet = busy ? Math.max(quietMs, 450) : quietMs;
+        const maxBurst = busy ? 3500 : 1200;
+        const quiet = Date.now() - lastAt >= waitQuiet && !busy;
+        if (quiet || Date.now() - firstAt >= maxBurst) break;
       }
     }
     if (Date.now() - start >= limitMs) break;
-    await sleep(120);
+    await waitWatchTick(tabId, 120);
   }
-  inject(tabId, watchStop).catch(() => {});
-  return { added: last || [], ms: Date.now() - start };
+  if (!keepAlive) inject(tabId, watchStop).catch(() => {});
+  const out = { added: last || [], media: lastMedia || [], ms: Date.now() - start };
+  if (autoTyping && !pause.paused && (out.added.length || out.media.length)) {
+    startTypingPulse(tabId, composerRef, driver);
+    out.typingStarted = true;
+  }
+  return out;
 }
 
 function newTextReport(r, limitMs, what) {
-  if (!r.added.length) return `no ${what} in ${Math.round(limitMs / 1000)}s`;
+  if (!r.added.length && !(r.media && r.media.length)) return `no ${what} in ${Math.round(limitMs / 1000)}s`;
   let out = "", budget = 900;
   for (const t of r.added) { if (budget <= 0) break; out += `\n+ "${clip(t, Math.min(400, budget))}"`; budget -= t.length; }
+  for (const m of r.media || []) {
+    out += `\n+ [${m.kind === "video" ? "Video" : "Audio"}${m.duration ? " " + m.duration + "s" : ""}${m.ref != null ? " ref=" + m.ref : ""}]`;
+  }
   return `${what} after ${(r.ms / 1000).toFixed(1)}s:${out}`;
 }
 
@@ -1319,7 +1619,7 @@ const handlers = {
     return { reloading: true, currentVersion: EXT_VERSION, pendingUpdate };
   },
 
-  async tabs({ action = "list", tabId, url, query, active = true, __owner: me = "" }) {
+  async tabs({ action = "list", tabId, url, query, active = true, limit, __owner: me = "" }) {
     if (action === "list") {
       let all = await api.tabs.query({});
       if (share) all = all.filter((t) => t.id === share.tabId);
@@ -1328,20 +1628,37 @@ const handlers = {
         all = all.filter((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
       }
       all.sort((a, b) => a.windowId - b.windowId || a.index - b.index);
+      const total = all.length;
+      const owners = await agentTabs();
+      // Token debloat: cap unfiltered 100+ tab profiles to 50 prioritized tabs (active + Remora-owned + recent) unless limit:0.
+      const cap = limit === 0 ? Infinity : (limit != null ? Math.max(1, Number(limit)) : (query ? Infinity : 50));
+      let shown = all;
+      if (total > cap) {
+        const priority = all.filter((t) => t.active || owners.has(t.id) || (grants[t.id] && grantFor(t.id)) || listenGrants.has(t.id));
+        const priSet = new Set(priority.map((t) => t.id));
+        const rest = all.filter((t) => !priSet.has(t.id)).slice(-Math.max(0, cap - priority.length));
+        shown = [...priority, ...rest].sort((a, b) => a.windowId - b.windowId || a.index - b.index);
+      }
       const lines = [];
       let win = null;
-      const windows = new Set(all.map((t) => t.windowId)).size;
-      const owners = await agentTabs();
-      for (const t of all) {
+      const windows = new Set(shown.map((t) => t.windowId)).size;
+      for (const t of shown) {
         if (windows > 1 && t.windowId !== win) { win = t.windowId; lines.push(`window ${win}:`); }
-        lines.push(tabLine(t) + ownerLabel(owners.get(t.id), me) + (grants[t.id] && grantFor(t.id) ? "  (recording)" : ""));
+        lines.push(tabLine(t) + ownerLabel(owners.get(t.id), me) + (grants[t.id] && grantFor(t.id) ? "  (recording)" : "") + (listenGrants.has(t.id) ? "  (listening)" : ""));
       }
-      return `${all.length} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
+      if (total > shown.length) lines.push(`… +${total - shown.length} more tabs (pass query or limit:0 for all)`);
+      return `${total} tabs${query ? ` matching "${query}"` : ""} (* = active; id title | url)\n${lines.join("\n")}`;
     }
     if (action === "create") {
       const t = await api.tabs.create({ url: url ? fixUrl(url) : undefined, active });
       await rememberAgentTab(t, me);
       return tabLine(url ? await waitForLoad(t.id) : t);
+    }
+    if (action === "keep") {
+      if (tabId == null) throw new Error("tabs keep needs tabId");
+      const owners = await agentTabs();
+      if (owners.delete(Number(tabId))) await saveOwners();
+      return `kept tab ${tabId} (close_mine will leave it open)`;
     }
     if (action === "close_mine") {
       // Only this session's tabs: never another session's, the user's, or ones whose owner is unknown.
@@ -1360,7 +1677,7 @@ const handlers = {
       await api.windows.update(t.windowId, { focused: true }).catch(() => {});
       return tabLine({ ...t, active: true });
     }
-    throw new Error(`Unknown tabs action "${action}" (list, create, close, select, close_mine)`);
+    throw new Error(`Unknown tabs action "${action}" (list, create, close, select, close_mine, keep)`);
   },
   // Names used by bridge copies from before the tabs tool existed.
   // For setup/check.mjs: what this browser lets Remora do, each part on its own.
@@ -1417,7 +1734,7 @@ const handlers = {
   // are checked before anything changes. If the visible tab changes while capturing (the user switched),
   // the image is thrown away and the "unchanged" cache isn't touched, so another tab's pixels never come
   // back under this tab's id.
-  async screenshot({ tabId, quality = 70, maxWidth = 1024, ref, target, waitMs = 0, force = false, focus = false, driver }) {
+  async screenshot({ tabId, quality = 65, maxWidth = 896, ref, target, waitMs = 0, force = false, focus = false, annotate = false, driver }) {
     if (ref != null && splitRef(ref).frameId) throw new Error(`Element screenshots inside iframes aren't supported; take a screenshot without ref.`);
     if (!(Number(quality) >= 1 && Number(quality) <= 100)) throw new Error("quality is 1-100");
     if (!(Number(maxWidth) >= 0)) throw new Error("maxWidth is a number of pixels (0: full size)");
@@ -1499,28 +1816,94 @@ const handlers = {
       const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
       if (!rect && s === 1 && Math.abs(vp.dpr - 1) < 0.01) data = dataUrl.slice(dataUrl.indexOf(",") + 1);
       else if (typeof OffscreenCanvas !== "undefined") {
-        // Decoded by hand: fetch(dataUrl) is blocked by the Firefox/Safari builds' connect-src policy.
-        const bin = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
-        const k = bmp.width / vp.w; // image px per CSS px in the capture
-        const canvas = new OffscreenCanvas(Math.round(cssW * s), Math.round(cssH * s));
-        canvas.getContext("2d").drawImage(bmp, region.x * k, region.y * k, cssW * k, cssH * k, 0, 0, canvas.width, canvas.height);
-        data = toBase64(await (await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 })).arrayBuffer());
+        try {
+          // Decoded by hand: fetch(dataUrl) is blocked by the Firefox/Safari builds' connect-src policy.
+          const bin = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+          const k = bmp.width / vp.w; // image px per CSS px in the capture
+          const canvas = new OffscreenCanvas(Math.round(cssW * s), Math.round(cssH * s));
+          canvas.getContext("2d").drawImage(bmp, region.x * k, region.y * k, cssW * k, cssH * k, 0, 0, canvas.width, canvas.height);
+          data = toBase64(await (await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 })).arrayBuffer());
+        } catch {
+          data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+        }
       } else data = dataUrl.slice(dataUrl.indexOf(",") + 1);
     }
     if (!(await shown(tab))) throw new Error(`Tab ${tab.id} stopped being the visible tab while it was captured (the user switched tabs), so the image was discarded. Try again.`);
     const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
     const width = Math.round(cssW * s), height = Math.round(cssH * s);
+    let annotatedCount = 0;
+    // Set-of-Marks (SoM) visual badges drawn on OffscreenCanvas inside extension — ZERO page DOM mutation!
+    if (annotate && !rect && typeof OffscreenCanvas !== "undefined") {
+      try {
+        const boxes = await timeout(inject(at(tab), collectBoxes, [70]), 2500).catch(() => []);
+        if (boxes?.length) {
+          const bin = atob(data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+          const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bmp, 0, 0);
+          const sx = bmp.width / vp.w, sy = bmp.height / vp.h;
+          // Pure fillRect 3x5 bitmap digits (0-9): avoids MV3 Service Worker font-engine crashes (Opera GX) and is 10x faster.
+          const DIGITS = [0x7b6f, 0x2492, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
+          const drawDigits = (str, ox, oy, scale = 2) => {
+            ctx.fillStyle = "#ffffff";
+            let cx = ox;
+            for (const ch of str) {
+              const code = ch.charCodeAt(0) - 48;
+              const bits = code >= 0 && code <= 9 ? DIGITS[code] : 0;
+              for (let r = 0; r < 5; r++) {
+                for (let c = 0; c < 3; c++) {
+                  if ((bits >> (14 - (r * 3 + c))) & 1) ctx.fillRect(cx + c * scale, oy + r * scale, scale, scale);
+                }
+              }
+              cx += 4 * scale;
+            }
+          };
+          for (const b of boxes) {
+            const x = Math.round(b.x * sx), y = Math.round(b.y * sy);
+            const w = Math.round(b.w * sx), h = Math.round(b.h * sy);
+            ctx.strokeStyle = "rgba(220,38,38,0.88)";
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(x, y, Math.max(4, w), Math.max(4, h));
+            const lblTxt = String(b.ref).replace(/\D/g, "");
+            if (!lblTxt) continue;
+            const tw = lblTxt.length * 8 + 6;
+            const th = 16;
+            const px = Math.max(0, Math.min(bmp.width - tw, x));
+            const py = Math.max(0, y - th < 0 ? y : y - th);
+            ctx.fillStyle = "#dc2626";
+            ctx.fillRect(px, py, tw, th);
+            drawDigits(lblTxt, px + 4, py + 3, 2);
+            annotatedCount++;
+          }
+          data = toBase64(await (await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 })).arrayBuffer());
+        }
+      } catch {}
+    }
     if (!rect) shotScale.set(tab.id, s);
-    const key = `${rect ? "ref" + ref : "full"}:${hash(data)}`;
+    const key = `${rect ? "ref" + ref : annotate ? "som" : "full"}:${hash(data)}`;
     const unchanged = !force && lastShot.get(tab.id) === key;
     lastShot.set(tab.id, key);
     return {
       tabId: tab.id, url: tab.url, data: unchanged ? null : data, unchanged, width, height,
-      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null, driver: usedDriver, switched,
+      cssWidth: Math.round(cssW), cssHeight: Math.round(cssH), scale: s, element: rect ? String(ref) : null,
+      driver: usedDriver, switched, annotatedCount,
     };
+  },
+
+  async extract({ kind = "article", maxItems = 35, tabId }) {
+    const tab = await scriptableTab(tabId);
+    return inject(at(tab), extractPageData, [kind, maxItems]);
+  },
+
+  async page_tool({ action = "list", name = "", args = {}, tabId }) {
+    const tab = await scriptableTab(tabId);
+    return inject(at(tab), webMcpBridge, [action, name, args], "MAIN", 15_000);
   },
 
   async click({ tabId, ref, target, waitMs = 0, x, y, coords, button = "left", clickCount = 1, modifiers, driver, changes, dialog }) {
@@ -1539,8 +1922,17 @@ const handlers = {
       // Checked right before the click: in a list that recycles rows, the row under a ref can change
       // between any two steps, so nothing may run between this check and the input events.
       if (ref != null) ({ ref, note } = await checkRef(tab, ref));
+      // Sensitive Action Shield check before clicking high-risk buttons (Pay/Delete/Publish).
+      if (uxPrefs.actionShield) {
+        const label = target || (ref != null ? await inject(at(tab), (id) => {
+          const el = window[Symbol.for("remora.refs")]?.byId.get(String(id))?.deref?.();
+          return el ? (el.getAttribute("aria-label") || el.innerText || el.value || "").slice(0, 80) : "";
+        }, [normRef(ref)], undefined, 1000).catch(() => "") : "");
+        await guardSensitiveAction(tab, "click", { ref, target }, label);
+      }
       if (d === "dom") {
         const r = await dom(tab, "click", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y, button, clickCount, mods: modsObj(modifiers) });
+        fireGhostHalo(tab, { x: r.x - 18, y: r.y - 14, width: 36, height: 28 }, "click");
         return `clicked ${ref != null ? `[${lbl(tab, ref)}] ` : ""}${r.target} at (${Math.round(r.x)}, ${Math.round(r.y)}) via dom${noteText(r)}${note}${fallbackNote}`;
       }
       const mods = parseMods(modifiers);
@@ -1559,6 +1951,7 @@ const handlers = {
       } else {
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, modifiers: mods });
       }
+      fireGhostHalo(tab, { x: p.x - 18, y: p.y - 14, width: 36, height: 28 }, "click");
       for (let i = 1; i <= clickCount; i++) {
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
         await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button, clickCount: i, modifiers: mods });
@@ -1591,47 +1984,91 @@ const handlers = {
   },
 
   // One call for the usual sequence: focus a field (ref or target), clear it, type, press Enter (submit).
-  async type({ text, ref, target, waitMs = 0, clear = false, submit = false, waitReply = 0, tabId, driver, changes, dialog }) {
+  // Hot-focus fast path skips redundant resolveTarget/click/hitCheck/sensitive IPC hops when the composer
+  // is already focused, and supports zero-latency Think-Time Masking typing indicators (autoTyping + typing).
+  async type({ text, ref, target, waitMs = 0, clear = false, submit = false, waitReply = 0, autoTyping = false, autoListen = false, typing, tabId, driver, changes, dialog }) {
     const tab0 = await scriptableTab(tabId);
+    // Stop any in-flight think-time typing pulse and record how long it was visible to the other person.
+    const pulsedMs = stopTypingPulse(tab0.id);
     // A prompt() is open: the text is its answer.
     if (dialogs.get(tab0.id)?.type === "prompt") return answerDialog(tab0.id, true, text);
-    if (ref == null && target) ref = await resolveTarget(tab0, target, { prefer: "input", waitMs });
+    // Single-hop Hot-Focus Check: if the requested composer is already activeElement, skip 10+ IPC hops.
+    const fast = await timeout(inject(at(tab0), checkFastInput, [ref != null ? normRef(ref) : null, target || null]), 1500).catch(() => null);
+    let alreadyFocused = !!fast?.focused;
+    if (alreadyFocused && ref == null && fast.ref != null) ref = fast.ref;
+    if (!alreadyFocused && ref == null && target) ref = await resolveTarget(tab0, target, { prefer: "input", waitMs });
     const dt = await driverTab(tab0.id, driver, ref);
     const { d, tab, fallbackNote } = dt;
     const full = ref != null ? lbl(tab, dt.ref) : null; // the ref as the agent wrote it
     ref = dt.ref;
     if (waitReply > 0) {
-      // Watch from before sending; our own message is excluded by its text.
-      // Default changes:false during waitReply so we don't burn 400-800ms snapshotting our own message before listening.
-      await timeout(inject(at(tab), watchStart, [ref != null ? normRef(ref) : null]), 3000).catch(() => {});
-      const sent = await handlers.type({ text, ref: full, clear, submit, tabId: tab.id, driver: d, changes: changes ?? false, dialog });
+      // Sticky watcher: reuses live MutationObserver (<1ms) on repeat turns instead of re-walking 5k nodes.
+      await timeout(inject(at(tab), watchStart, [ref != null ? normRef(ref) : null, { keepAlive: true }]), 3000).catch(() => {});
+      const typingMode = typing ?? (submit ? "auto" : "instant");
+      const sent = await handlers.type({
+        text, ref: alreadyFocused ? null : full, clear, submit, tabId: tab.id, driver: d,
+        changes: changes ?? false, dialog, typing: typingMode, __pulsedMs: pulsedMs,
+      });
       const limit = Math.min(waitReply, 600) * 1000;
-      return `${sent}\n${newTextReport(await awaitNewText(tab.id, limit, text), limit, "reply")}`;
+      const waited = await awaitNewText(tab.id, limit, text, {
+        keepAlive: true, autoTyping: !!autoTyping, composerRef: full, driver: d,
+      });
+      const report = `${sent}\n${newTextReport(waited, limit, "reply")}`;
+      if (autoListen && waited.media?.length) {
+        const audioItem = waited.media.find((m) => m.kind === "audio") || waited.media[0];
+        const grabbed = await grabVoiceNote(tab, { ref: audioItem?.ref ?? null, silent: true }).catch((e) => ({ ok: false, error: e.message }));
+        return { text: report, audio: grabbed?.ok ? grabbed : null, audioError: grabbed?.ok ? null : grabbed?.error || null };
+      }
+      return report;
     }
+    const effectivePulsedMs = arguments[0]?.__pulsedMs ?? pulsedMs;
+    const typingMode = typing ?? (submit ? "auto" : "instant");
     return withChanges(tab, changes, async () => {
       const parts = [];
+      const shouldBurst = (typingMode === "burst" || (typingMode === "auto" && submit && effectivePulsedMs < 350)) && text.length >= 2;
       if (d === "dom") {
         // Fused single-injection path: focus + clear + sensitivity check + insertText + Enter in one IPC call.
         let note = "";
-        if (ref != null) {
+        if (ref != null && !alreadyFocused) {
           ({ ref, note } = await checkRef(tab, ref));
           parts.push(`focused [${lbl(tab, ref)}]${note}`);
         }
-        const r = await dom(tab, "type", { text, ref: ref != null ? normRef(ref) : null, clear, submit });
+        const r = await dom(tab, "type", { text, ref: alreadyFocused ? null : (ref != null ? normRef(ref) : null), clear, submit, burst: shouldBurst });
         const what = r.secret ? "typed into a hidden-value field" : `typed ${text.length} chars`;
         parts.push(`${what} via dom${noteText(r)}${fallbackNote}`);
         if (submit) parts.push("pressed Enter");
         return parts.join(", ");
       }
-      if (ref != null) {
+      if (ref != null && !alreadyFocused) {
         const r = await handlers.click({ tabId: tab.id, ref: full, driver: d, changes: false });
         parts.push(`focused [${r.match(/\[([\d.]+)\]/)?.[1] ?? full}]${r.includes("(note:") ? r.slice(r.indexOf(" (note:")) : ""}`);
       }
-      if (clear) await handlers.key({ tabId: tab.id, keys: "ctrl+a Backspace", driver: d, changes: false, frameId: tab.frameId });
+      if (clear) await handlers.key({ tabId: tab.id, keys: `${isMac ? "meta+a" : "ctrl+a"} Backspace`, driver: d, changes: false, frameId: tab.frameId });
       // Into a password, one-time-code or card field: not even the length goes back.
-      const secret = await timeout(inject(at(tab), focusedSensitive, [ref != null ? normRef(ref) : null]), 2000).catch(() => false);
+      const secret = alreadyFocused
+        ? !!fast?.secret
+        : await timeout(inject(at(tab), focusedSensitive, [ref != null ? normRef(ref) : null]), 2000).catch(() => false);
       const what = secret ? "typed into a hidden-value field" : `typed ${text.length} chars`;
-      await cdp(tab.id, "Input.insertText", { text });
+      if (shouldBurst && !secret) {
+        // Hybrid human-cadence burst: first char via real CDP keyDown/keyUp so chat apps emit their
+        // native "typing..." WebSocket packet, followed by 1-2 quick insertText chunks (~150ms total).
+        const chars = [...text];
+        const first = chars[0];
+        const rest = chars.slice(1).join("");
+        if (/^[a-zA-Z0-9 ]$/.test(first)) await pressCombo(tab.id, first === " " ? "space" : first);
+        else await cdp(tab.id, "Input.insertText", { text: first });
+        if (rest.length) {
+          const mid = Math.ceil(rest.length / 2);
+          await sleep(75);
+          await cdp(tab.id, "Input.insertText", { text: rest.slice(0, mid) });
+          if (rest.length > mid) {
+            await sleep(75);
+            await cdp(tab.id, "Input.insertText", { text: rest.slice(mid) });
+          }
+        }
+      } else {
+        await cdp(tab.id, "Input.insertText", { text });
+      }
       parts.push(`${what} via cdp`);
       if (submit) {
         await handlers.key({ tabId: tab.id, keys: "Enter", driver: d, changes: false, frameId: tab.frameId });
@@ -1639,6 +2076,90 @@ const handlers = {
       }
       return parts.join(", ");
     }, ref != null ? normRef(ref) : null, { d, dialog });
+  },
+
+  async typing({ action = "start", ref, target, maxMs = 12_000, tabId, driver }) {
+    const tab0 = await scriptableTab(tabId);
+    if (action === "stop") {
+      const ms = stopTypingPulse(tab0.id);
+      return ms ? `typing indicator stopped (was active ${(ms / 1000).toFixed(1)}s)` : "typing indicator was not active";
+    }
+    if (ref == null && target) {
+      const fast = await timeout(inject(at(tab0), checkFastInput, [null, target]), 1500).catch(() => null);
+      if (fast?.focused) ref = fast.ref;
+      else ref = await resolveTarget(tab0, target, { prefer: "input", waitMs: 1500 });
+    }
+    const { d, tab } = await driverTab(tab0.id, driver, ref);
+    if (action === "pulse") {
+      const ok = await pulseTypingOnce(tab.id, ref, d);
+      return ok ? "sent typing pulse" : "skipped typing pulse (composer not empty, unfocused, or sensitive)";
+    }
+    startTypingPulse(tab.id, ref, d, maxMs);
+    return `typing indicator started on tab ${tab.id}`;
+  },
+
+  async listen({ mode = "auto", action = "capture", ref, target, duration = 12, stopOnSilence = true, silent = true, waitMs = 3500, tabId }) {
+    const tab = await scriptableTab(tabId);
+    if (action === "stop") {
+      if (mode === "live") await api.runtime.sendMessage({ target: "offscreen", type: "stop-live-stream", tabId: tab.id }).catch(() => {});
+      await stopTabListen(tab.id, "stopped by agent");
+      return { ok: true, stopped: true, tabId: tab.id };
+    }
+    if (mode === "captions") {
+      const cap = await timeout(inject(at(tab), grabInstantCaptions, [], "MAIN"), 3000).catch(() => ({ ok: false }));
+      if (cap?.ok) return { ok: true, engine: "captions", ...cap };
+      return { ok: false, error: "No HTML5 <track> or YouTube caption tracks found on this page." };
+    }
+    if (mode === "live") {
+      const g = listenInfo(tab.id);
+      if (!g.on) {
+        const e = listenEnded[tab.id];
+        return {
+          ok: false,
+          error: `Audio listening isn't enabled for tab ${tab.id}${e ? ` (ended at ${clock(e.at)}: ${e.why})` : ""}. Click "Listen to this tab" in Remora's popup (or press Alt+Shift+L).`,
+        };
+      }
+      if (action === "start") {
+        return api.runtime.sendMessage({ target: "offscreen", type: "start-live-stream", tabId: tab.id, segmentSec: duration && duration <= 8 ? duration : 3.5 });
+      }
+      if (action === "read") {
+        return api.runtime.sendMessage({ target: "offscreen", type: "drain-live-stream", tabId: tab.id });
+      }
+      return api.runtime.sendMessage({ target: "offscreen", type: "capture-tab-audio", tabId: tab.id, opts: { durationSec: duration, stopOnSilence } });
+    }
+    if (mode === "tab") {
+      const g = listenInfo(tab.id);
+      if (!g.on) {
+        const e = listenEnded[tab.id];
+        return {
+          ok: false,
+          error: `Audio listening isn't enabled for tab ${tab.id}${e ? ` (ended at ${clock(e.at)}: ${e.why})` : ""}. ` +
+            `Click "Listen to this tab" in the Remora popup (or press Alt+Shift+L on that tab) to grant timed tab audio access.`,
+        };
+      }
+      return api.runtime.sendMessage({
+        target: "offscreen",
+        type: "capture-tab-audio",
+        tabId: tab.id,
+        opts: { durationSec: duration, stopOnSilence },
+      });
+    }
+    // Engine A: Instant Voice-Note / Media Grab (<300ms, no tabCapture click required).
+    if (ref == null && target) ref = await resolveTarget(tab, target, { waitMs: 1500 }).catch(() => null);
+    const grabbed = await grabVoiceNote(tab, { ref, silent, waitMs });
+    if (grabbed?.ok || mode === "voice_note") return grabbed;
+    // mode === "auto": try 20ms instant captions/subtitles before falling back to live tabCapture.
+    const cap = await timeout(inject(at(tab), grabInstantCaptions, [], "MAIN"), 2500).catch(() => ({ ok: false }));
+    if (cap?.ok) return { ok: true, engine: "captions", ...cap };
+    if (listenInfo(tab.id).on) {
+      return api.runtime.sendMessage({
+        target: "offscreen",
+        type: "capture-tab-audio",
+        tabId: tab.id,
+        opts: { durationSec: duration, stopOnSilence },
+      });
+    }
+    return grabbed;
   },
 
   async key({ keys, repeat = 1, tabId, driver, changes, dialog, frameId = 0 }) {
@@ -1750,6 +2271,37 @@ const handlers = {
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", buttons: 0, clickCount: 1 });
       return `dragged [${lbl(tab, ref)}] to ${where} via cdp`;
     }, null, { d });
+  },
+
+  async __shield_upload({ tabId, names = [] }) {
+    const t0 = await scriptableTab(tabId);
+    await guardSensitiveAction(t0, "upload", { files: names.map((name) => ({ name })) });
+    return { allowed: true };
+  },
+
+  async ask_user({ message, reason = "input", timeoutSec = 300, tabId }) {
+    const tab = await scriptableTab(tabId);
+    stopTypingPulse(tab.id);
+    const labelMap = { login: "Login", "2fa": "2FA", captcha: "Verify", review: "Review", input: "Handoff" };
+    const badge = labelMap[String(reason).toLowerCase()] || "Handoff";
+    const ans = await promptInTab(tab.id, {
+      badge,
+      title: "Remora needs your help",
+      message: String(message || "Complete this step in the browser, then click Done."),
+      primaryLabel: "Done — Resume AI",
+      secondaryLabel: "Pause Remora",
+      timeoutMs: Math.min(Math.max(Number(timeoutSec) || 300, 10), 600) * 1000,
+      detachCdp: true,
+    });
+    if (ans.status === "done" && ans.choice === "ok") {
+      return `User completed "${badge}" handoff on tab ${tab.id}. Call read_page/find before acting on new elements.`;
+    }
+    if (ans.status === "done" && ans.choice === "cancel") {
+      await setPaused(true, "User chose Pause on handoff card.");
+      throw pausedError("ask_user", false);
+    }
+    if (ans.status === "paused") throw pausedError("ask_user", false);
+    return `Handoff timed out or tab closed (${ans.status}) on tab ${tab.id}.`;
   },
 
   async upload({ ref, target, waitMs = 0, files, tabId, changes }) {
@@ -1883,13 +2435,20 @@ const handlers = {
   },
 
   // Seconds, or until text/selector appears (or is gone with gone: true), or the URL contains `url`.
-  async wait({ tabId, seconds, text, selector, url, gone = false, change = false, timeout = 10 }) {
+  async wait({ tabId, seconds, text, selector, url, gone = false, change = false, autoTyping = false, autoListen = false, timeout: timeoutSec = 10 }) {
     if (change) {
-      // New text in the viewport (a reply, a result, an error), returned as it appears.
+      // New text (or voice/audio media) in the viewport, returned as it appears.
       const tab = await scriptableTab(tabId);
-      const limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
-      await inject(at(tab), watchStart, [], undefined, 3000); // (`timeout` is a parameter here)
-      return newTextReport(await awaitNewText(tab.id, limit), limit, "new text");
+      const limit = Math.min(Math.max(timeoutSec, 0.5), 600) * 1000;
+      await inject(at(tab), watchStart, [null, { keepAlive: true }], undefined, 3000);
+      const waited = await awaitNewText(tab.id, limit, "", { keepAlive: true, autoTyping: !!autoTyping });
+      const report = newTextReport(waited, limit, "new text");
+      if (autoListen && waited.media?.length) {
+        const audioItem = waited.media.find((m) => m.kind === "audio") || waited.media[0];
+        const grabbed = await grabVoiceNote(tab, { ref: audioItem?.ref ?? null, silent: true }).catch((e) => ({ ok: false, error: e.message }));
+        return { text: report, audio: grabbed?.ok ? grabbed : null, audioError: grabbed?.ok ? null : grabbed?.error || null };
+      }
+      return report;
     }
     if (text == null && selector == null && url == null) {
       const s = Math.min(Math.max(seconds ?? 1, 0), 30);
@@ -1897,7 +2456,7 @@ const handlers = {
       return `waited ${s}s`;
     }
     const tab = await scriptableTab(tabId);
-    const start = Date.now(), limit = Math.min(Math.max(timeout, 0.5), 600) * 1000;
+    const start = Date.now(), limit = Math.min(Math.max(timeoutSec, 0.5), 600) * 1000;
     const what = [text != null && `text "${clip(text, 40)}"`, selector && `selector ${selector}`, url && `url ~ ${url}`].filter(Boolean).join(", ");
     while (Date.now() - start < limit) {
       if (pause.paused) throw pausedError("wait", true);
@@ -1963,7 +2522,7 @@ async function setPaused(on, reason = "") {
 }
 const shareInfo = () => share && { tabId: share.tabId, host: hostOf(share.origin), until: share.until };
 const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({
-  type: "state", paused: pause.paused, share: shareInfo(), pendingUpdate, justUpdated,
+  type: "state", paused: pause.paused, share: shareInfo(), actionShield: uxPrefs.actionShield, pendingUpdate, justUpdated,
 }));
 self.remoraSetUpdate = (v) => { pendingUpdate = v || null; sendPauseState(); pushPopupState(); return pendingUpdate; };
 
@@ -2042,9 +2601,18 @@ function announce() {
 }
 self.remoraPause = setPaused; // debug hook for the e2e test (the popup is the only real caller)
 self.remoraTriggerCommand = (cmd) => (cmd === "pause-remora" ? setPaused(true, "Paused via keyboard shortcut.") : Promise.resolve(null));
-// Global panic-pause hotkey (Alt+Shift+P): strictly pauses, never accidentally resumes/widens access.
+// Global hotkeys: Alt+Shift+P strictly pauses; Alt+Shift+L toggles audio listening on the active tab.
 api.commands?.onCommand?.addListener((cmd) => {
   if (cmd === "pause-remora") setPaused(true, "Paused via keyboard shortcut.").catch(() => {});
+  if (cmd === "listen-tab" && api.tabCapture?.getMediaStreamId) {
+    api.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
+      if (!t?.id) return;
+      if (listenInfo(t.id).on) return stopTabListen(t.id, "toggled off via shortcut");
+      api.tabCapture.getMediaStreamId({ targetTabId: t.id }, (streamId) => {
+        if (streamId) startTabListen(t.id, streamId, 15).catch(() => {});
+      });
+    }).catch(() => {});
+  }
 });
 
 // Mutating commands targeting a specific tab are serialized per tab so concurrent AI sessions never
@@ -2093,7 +2661,9 @@ async function handle(method, params0) {
   stopped.catch(() => {});
   running.add(entry);
   const waitS = method === "wait" ? (params.change || params.text != null || params.selector != null || params.url != null ? params.timeout ?? 10 : params.seconds ?? 1)
-    : method === "type" ? params.waitReply || 0 : 0;
+    : method === "type" ? params.waitReply || 0
+    : method === "ask_user" ? Number(params.timeoutSec || 300)
+    : method === "listen" ? Number(params.duration || 15) + 15 : 0;
   const limit = 45_000 + Math.min(Math.max(Number(waitS) || 0, 0), 600) * 1000;
   const deadline = new Promise((_, rej) => {
     timer = setTimeout(() => rej(new Error(`${method} took over ${limit / 1000}s; stuck at: ${entry.stage}`)), limit);
@@ -2119,9 +2689,18 @@ async function handle(method, params0) {
     }
     entry.stage = "start";
     entry.started = true;
-    const result = await Promise.race([h(params), stopped, deadline]);
-    if (tabForFresh != null && !pause.paused && !pause.fresh.includes(tabForFresh)) { pause.fresh.push(tabForFresh); savePause(); }
-    return result;
+    const tCall = Date.now();
+    let callOk = false;
+    try {
+      const result = await Promise.race([h(params), stopped, deadline]);
+      callOk = true;
+      if (tabForFresh != null && !pause.paused && !pause.fresh.includes(tabForFresh)) { pause.fresh.push(tabForFresh); savePause(); }
+      return result;
+    } finally {
+      if (!method.startsWith("__") && method !== "readiness") {
+        activity.record({ tool: method, tabId: targetTabId, url: resolvedTab?.url || "", ms: Date.now() - tCall, ok: callOk });
+      }
+    }
   } finally {
     clearTimeout(timer);
     running.delete(entry);

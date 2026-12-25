@@ -22,6 +22,7 @@ function render(s) {
   renderPause(s);
   renderShare(s);
   renderUpdate(s);
+  renderAutopilot(s);
   // The header says what the agent can do right now: nothing while paused, one tab's reads while sharing.
   if (paused && s.status === "connected") { $("dot").className = "dot approval"; $("status").textContent = "Paused"; }
   else if (sharing && s.status === "connected") $("status").textContent = "Connected: one tab, read-only";
@@ -121,6 +122,21 @@ $("updateApply")?.addEventListener("click", async () => {
   else if (r?.status === "throttled") $("updateNote").textContent = "Chrome throttled update checks; it will apply automatically soon.";
 });
 
+function renderAutopilot(s) {
+  const box = $("autopilotBox");
+  if (!box) return;
+  const ap = s.autopilot;
+  if (!ap || !ap.active) { box.hidden = true; return; }
+  box.hidden = false;
+  $("autopilotNote").textContent = `Autopilot live on tab ${ap.tabId} · ${ap.turns} turn${ap.turns === 1 ? "" : "s"}${ap.avgReplyMs ? ` · avg ${ap.avgReplyMs} ms` : ""} (${ap.model || ap.provider})`;
+  $("autopilotStop").dataset.tabId = String(ap.tabId);
+}
+$("autopilotStop")?.addEventListener("click", async () => {
+  const tabId = Number($("autopilotStop").dataset.tabId) || null;
+  await api.runtime.sendMessage({ type: "stopAutopilot", tabId }).catch(() => {});
+  $("autopilotBox").hidden = true;
+});
+
 // Taken over by another browser: Connect takes it back (the setting is still "enabled").
 const offNow = () => !enabled || status === "replaced";
 function renderToggle() {
@@ -151,8 +167,10 @@ async function renderGrant() {
 }
 
 (async () => {
-  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect"]);
+  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect", "ghostHalo", "actionShield"]);
   $("autoConnect").checked = c.autoConnect !== false;
+  $("ghostHalo").checked = c.ghostHalo !== false;
+  $("actionShield").checked = !!c.actionShield;
   $("token").value = c.token || "";
   $("port").value = c.port || 17345;
   $("driver").value = c.driver || "auto";
@@ -199,6 +217,8 @@ $("grant").onclick = async () => {
 
 // Takes effect the next time the browser opens; saved right away.
 $("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
+$("ghostHalo").onchange = () => api.storage.local.set({ ghostHalo: $("ghostHalo").checked });
+$("actionShield").onchange = () => api.storage.local.set({ actionShield: $("actionShield").checked });
 $("groupTabs").onchange = () => api.storage.local.set({ groupTabs: $("groupTabs").checked });
 api.storage.local.get("groupTabs").then((c) => ($("groupTabs").checked = c.groupTabs !== false));
 // Browsers without tab groups (Safari, Firefox before 138): nothing to switch.
@@ -250,6 +270,45 @@ $("diagOff").onclick = async () => {
 renderDiag();
 setInterval(renderDiag, 5000);
 
+// Live tab audio listening: explicit timed grant using synchronous MV3 tabCapture user gesture.
+async function renderListen() {
+  diagTab = diagTab || (await loadDiagTab());
+  const supported = !!api.tabCapture?.getMediaStreamId;
+  $("listenBox").hidden = !supported;
+  if (!supported) return;
+  const usable = diagTab && /^(https?|file):/.test(diagTab.url || "");
+  const st = usable ? await api.runtime.sendMessage({ type: "listen", action: "get", tabId: diagTab.id }).catch(() => null) : null;
+  const on = !!st?.on;
+  $("listenStart").hidden = !usable || on;
+  $("listenOff").hidden = !on;
+  $("listenState").className = on ? "on" : "";
+  $("listenState").textContent = !usable ? "Open this popup from the web page you want Remora to listen to."
+    : on ? `Listening to this tab: ${minutesLeft(st.until)} min left.`
+    : "Off for this tab.";
+}
+$("listenOn").onclick = () => {
+  if (!diagTab || !api.tabCapture?.getMediaStreamId) return;
+  const tabId = diagTab.id;
+  const minutes = Number($("listenMinutes").value) || 15;
+  api.tabCapture.getMediaStreamId({ targetTabId: tabId }, async (streamId) => {
+    if (api.runtime.lastError || !streamId) {
+      $("listenState").textContent = api.runtime.lastError?.message || "Could not capture tab audio.";
+      return;
+    }
+    const r = await api.runtime.sendMessage({ type: "listen", action: "start", tabId, streamId, minutes })
+      .catch((e) => ({ error: e.message }));
+    if (r?.error) $("listenState").textContent = r.error;
+    else renderListen();
+  });
+};
+$("listenOff").onclick = async () => {
+  if (!diagTab) return;
+  await api.runtime.sendMessage({ type: "listen", action: "stop", tabId: diagTab.id }).catch(() => {});
+  renderListen();
+};
+renderListen();
+setInterval(renderListen, 5000);
+
 $("save").onclick = async () => {
   await api.storage.local.set({
     token: $("token").value.trim(),
@@ -273,3 +332,32 @@ $("clearSites").onclick = async () => {
   renderSiteMem();
 };
 renderSiteMem();
+
+async function renderActivity() {
+  const list = $("activityList");
+  if (!list) return;
+  const rows = await api.runtime.sendMessage({ type: "activity", action: "list", limit: 30 }).catch(() => []);
+  list.textContent = "";
+  if (!Array.isArray(rows) || !rows.length) {
+    const li = document.createElement("li");
+    li.textContent = "No actions recorded this session.";
+    list.appendChild(li);
+    return;
+  }
+  for (const r of rows) {
+    const li = document.createElement("li");
+    if (!r.ok) li.className = "fail";
+    const t = new Date(r.ts).toTimeString().slice(0, 8);
+    const left = document.createElement("span");
+    left.textContent = `${t} ${r.tool}${r.host ? " · " + r.host : ""}`;
+    const right = document.createElement("span");
+    right.textContent = `${r.ok ? "" : "ERR "}${r.ms}ms`;
+    li.append(left, right);
+    list.appendChild(li);
+  }
+}
+$("activityBox")?.addEventListener("toggle", () => { if ($("activityBox").open) renderActivity(); });
+$("activityClear")?.addEventListener("click", async () => {
+  await api.runtime.sendMessage({ type: "activity", action: "clear" }).catch(() => {});
+  renderActivity();
+});

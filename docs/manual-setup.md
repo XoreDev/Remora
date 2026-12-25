@@ -111,19 +111,35 @@ Firefox only keeps add-ons that Mozilla has signed, so it removes this one when 
 after each restart. (Firefox Developer Edition and Nightly can keep unsigned add-ons: set
 `xpinstall.signatures.required` to `false` in `about:config`, then install `dist/firefox` zipped as an `.xpi`.)
 
-### Safari (Mac)
+### Safari (macOS)
 
+**Option A — Prebuilt Universal `Remora.app` (no Xcode needed):**
+1. Download the latest **Remora-macOS-Safari** artifact from the GitHub Actions workflow (or GitHub Releases) and unzip `Remora.app` into `/Applications`.
+2. Right-click `Remora.app` → **Open** (or allow in System Settings → Privacy & Security if unsigned), then click **Open Safari Extensions Settings…**.
+
+**Option B — Build locally with Xcode (1 command):**
 1. Install Xcode from the App Store.
-2. In the Remora folder, run `node build/build.mjs safari`, then
-   `xcrun safari-web-extension-converter dist/safari --macos-only --app-name Remora --project-location dist/safari-app`.
-   Xcode opens the project. Press **Run** (▶).
-3. In Safari: Settings → Advanced → turn on **Show features for web developers**. Then Develop menu →
-   **Allow Unsigned Extensions**.
-4. Settings → Extensions → turn on **Remora**.
-5. Still there, click **Edit Websites…** and set **Other Websites** to **Allow**. Otherwise Safari asks on every
-   site, and your AI can't use a page until you say yes.
+2. In the Remora folder, run:
+   ```sh
+   node build/safari-xcode.mjs --build
+   ```
+   This converts `dist/safari`, automatically patches App Transport Security (`NSAllowsLocalNetworking`) and Sandbox (`com.apple.security.network.client`) so `ws://127.0.0.1:17345` works, compiles Universal `Remora.app` (`arm64` + `x86_64`), and outputs `dist/Remora-macOS-Safari-<version>.zip`.
 
-Safari turns unsigned extensions off every time it starts, so step 3's Allow Unsigned Extensions comes back each time.
+**Enable in Safari (both options):**
+1. In Safari: **Settings → Advanced** → turn on **Show features for web developers**, then **Develop → Allow Unsigned Extensions** (skip this if using a Developer ID signed build).
+2. **Settings → Extensions** → turn on **Remora**.
+3. Click **Edit Websites…** and set **Other Websites** to **Allow** (otherwise Safari prompts on every domain).
+4. Optional always-on bridge at login (macOS LaunchAgent):
+   ```sh
+   node setup/daemon.mjs install-startup
+   ```
+5. Optional Apple Silicon Metal GPU voice-note transcription (`mlx-whisper` + Homebrew `ffmpeg`):
+   ```sh
+   brew install ffmpeg
+   node setup/install-audio.mjs
+   ```
+
+Safari turns unsigned extensions off after each restart unless signed with an Apple Developer ID, so re-enable **Develop → Allow Unsigned Extensions** when restarting Safari.
 
 ## 5. Pair it
 

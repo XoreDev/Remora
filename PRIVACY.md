@@ -1,6 +1,6 @@
 # Remora privacy policy
 
-*Last updated: 26 November 2026*
+*Last updated: 24 December 2026*
 
 Remora is a browser extension and a small program (the "bridge") that runs on your own computer. Together they let
 an AI app that you choose and install (for example Claude Code, Claude Desktop, Codex or Cursor) read and use the
@@ -68,6 +68,8 @@ All used only for requests from your connected AI app:
 | `storage` | The pairing key, port and settings. |
 | `alarms` | Reconnect to the bridge if it restarts. |
 | `tabGroups` (Chromium) | Put the AI's tabs in a "Remora" group. |
+| `tabCapture` (Chromium) | Capture audio from a single tab only when you explicitly press "Listen to this tab" (or Alt+Shift+L) for local transcription. |
+| `offscreen` (Chromium) | Process user-approved tab audio in a hidden MV3 offscreen document while keeping playback audible in your speakers. |
 
 ## Children
 

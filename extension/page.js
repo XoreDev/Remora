@@ -172,23 +172,70 @@ export function snapshotPage(opts) {
   // element for something else (virtualized lists do) and follow the original instead.
   const sigs = reg.sigs;
 
+  // Landmark Chrome Folding (token debloat): on large real-world pages in viewport text mode,
+  // fold massive <nav>/<footer> link walls (>=12 links) into 1 line unless focused inside.
+  const foldedLandmarks = new Set();
+  const foldSummary = new Map(); // landmarkEl -> { tag, count, emitted }
+  if (mode === "text" && scope === "viewport" && !q) {
+    const active = document.activeElement;
+    for (const lm of document.querySelectorAll("nav, footer, [role=navigation], [role=contentinfo]")) {
+      if (active && lm.contains(active)) continue;
+      const cnt = lm.querySelectorAll("a[href], button").length;
+      if (cnt >= 12) {
+        foldedLandmarks.add(lm);
+        foldSummary.set(lm, { tag: lm.getAttribute("role") || lm.tagName.toLowerCase(), count: cnt, emitted: false });
+      }
+    }
+  }
+  const landmarkOf = (el) => {
+    if (!foldedLandmarks.size) return null;
+    for (let p = el.parentElement; p; p = p.parentElement) if (foldedLandmarks.has(p)) return p;
+    return null;
+  };
+  const cardHeadingOf = (el) => {
+    for (let p = el.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) {
+      const h = p.querySelector("h1,h2,h3,h4,[data-testid*='title' i],[class*='title' i]");
+      if (h && h !== el && !h.contains(el)) {
+        const t = clean(h.innerText || h.textContent);
+        if (t && t.length >= 3 && t.length <= 80) return t.slice(0, 48);
+      }
+    }
+    return "";
+  };
+
+  let lastLinkHref = null;
+  const dupNameCounts = new Map();
+  const rawEntries = [];
   for (const el of nodes) {
     if (q && !quickMatch(el, q)) continue;
+    const lm = landmarkOf(el);
+    if (lm) {
+      const info = foldSummary.get(lm);
+      if (info && !info.emitted) {
+        info.emitted = true;
+        rawEntries.push({ el: null, line: `[${info.tag}: ${info.count} links folded; scope:"page" to expand]`, bare: null });
+      }
+      continue;
+    }
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) continue;
     const inVp = inRectView(rect, margin);
     // Viewport mode skips getComputedStyle + nameOf on offscreen elements completely.
     if (scope === "viewport" && !q && !inVp) { if (inter.has(el)) outside++; continue; }
     if (!visibleWithRect(el, rect)) continue;
-    let line, bare = null; // bare: the line without the field's value (kept for the diff cache)
+    let line, bare = null, role = "", name = "";
     if (inter.has(el)) {
       const refId = ensureRef(el);
-      const role = roleOf(el), name = nameOf(el);
+      role = roleOf(el); name = nameOf(el);
+      const href = role === "link" && el.getAttribute("href") ? shortHref(el.getAttribute("href")) : "";
+      // Deduplicate adjacent identical links (e.g. product image + title link pointing to the same URL).
+      if (mode === "text" && !q && role === "link" && href && href === lastLinkHref && !name) continue;
+      if (role === "link" && href) lastLinkHref = href; else lastLinkHref = null;
       // A ref remembers what the agent was shown. State snapshots (for change reports) aren't shown, so
       // they only fill in refs that have no memory yet; the report itself records what it mentions.
       if (mode !== "state" || !sigs[refId]) sigs[refId] = role + "|" + name;
       line = `[${refId}] ${role} "${name}"`;
-      if (role === "link" && el.getAttribute("href")) line += ` ${shortHref(el.getAttribute("href"))}`;
+      if (href) line += ` ${href}`;
       let value = "";
       if (sensitive(el)) {
         // Whether it's filled is usable state; nothing about the value itself (not even its length).
@@ -221,6 +268,9 @@ export function snapshotPage(opts) {
       }
       if (value) bare = line + rest;
       line += value + rest;
+      if (mode === "text" && role === "button" && name) {
+        dupNameCounts.set(name, (dupNameCounts.get(name) || 0) + 1);
+      }
     } else {
       const text = el.tagName === "IMG" ? el.alt : clean(el.innerText);
       if (!text) continue;
@@ -232,6 +282,19 @@ export function snapshotPage(opts) {
       else { line += " (offscreen)"; if (bare) bare += " (offscreen)"; }
     } else if (mode === "state" && margin > 0 && !inRectView(rect, 0) && inter.has(el)) {
       offscreen.push(ensureRef(el));
+    }
+    rawEntries.push({ el, line, bare, role, name });
+  }
+
+  for (const item of rawEntries) {
+    let { line, bare } = item;
+    // Duplicate-label spatial disambiguation (e.g. 5 identical "Add to cart" buttons in a product grid).
+    if (mode === "text" && item.el && item.role === "button" && item.name && (dupNameCounts.get(item.name) || 0) >= 2) {
+      const ctx = cardHeadingOf(item.el);
+      if (ctx && !line.includes(ctx)) {
+        line += ` (@ "${ctx}")`;
+        if (bare) bare += ` (@ "${ctx}")`;
+      }
     }
     if (seenLines.has(line)) continue; // nested elements often repeat the same text
     if (q && lines.length >= 25) { moreMatches++; continue; }
@@ -867,15 +930,23 @@ export function resolveRef(ref) {
   return { ok: true, ref: bestId, note: `[${ref}] ${now}; used [${bestId}] "${nameOf(best).slice(0, 40)}"` };
 }
 
-// Watching for new text (a chat reply, a result, an error) in two quick calls, so the timing loop runs
-// in the extension: page timers are throttled in background tabs (to once a minute after a while), and
-// MutationObserver callbacks and script injection are not.
-// watchStart records what's visible now and starts noting elements that get new content (including open Shadow DOM).
-export function watchStart(within) {
-  const reg = window[Symbol.for("remora.refs")];
+// Watching for new text and voice/audio media (a chat reply, a result, an error) with a persistent
+// MutationObserver and push notification (via CDP Runtime.addBinding when available), so repeat chat
+// turns reuse the live observer in <1 ms instead of re-walking 5,000 DOM nodes every message.
+export function watchStart(within, opts = {}) {
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
   const getRef = (id) => {
     const el = reg?.byId.get(String(id))?.deref?.();
     return el && el.isConnected ? el : null;
+  };
+  const registerEl = (el) => {
+    const oldId = reg.byEl.get(el);
+    if (oldId) return oldId;
+    const id = String(reg.next++);
+    reg.byEl.set(el, id);
+    reg.byId.set(id, typeof WeakRef !== "undefined" ? new WeakRef(el) : { deref: () => el });
+    return id;
   };
   const up = (n) => n.parentElement || n.getRootNode?.()?.host || null;
   // The panel around an element (the chat pane around a message box): the highest ancestor that is
@@ -895,24 +966,72 @@ export function watchStart(within) {
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
   const old = window.__remoraWatch;
+  // Hot reuse: if a sticky watcher is already observing the exact same connected region, advance its
+  // baseline from whatever arrived since last turn and clear the fresh delta sets in <1 ms.
+  if (old && opts.keepAlive !== false && old.region === region && region.isConnected && old.mos?.length) {
+    if (old.fresh.size) {
+      const absorb = (root) => {
+        if (!root || old.before.size >= 8000) return;
+        for (let n = root.firstChild; n && old.before.size < 8000; n = n.nextSibling) {
+          if (n.nodeType === 3) {
+            const t = clean(n.nodeValue);
+            if (t.length >= 1) old.before.add(t.slice(0, 300).replace(TICK, "#"));
+          } else if (n.nodeType === 1) {
+            if (n.matches("script,style,noscript")) continue;
+            if (n.tagName === "AUDIO" || n.tagName === "VIDEO") old.seenMedia.add(n);
+            if (n.shadowRoot) absorb(n.shadowRoot);
+            absorb(n);
+          }
+        }
+      };
+      for (const el of old.fresh) if (el?.isConnected) absorb(el);
+      old.fresh.clear();
+    }
+    for (const m of old.freshMedia || []) old.seenMedia.add(m);
+    old.freshMedia?.clear();
+    return { ok: true, reused: true };
+  }
   if (old) { old.mo?.disconnect(); for (const m of old.mos || []) m.disconnect(); }
   // Replies and results arrive as new elements, or as text in an element that was empty. Recycled
   // list rows (an existing element whose text is swapped for another person's) don't count.
   const fresh = new Set();
+  const freshMedia = new Set();
+  const seenMedia = new WeakSet();
   const observed = new Set();
   const mos = [];
+  let lastPush = 0;
+  const notifyPush = () => {
+    const fn = window.__remoraWatchPush;
+    if (typeof fn !== "function") return;
+    const now = performance.now();
+    if (now - lastPush < 35) return;
+    lastPush = now;
+    try { fn("1"); } catch {}
+  };
+  const scanMedia = (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === "AUDIO" || node.tagName === "VIDEO") {
+      if (!seenMedia.has(node)) { freshMedia.add(node); registerEl(node); }
+    } else if (node.querySelectorAll) {
+      for (const m of node.querySelectorAll("audio, video")) {
+        if (!seenMedia.has(m)) { freshMedia.add(m); registerEl(m); }
+      }
+    }
+  };
   const onMuts = (muts) => {
+    let changed = false;
     for (const m of muts) {
       if (m.type === "characterData") {
-        if (!(m.oldValue || "").trim() && m.target.parentElement) fresh.add(m.target.parentElement);
+        if (!(m.oldValue || "").trim() && m.target.parentElement) { fresh.add(m.target.parentElement); changed = true; }
         continue;
       }
       const had = [...m.removedNodes].map((r) => r.textContent || "").join("").trim();
       for (const n of m.addedNodes) {
-        if (n.nodeType === 1) { fresh.add(n); observeShadows(n); }
-        else if (n.nodeType === 3 && !had) fresh.add(m.target);
+        if (n.nodeType === 1) { fresh.add(n); scanMedia(n); observeShadows(n); changed = true; }
+        else if (n.nodeType === 3 && !had) { fresh.add(m.target); changed = true; }
       }
     }
+    if (changed) notifyPush();
   };
   const attachObs = (target) => {
     if (!target || observed.has(target)) return;
@@ -937,24 +1056,27 @@ export function watchStart(within) {
         if (t.length >= 1) before.add(t.slice(0, 300).replace(TICK, "#"));
       } else if (n.nodeType === 1) {
         if (n.matches("script,style,noscript")) continue;
+        if (n.tagName === "AUDIO" || n.tagName === "VIDEO") seenMedia.add(n);
         if (n.shadowRoot) walkTexts(n.shadowRoot);
         walkTexts(n);
       }
     }
   };
   walkTexts(region);
-  window.__remoraWatch = { mo: mos[0], mos, fresh, before, region };
-  return true;
+  window.__remoraWatch = { mo: mos[0], mos, fresh, freshMedia, seenMedia, before, region, registerEl };
+  return { ok: true, reused: false };
 }
 
-// New text since watchStart, from new or previously empty elements only. Clock text (47s, 11:34 PM)
-// is ignored; "typing…" indicators are returned separately so the caller can keep waiting past them.
+// New text and new audio/voice media since watchStart, from new or previously empty elements only.
+// Clock text (47s, 11:34 PM) is ignored; "typing…" and "Loading media..." are returned separately so
+// the caller can keep waiting past them.
 export function watchCollect() {
   const w = window.__remoraWatch;
   if (!w) return { lost: true };
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const TICK = /\b\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)\b( ago)?|\bjust now\b|\b\d{1,2}:\d{2}(\s?[ap]m)?\b/gi;
   const CLOCK = /^(\d+\s?(s|m|h|d|w|sec|min|mins|hr|hrs)( ago)?|just now|now|ago|today|yesterday|\d{1,2}:\d{2}(\s?[ap]m)?|[·•|:\-]|sending\.*|delivered|received|seen|opened|drag\s*&\s*drop to upload|drop files? here)$/i;
+  const PENDING_RE = /(typing|is writing|recording audio|loading media|…$)/i;
   const isFresh = (el) => {
     for (let e = el, i = 0; e && i < 24; e = e.parentElement || e.getRootNode?.()?.host, i++) {
       if (w.fresh.has(e)) return true;
@@ -962,12 +1084,13 @@ export function watchCollect() {
     }
     return false;
   };
-  const real = [], pending = [];
+  const real = [], pending = [], media = [];
+  const root = w.region.isConnected ? w.region : document.body;
   if (w.fresh.size) {
     const seen = new Set();
-    const walk = (root) => {
-      if (!root) return;
-      for (let n = root.firstChild; n; n = n.nextSibling) {
+    const walk = (node) => {
+      if (!node) return;
+      for (let n = node.firstChild; n; n = n.nextSibling) {
         if (n.nodeType === 3) {
           const p = n.parentElement;
           if (!p || !isFresh(p) || p.closest("script,style,noscript")) continue;
@@ -976,17 +1099,38 @@ export function watchCollect() {
           const r = p.getBoundingClientRect();
           if (!r.width && !r.height) continue;
           seen.add(t);
-          (/typing|is writing|…$/i.test(t) ? pending : real).push(t);
+          (PENDING_RE.test(t) ? pending : real).push(t);
         } else if (n.nodeType === 1) {
           if (n.matches("script,style,noscript")) continue;
+          if ((n.tagName === "AUDIO" || n.tagName === "VIDEO") && !w.seenMedia.has(n) && isFresh(n)) {
+            w.freshMedia.add(n);
+          }
           if (n.shadowRoot) walk(n.shadowRoot);
           walk(n);
         }
       }
     };
-    walk(w.region.isConnected ? w.region : document.body);
+    walk(root);
   }
-  return { real, pending, typing: /typing/i.test(document.title) };
+  if (w.freshMedia?.size) {
+    for (const el of w.freshMedia) {
+      if (!el?.isConnected || w.seenMedia.has(el)) continue;
+      const ref = w.registerEl ? w.registerEl(el) : null;
+      const kind = el.tagName === "VIDEO" ? "video" : "audio";
+      const src = el.currentSrc || el.src || "";
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 10) / 10 : null;
+      media.push({ kind, ref, hasSrc: !!src, duration: dur });
+    }
+  }
+  let typing = /typing/i.test(document.title) || pending.some((t) => /typing|is writing|recording audio/i.test(t));
+  if (!typing && root?.querySelector) {
+    const ind = root.querySelector('[aria-label*="typing" i], [data-testid*="typing" i]');
+    if (ind) {
+      const r = ind.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) typing = true;
+    }
+  }
+  return { real, pending, media, typing };
 }
 
 export function watchStop() {
@@ -994,6 +1138,260 @@ export function watchStop() {
   if (w) { w.mo?.disconnect(); for (const m of w.mos || []) m.disconnect(); }
   window.__remoraWatch = null;
   return true;
+}
+
+// Viewport bounding boxes of visible interactive elements for OffscreenCanvas Set-of-Marks (SoM)
+// screenshot annotation — draws numbered [N] pills without ever mutating the host page DOM.
+export function collectBoxes(maxBoxes = 70) {
+  const K = Symbol.for("remora.refs");
+  const reg = window[K] || (window[K] = { next: 1, byId: new Map(), byEl: new WeakMap(), sigs: {} });
+  const ensureRef = (el) => {
+    let id = reg.byEl.get(el);
+    if (!id) { id = String(reg.next++); reg.byEl.set(el, id); reg.byId.set(id, new WeakRef(el)); }
+    else if (reg.byId.get(id)?.deref?.() !== el) reg.byId.set(id, new WeakRef(el));
+    return id;
+  };
+  const INTERACTIVE =
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
+    '[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const vw = innerWidth, vh = innerHeight;
+  const out = [];
+  const visit = (root) => {
+    if (!root || out.length >= maxBoxes) return;
+    if (root.nodeType === 1) {
+      if (root.matches(INTERACTIVE)) {
+        const r = root.getBoundingClientRect();
+        if (r.width >= 8 && r.height >= 8 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) {
+          const vis = typeof root.checkVisibility === "function"
+            ? root.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            : getComputedStyle(root).visibility !== "hidden" && getComputedStyle(root).display !== "none";
+          if (vis) {
+            out.push({
+              ref: ensureRef(root),
+              x: Math.round(r.left),
+              y: Math.round(r.top),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            });
+          }
+        }
+      }
+      if (root.shadowRoot) visit(root.shadowRoot);
+    }
+    for (let c = root.firstElementChild; c && out.length < maxBoxes; c = c.nextElementSibling) visit(c);
+  };
+  visit(document.body || document.documentElement);
+  return out;
+}
+
+// Structured zero-JS page extractor: returns compact, token-efficient data for products, tables,
+// articles, chat threads, links, or forms (redacting sensitive fields).
+export function extractPageData(kind = "article", maxItems = 35) {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const limit = Math.min(Math.max(Number(maxItems) || 35, 1), 100);
+  const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+  const sensitive = (el) => (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) &&
+      (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)));
+
+  if (kind === "table") {
+    const tables = [...document.querySelectorAll("table, [role=table], [role=grid]")].slice(0, 5);
+    const out = [];
+    for (const tbl of tables) {
+      const rows = [...tbl.querySelectorAll("tr, [role=row]")].slice(0, limit).map((tr) =>
+        [...tr.querySelectorAll("th, td, [role=columnheader], [role=cell], [role=gridcell]")]
+          .map((c) => clean(c.innerText || c.textContent).slice(0, 80))
+      ).filter((r) => r.some(Boolean));
+      if (rows.length) out.push(rows);
+    }
+    return { kind, url: location.href, count: out.length, tables: out };
+  }
+
+  if (kind === "products") {
+    const PRICE_PREFIX = /(?:AED|USD|EUR|GBP|SAR|CAD|AUD|\$|€|£)\s?[\d,]+(?:\.\d{1,2})?/i;
+    const PRICE_SUFFIX = /(?:^|[\s:(])([\d,]+(?:\.\d{1,2})?\s?(?:AED|USD|EUR|GBP|SAR))\b/i;
+    const cards = [...document.querySelectorAll('[data-component-type="s-search-result"], [itemtype*="Product" i], article, li, [class*="product" i], [class*="card" i]')];
+    const items = [];
+    const seen = new Set();
+    for (const c of cards) {
+      if (items.length >= limit) break;
+      const r = c.getBoundingClientRect();
+      if (r.width < 120 || r.height < 80 || r.height > 1200) continue;
+      const txt = clean(c.innerText || "");
+      if (txt.length < 15 || txt.length > 1500) continue;
+      const pm = txt.match(PRICE_PREFIX) || txt.match(PRICE_SUFFIX);
+      const priceStr = pm ? (pm[1] || pm[0]).trim() : "";
+      if (!priceStr) continue;
+      const a = c.querySelector("h2 a, h3 a, a[href*='/dp/'], a[href*='/p/'], a[href*='/product'], a[href*='/shop/'], a[href]");
+      const h = c.querySelector("h1, h2, h3, h4, [class*='title' i], [class*='name' i]");
+      const title = clean(h?.innerText || a?.innerText || txt.slice(0, 110)).slice(0, 120);
+      const href = a?.href || "";
+      const key = title.toLowerCase().slice(0, 50) + "|" + priceStr;
+      if (!title || seen.has(key)) continue;
+      seen.add(key);
+      const stock = /out of stock|unavailable|sold out/i.test(txt) ? "out_of_stock"
+        : /only \d+ left/i.test(txt) ? txt.match(/only \d+ left/i)[0]
+        : /in stock|add to cart|buy now/i.test(txt) ? "in_stock" : "";
+      items.push({ title, price: priceStr, ...(stock ? { stock } : {}), ...(href ? { url: href } : {}) });
+    }
+    return { kind, url: location.href, count: items.length, items };
+  }
+
+  if (kind === "links") {
+    const out = [];
+    const seen = new Set();
+    for (const a of document.querySelectorAll("a[href]")) {
+      if (out.length >= limit) break;
+      if (a.closest("nav, footer")) continue;
+      const text = clean(a.innerText || a.getAttribute("aria-label") || "");
+      const href = a.href;
+      if (!text || !href || !/^https?:/.test(href) || seen.has(href)) continue;
+      seen.add(href);
+      out.push({ text: text.slice(0, 90), url: href });
+    }
+    return { kind, url: location.href, count: out.length, links: out };
+  }
+
+  if (kind === "chat") {
+    const items = [...document.querySelectorAll('[role=listitem], [role=article], li, [class*="message" i]')]
+      .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 120 && r.height > 12; })
+      .map((el) => clean(el.innerText || ""))
+      .filter((t) => t.length >= 1 && t.length <= 600);
+    const dedup = [];
+    for (const t of items) if (dedup[dedup.length - 1] !== t) dedup.push(t);
+    return { kind, url: location.href, messages: dedup.slice(-limit), audioElements: document.querySelectorAll("audio").length };
+  }
+
+  if (kind === "forms") {
+    const fields = [];
+    for (const el of document.querySelectorAll("input:not([type=hidden]), select, textarea, [contenteditable=true]")) {
+      if (fields.length >= limit) break;
+      const r = el.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const label = clean(el.getAttribute("aria-label") || el.labels?.[0]?.innerText || el.getAttribute("placeholder") || el.name || el.id || "");
+      const sec = sensitive(el);
+      const val = sec ? (el.value ? "(hidden)" : "") : clean(el.isContentEditable ? el.textContent : el.value).slice(0, 80);
+      fields.push({ tag: el.tagName.toLowerCase(), type: el.type || "", label, ...(val ? { value: val } : {}), required: !!el.required });
+    }
+    return { kind, url: location.href, count: fields.length, fields };
+  }
+
+  // Default: "article" — main readable content stripped of nav/footer/cookie boilerplate.
+  const main = document.querySelector("article, main, [role=main]") || document.body;
+  const clone = main.cloneNode(true);
+  for (const bad of clone.querySelectorAll("script,style,noscript,nav,footer,aside,[role=navigation],[aria-hidden=true]")) bad.remove();
+  const text = clean(clone.innerText || clone.textContent || "").slice(0, 5000);
+  return { kind: "article", title: document.title, url: location.href, text };
+}
+
+// Instant captions / subtitle fast-path for Audio v2 (reads HTML5 <track> cues or YouTube caption
+// tracks in ~20ms without recording real-time audio!).
+export function grabInstantCaptions() {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const out = [];
+  for (const v of document.querySelectorAll("video, audio")) {
+    for (const tr of v.textTracks || []) {
+      const cues = tr.cues ? [...tr.cues] : [];
+      if (cues.length) {
+        const lines = cues.slice(0, 120).map((c) => `[${Math.round(c.startTime)}s] ${clean(c.text)}`).filter(Boolean);
+        out.push({ source: "html5_track", label: tr.label || tr.language || "track", lines });
+      }
+    }
+  }
+  if (out.length) return { ok: true, tracks: out };
+  // Check YouTube player caption track URL if present on youtube.com.
+  try {
+    const resp = window.ytInitialPlayerResponse;
+    const tracks = resp?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (Array.isArray(tracks) && tracks.length) {
+      const pick = tracks.find((t) => /^en/i.test(t.languageCode)) || tracks[0];
+      return { ok: true, ytCaptionUrl: pick.baseUrl, language: pick.languageCode, title: document.title };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+// WebMCP (2026 agentic web standard) discovery & invocation in MAIN world.
+export function webMcpBridge(action = "list", name = "", args = {}) {
+  const mc = navigator.modelContext || document.modelContext;
+  const tools = [];
+  // 1. Declarative WebMCP HTML tools (form[toolname] or [data-webmcp-tool]).
+  for (const el of document.querySelectorAll("form[toolname], [data-webmcp-tool]")) {
+    const tName = el.getAttribute("toolname") || el.getAttribute("data-webmcp-tool");
+    if (!tName) continue;
+    const desc = el.getAttribute("tooldescription") || el.getAttribute("aria-label") || "";
+    const params = [...el.querySelectorAll("input[name], select[name], textarea[name]")].map((i) => i.name);
+    tools.push({ name: tName, description: desc, kind: "declarative", params });
+  }
+  // 2. Imperative WebMCP registry (navigator.modelContext / document.modelContext).
+  const regList = typeof mc?.getTools === "function" ? mc.getTools()
+    : Array.isArray(mc?.tools) ? mc.tools
+    : mc?._tools instanceof Map ? [...mc._tools.values()] : [];
+  for (const t of regList || []) {
+    if (t?.name) tools.push({ name: t.name, description: t.description || "", kind: "imperative", inputSchema: t.inputSchema || null });
+  }
+  if (action === "list") return { ok: true, count: tools.length, tools };
+  // Invoke imperative tool first.
+  const imp = (regList || []).find((t) => t?.name === name);
+  if (imp && typeof imp.execute === "function") {
+    return Promise.resolve(imp.execute(args || {})).then((res) => ({ ok: true, kind: "imperative", result: res }), (e) => ({ ok: false, error: String(e?.message || e) }));
+  }
+  if (typeof mc?.callTool === "function") {
+    return Promise.resolve(mc.callTool(name, args || {})).then((res) => ({ ok: true, kind: "imperative", result: res }), (e) => ({ ok: false, error: String(e?.message || e) }));
+  }
+  // Invoke declarative form tool.
+  const form = [...document.querySelectorAll("form[toolname], [data-webmcp-tool]")].find((el) => (el.getAttribute("toolname") || el.getAttribute("data-webmcp-tool")) === name);
+  if (form) {
+    for (const [k, v] of Object.entries(args || {})) {
+      const inp = form.querySelector(`[name="${CSS.escape(k)}"]`);
+      if (inp) { inp.value = String(v); inp.dispatchEvent(new Event("input", { bubbles: true })); inp.dispatchEvent(new Event("change", { bubbles: true })); }
+    }
+    if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+    return { ok: true, kind: "declarative", submitted: name };
+  }
+  return { ok: false, error: `WebMCP tool "${name}" not found on this page.` };
+}
+
+// Single-hop check for hot-focus fast path: returns whether the intended composer is ALREADY focused,
+// editable, non-sensitive, and empty (for safe typing pulse). Avoids 10+ IPC/CDP hops on repeat chat turns.
+export function checkFastInput(ref, targetHint) {
+  const reg = window[Symbol.for("remora.refs")];
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  const SECRET_TOKENS = /^(current-password|new-password|one-time-code|cc-.+)$/i;
+  const isSensitive = (el) => !!el && (
+    (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) &&
+      (el.getAttribute("autocomplete") || "").trim().split(/\s+/).some((t) => SECRET_TOKENS.test(t)))
+  );
+  const isEditable = (el) => !!el && el.isConnected && (
+    el.isContentEditable ||
+    el.tagName === "TEXTAREA" ||
+    (el.tagName === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|hidden|range|color)$/i.test(el.type || "text"))
+  );
+  const isEmpty = (el) => {
+    if (!el) return false;
+    const v = el.isContentEditable ? (el.textContent || "") : (el.value || "");
+    return v.replace(/\u200B|\uFEFF/g, "").trim().length === 0;
+  };
+  if (!isEditable(a)) return { focused: false, secret: isSensitive(a), empty: false };
+  const secret = isSensitive(a);
+  if (ref != null) {
+    const want = reg?.byId.get(String(ref))?.deref?.();
+    const ok = !!want && want.isConnected && (a === want || want.contains(a));
+    return { focused: ok, ref: ok ? String(ref) : null, secret, empty: isEmpty(a) };
+  }
+  if (targetHint) {
+    const q = String(targetHint).trim().toLowerCase();
+    const hay = [
+      a.getAttribute("aria-label"), a.getAttribute("placeholder"),
+      a.getAttribute("data-placeholder"), a.getAttribute("title"), a.name,
+    ].filter(Boolean).join(" ").toLowerCase();
+    const ok = !!q && (hay.includes(q) || q.includes(hay) && hay.length >= 3);
+    const id = ok ? (reg?.byEl.get(a) || null) : null;
+    return { focused: ok, ref: id, secret, empty: isEmpty(a) };
+  }
+  return { focused: true, ref: reg?.byEl.get(a) || null, secret, empty: isEmpty(a) };
 }
 
 // Is the field "type" writes to (the ref, else the focused element, inside shadow roots too) one whose value

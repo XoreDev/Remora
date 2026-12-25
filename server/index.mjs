@@ -19,6 +19,9 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pairingStore } from "./pairing.mjs";
+import { createAudioEngine } from "./audio.mjs";
+import { createChatAutopilot } from "./chat-loop.mjs";
+import { createWorkflowEngine } from "./workflows.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SELF), "..");
@@ -51,7 +54,7 @@ const CALL_TIMEOUT_MS = Number(env("CALL_TIMEOUT_MS")) || 60_000; // env: tests 
 
 // When a call is cut off after it was sent (timeout, the extension or hub connection dropped), a read can be
 // called again, but an action may already have happened: say so instead of implying it didn't.
-const READS = new Set(["readiness", "read_page", "find", "get_page_text", "console_messages", "network", "wait", "__status", "__pairing"]);
+const READS = new Set(["readiness", "read_page", "find", "get_page_text", "console_messages", "network", "wait", "listen", "extract", "__status", "__pairing"]);
 const readOnly = (method, params = {}) =>
   READS.has(method) || (method === "screenshot" && !params.focus) || (method === "tabs" && (params.action ?? "list") === "list");
 const UNKNOWN = "outcome unknown";
@@ -61,7 +64,10 @@ const interrupted = (method, params, why) => readOnly(method, params)
       `not have happened. Check the page (read_page, find or screenshot) before trying again.`, unknown: true };
 // How long a call may take: the usual limit plus whatever it was asked to wait.
 const callLimitMs = (method, params = {}) => {
-  const waitS = method === "wait" ? Number(params.timeout ?? params.seconds ?? 10) : method === "type" ? Number(params.waitReply || 0) : 0;
+  const waitS = method === "wait" ? Number(params.timeout ?? params.seconds ?? 10)
+    : method === "type" ? Number(params.waitReply || 0)
+    : method === "ask_user" ? Number(params.timeoutSec || 300)
+    : method === "listen" ? Number(params.duration || 15) + 20 : 0;
   return CALL_TIMEOUT_MS + Math.min(Math.max(waitS || 0, 0), 600) * 1000;
 };
 const DIR = env("DIR") || path.join(os.homedir(), ".remora");
@@ -168,8 +174,9 @@ function serveHttp(req, res) {
 // ---------------------------------------------------------------- bridge
 class Bridge {
   mode = "starting"; // "hub" | "relay"
-  ext = null; // hub: extension socket
+  ext = null; // hub: default active extension socket
   extInfo = null;
+  browsers = new Map(); // origin/key -> { sock, info, origin, label } for simultaneous multi-browser pool
   hubSock = null; // relay: socket to hub
   nextId = 1;
   // id -> one call sent to the extension (or, on a relay, to the hub): { method, params, gen, timer, at } plus
@@ -383,16 +390,37 @@ class Bridge {
         }
         clearTimeout(helloTimer);
         if (role === "extension") {
-          if (this.ext && this.ext !== sock) this.ext.close(4002, "replaced by new connection");
-          this.ext = sock;
+          const browserKey = origin || "default";
+          const ua = String(msg.userAgent || "");
+          const label = /OPR\//i.test(ua) ? "opera" : /Edg\//i.test(ua) ? "edge" : /Brave/i.test(ua) ? "brave"
+            : msg.browser === "firefox" ? "firefox" : msg.browser === "safari" ? "safari" : "chrome";
+          // Multi-browser pool (Chrome + Opera GX + Firefox simultaneously) is opt-in via REMORA_MULTI_BROWSER=1
+          // or ~/.remora/config.json {"multiBrowser":true}; default single-browser mode preserves strict 4002 takeover.
+          let multi = env("MULTI_BROWSER") === "1";
+          if (!multi) {
+            try { multi = !!JSON.parse(fs.readFileSync(path.join(DIR, "config.json"), "utf8")).multiBrowser; } catch {}
+          }
+          if (multi) {
+            const prevSlot = this.browsers.get(browserKey);
+            if (prevSlot && prevSlot.sock !== sock) prevSlot.sock.close(4002, "replaced by new connection");
+          } else {
+            for (const slot of this.browsers.values()) {
+              if (slot.sock !== sock) slot.sock.close(4002, "replaced by new connection");
+            }
+            this.browsers.clear();
+          }
           sock.gen = ++this.extGen;
-          this.extOrigin = origin || null;
-          this.extInfo = {
-            version: msg.version, browser: msg.browser || "chromium", drivers: msg.drivers || ["cdp", "dom"],
+          sock.browserKey = browserKey;
+          const info = {
+            version: msg.version, browser: msg.browser || "chromium", label, drivers: msg.drivers || ["cdp", "dom"],
             userAgent: msg.userAgent, connectedAt: new Date().toISOString(),
             pendingUpdate: msg.pendingUpdate || null, justUpdated: msg.justUpdated || null,
           };
-          log("extension connected", msg.version || "");
+          this.browsers.set(browserKey, { sock, info, origin: origin || null, label });
+          this.ext = sock;
+          this.extOrigin = origin || null;
+          this.extInfo = info;
+          log("extension connected", msg.version || "", `(${label})`);
         } else if (role !== "client") return sock.close(4003, "unknown role");
         this.#refreshLatestRelease();
         const welcome = { type: "welcome", mode: "hub", bridgeVersion: SERVER_VERSION };
@@ -403,15 +431,23 @@ class Bridge {
       if (msg.type === "ping") return sock.send(JSON.stringify({ type: "pong" }));
       if (role === "extension" && msg.type === "state") {
         // The user pressed Pause or Resume in the popup (sent again on every new connection).
-        if (this.ext === sock && this.extInfo) {
-          if (!!msg.paused !== !!this.extInfo.paused) log(msg.paused ? "paused by the user" : "resumed by the user");
-          this.extInfo.paused = !!msg.paused;
-          const was = this.extInfo.share?.tabId, now = msg.share?.tabId;
+        const slot = this.browsers.get(sock.browserKey);
+        const info = slot?.sock === sock ? slot.info : (this.ext === sock ? this.extInfo : null);
+        if (info) {
+          if (!!msg.paused !== !!info.paused) log(msg.paused ? "paused by the user" : "resumed by the user");
+          info.paused = !!msg.paused;
+          const was = info.share?.tabId, now = msg.share?.tabId;
           if (was !== now) log(now ? `the user shares only tab ${now} (${msg.share.host}), read-only` : "sharing ended");
-          this.extInfo.share = msg.share || null;
-          if ("pendingUpdate" in msg) this.extInfo.pendingUpdate = msg.pendingUpdate || null;
-          if ("justUpdated" in msg) this.extInfo.justUpdated = msg.justUpdated || null;
+          info.share = msg.share || null;
+          if ("actionShield" in msg) info.actionShield = !!msg.actionShield;
+          if ("pendingUpdate" in msg) info.pendingUpdate = msg.pendingUpdate || null;
+          if ("justUpdated" in msg) info.justUpdated = msg.justUpdated || null;
         }
+        return;
+      }
+      if (role === "extension" && msg.type === "autopilot_stop") {
+        if (msg.tabId != null) autopilot.stop(msg.tabId);
+        else autopilot.stopAll("stopped from popup");
         return;
       }
       if (role === "extension") this.#onExtResponse(msg, sock.gen);
@@ -420,8 +456,16 @@ class Bridge {
     sock.on("close", () => {
       clearTimeout(helloTimer);
       if (role === "extension" && sock.gen) {
+        const slot = this.browsers.get(sock.browserKey);
+        if (slot?.sock === sock) this.browsers.delete(sock.browserKey);
         const current = this.ext === sock;
-        if (current) { this.ext = null; log("extension disconnected"); }
+        if (current) {
+          const next = [...this.browsers.values()].pop() || null;
+          this.ext = next?.sock || null;
+          this.extInfo = next?.info || null;
+          this.extOrigin = next?.origin || null;
+          log("extension disconnected");
+        }
         // A replaced connection's calls end too: the new connection never answers them.
         this.#failWhere((p) => p.gen === sock.gen,
           current ? "the browser extension disconnected" : "the browser extension reconnected (a new connection replaced the old one)");
@@ -546,6 +590,25 @@ class Bridge {
     this.#settle(p, msg);
   }
 
+  #pickExt(browserName) {
+    if (!browserName) return this.ext;
+    const q = String(browserName).toLowerCase();
+    for (const slot of this.browsers.values()) {
+      if (slot.sock?.readyState === WebSocket.OPEN && (slot.label === q || slot.info?.browser === q || String(slot.origin || "").toLowerCase().includes(q))) {
+        return slot.sock;
+      }
+    }
+    return null;
+  }
+
+  broadcastAutopilot(summary) {
+    if (this.mode !== "hub") return;
+    const msg = JSON.stringify({ type: "autopilot", summary });
+    for (const slot of this.browsers.values()) {
+      if (slot.sock?.readyState === WebSocket.OPEN) slot.sock.send(msg);
+    }
+  }
+
   #onClientRequest(client, msg) {
     if (msg.id == null || !msg.method) return;
     if (msg.method === "__status") {
@@ -577,15 +640,16 @@ class Bridge {
       }, 50);
       return;
     }
-    if (!this.ext || this.ext.readyState !== WebSocket.OPEN) {
-      return client.send(JSON.stringify({ id: msg.id, error: NOT_CONNECTED }));
+    const targetExt = this.#pickExt(msg.params?.browser);
+    if (!targetExt || targetExt.readyState !== WebSocket.OPEN) {
+      return client.send(JSON.stringify({ id: msg.id, error: msg.params?.browser ? `Browser "${msg.params.browser}" is not connected.` : NOT_CONNECTED }));
     }
     const id = this.nextId++;
     const params = msg.params || {};
     // A little past the relay's own limit, so the relay normally reports the timeout itself.
-    this.#track(id, { client, origId: msg.id, owner: params.__owner || null, method: msg.method, params, gen: this.ext.gen },
+    this.#track(id, { client, origId: msg.id, owner: params.__owner || null, method: msg.method, params, gen: targetExt.gen },
       callLimitMs(msg.method, params) + 2000);
-    this.ext.send(JSON.stringify({ id, method: msg.method, params }));
+    targetExt.send(JSON.stringify({ id, method: msg.method, params }));
   }
 
   #updateInfo() {
@@ -646,6 +710,7 @@ class Bridge {
     return {
       bridgeVersion: SERVER_VERSION,
       extensionConnected: !!this.ext, extension: this.extInfo, port: PORT, pairedExtensions: pairedList(),
+      ...(this.browsers.size > 1 ? { browsers: [...this.browsers.values()].map((b) => ({ label: b.label, version: b.info?.version, browser: b.info?.browser, active: b.sock === this.ext })) } : {}),
       ...(update ? { update } : {}),
       ...(this.ext && this.extInfo?.paused ? {
         paused: true,
@@ -666,6 +731,7 @@ class Bridge {
           "run: node <Remora folder>/setup/pair.mjs approve <code>. Otherwise: deny <code>.",
       } : {}),
       hub: { pid: process.pid, alwaysOn: IS_DAEMON, codeStamp: STAMP },
+      audio: audioEngine.status(),
     };
   }
 
@@ -715,10 +781,10 @@ class Bridge {
   async call(method, params = {}) {
     await this.#waitReady();
     if (this.mode === "hub" && method === "__status") return this.#localStatus();
-    const target = this.mode === "hub" ? this.ext : this.hubSock;
+    const target = this.mode === "hub" ? this.#pickExt(params.browser) : this.hubSock;
     // Not sent: nothing happened, and the error says so plainly.
     if (!target || target.readyState !== WebSocket.OPEN) {
-      throw new Error(this.mode === "hub" ? NOT_CONNECTED : "Bridge hub not reachable yet (nothing was sent); try again in a few seconds.");
+      throw new Error(this.mode === "hub" ? (params.browser ? `Browser "${params.browser}" is not connected.` : NOT_CONNECTED) : "Bridge hub not reachable yet (nothing was sent); try again in a few seconds.");
     }
     const id = this.nextId++;
     const sent = { ...params, __owner: CLIENT_ID };
@@ -735,6 +801,24 @@ const NOT_CONNECTED =
 
 // ---------------------------------------------------------------- daemon mode
 const bridge = new Bridge();
+const audioEngine = createAudioEngine({ dir: DIR, log });
+const autopilot = createChatAutopilot({
+  callExtension: (m, p) => bridge.call(m, p),
+  audioEngine,
+  onState: (summary) => bridge.broadcastAutopilot(summary),
+  dir: DIR,
+  log,
+});
+const workflowEngine = createWorkflowEngine({
+  dir: DIR,
+  runStep: async (tool, args) => {
+    const r = await runTool(tool, args);
+    return r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  },
+});
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => { autopilot.stopAll(sig); audioEngine.shutdown(); process.exit(0); });
+}
 
 if (process.argv.includes("--daemon")) {
   const logFile = path.join(DIR, "daemon.log");
@@ -771,26 +855,17 @@ if (process.argv.includes("--daemon")) {
 }
 
 // ---------------------------------------------------------------- MCP tools
-// Tool definitions are re-sent to the model with every message, so they're hand-written JSON Schema
-// (no generator boilerplate) with one short line each; shared conventions are stated once below.
+// Ultra-compact MCP instructions & schemas (debloated for minimal per-turn token overhead).
 const INSTRUCTIONS =
-  "Drives the user's real browser. tabId (or tab: title/URL query, e.g. \"snapchat\") picks a tab; defaults to active tab. " +
-  "Elements take [N] refs from read_page/find OR target: \"visible name\" (+ optional waitMs up to 15000) to find-and-act in one step. " +
-  "click/type/key/hover/form_input report what changed on the page (new elements, text, navigation), so a screenshot " +
-  "is rarely needed to check a result. x/y are pixels of the latest screenshot. Options every input tool also takes: " +
-  "changes:false (skip the report), coords:\"css\" (x/y in CSS pixels), driver: auto|cdp (trusted input, Chromium)|dom (page events), " +
-  "dialog:\"accept\"|\"dismiss\" (answers an alert/confirm/prompt the action opens; otherwise the result says how to answer it). " +
-  "Fastest path (1 turn): chain target+waitMs steps in batch, e.g. batch([type{tab:\"chat\",target:\"Search\",text:\"Alex\",clear:true}, click{target:\"Alex\",waitMs:2000}, type{target:\"Send a chat\",text:\"hi\",submit:true,waitMs:2000}]). " +
-  "waitReply/wait timeout go up to 600 s. " +
-  "An error saying \"outcome unknown\" means the action was sent but its answer was lost: it may have happened, so check the page " +
-  "before repeating it. \"Paused by the user\" means they took over (a login, captcha or payment): wait for them to press " +
-  "Resume, then read the page again (old refs are refused). If status shows sharing, only reads of that one tab work. " +
-  "If a tool result ends with [Remora Update], add a brief, professional note at the end of your reply informing the user that a new Remora update is available (naming the version) and asking if they would like you to update it now; only run the updater after they confirm.";
+  "Real browser bridge. tabId/tab (title/URL) picks a tab; browser picks a browser when multiple are connected. " +
+  "Act via [N] ref or target:\"visible name\" (+waitMs<=15000). Actions report page diffs (pass changes:false to skip). " +
+  "Use batch([{tool,args}]) for 1-turn chains, extract for structured data, ask_user for login/2FA/CAPTCHA handoff, " +
+  "listen for voice notes/captions/tab audio, and workflow for 0-token local macro replay. " +
+  "Paused/outcome-unknown: stop and check page. If [Remora Update] appears, offer to update via setup/update.mjs.";
 
 const T = {
   tab: { type: "integer" }, tabQ: { type: "string" }, ref: {}, target: { type: "string" }, waitMs: { type: "number" },
   str: { type: "string" }, num: { type: "number" }, bool: { type: "boolean" },
-  driver: { enum: ["auto", "cdp", "dom"] }, coords: { enum: ["screenshot", "css"] },
 };
 const obj = (properties, required) => ({ type: "object", properties, ...(required ? { required } : {}) });
 const tabSel = { tabId: T.tab, tab: T.tabQ };
@@ -801,41 +876,53 @@ const A_READ_WEB = { readOnlyHint: true, destructiveHint: false, idempotentHint:
 const A_NAV = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const A_ACT = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const TOOLS = [
-  ["status", "Connection, browser and bridge state.", obj({}), A_READ],
-  ["tabs", "list (query filters), create (url; goes in the Remora tab group), close or select (tabId), close_mine (every tab you opened).",
-    obj({ action: { enum: ["list", "create", "close", "select", "close_mine"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool }), A_ACT],
-  ["navigate", 'Open a URL in a tab, or "back"/"forward". Waits for load.', obj({ url: T.str, ...tabSel }, ["url"]), A_NAV],
-  ["read_page", 'Interactive elements in the viewport as [N] refs. scope "page": whole page; filter "all": add text; diff: only changes since last read.',
+  ["status", "Bridge, browsers & audio state.", obj({}), A_READ],
+  ["tabs", "list/create/close/select/keep/close_mine.",
+    obj({ action: { enum: ["list", "create", "close", "select", "close_mine", "keep"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool, limit: T.num, browser: T.str }), A_ACT],
+  ["navigate", "Go to URL, back or forward.", obj({ url: T.str, ...tabSel }, ["url"]), A_NAV],
+  ["read_page", "Compact [N] refs (nav folded). scope:page|filter:all|diff.",
     obj({ ...tabSel, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num }), A_READ_WEB],
-  ["find", "Elements anywhere on the page whose role, name or text contains query.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
-  ["get_page_text", 'Main text, 6000 chars at a time (offset continues; from "end" for the newest part of a chat or feed).',
+  ["find", "Search page elements.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
+  ["get_page_text", "Page text (6000 chars; from:end).",
     obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } }), A_READ_WEB],
-  ["screenshot", "Viewport image of a tab on screen, 1024px wide (maxWidth 0: full size). ref/target: just that element. focus: bring a background tab to the front first. Identical images aren't resent unless force.",
-    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, force: T.bool, focus: T.bool }), A_READ_WEB],
-  ["click", 'Click a ref, target name (+ waitMs), or x/y. clickCount 2/3, button, modifiers "ctrl+shift".',
+  ["extract", "Structured data: products|table|article|chat|links|forms.",
+    obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms"] }, maxItems: T.num, ...tabSel }), A_READ_WEB],
+  ["screenshot", "Tab JPEG (896px); annotate:true draws [N] badges.",
+    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, annotate: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
+  ["click", "Click ref, target, or x/y.",
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str }), A_ACT],
-  ["hover", "Move the mouse over a ref, target name, or x/y.", obj({ ...at }), A_NAV],
-  ["type", "Type text: into ref, target name (+ waitMs), or focused element; clear empties it first; submit presses Enter; waitReply (s) also returns the next new text (a reply).",
-    obj({ text: T.str, ref: T.ref, target: T.target, waitMs: T.waitMs, clear: T.bool, submit: T.bool, waitReply: T.num, ...tabSel }, ["text"]), A_ACT],
-  ["key", 'Keys, space-separated: "Enter", "ctrl+a Backspace", "shift+Tab".',
-    obj({ keys: T.str, repeat: T.num, ...tabSel }, ["keys"]), A_ACT],
-  ["scroll", 'Wheel-scroll (direction up/down/left/right/top/bottom, amount, at x/y), or bring a ref/target into view.',
+  ["hover", "Hover ref, target, or x/y.", obj({ ...at }), A_NAV],
+  ["type", "Type into ref/target/focused. submit/waitReply/autoTyping/autoListen.",
+    obj({ text: T.str, ref: T.ref, target: T.target, waitMs: T.waitMs, clear: T.bool, submit: T.bool, waitReply: T.num, autoTyping: T.bool, autoListen: T.bool, typing: { enum: ["auto", "pulse", "burst", "instant"] }, ...tabSel }, ["text"]), A_ACT],
+  ["typing", "Live typing indicator: start|stop|pulse.",
+    obj({ action: { enum: ["start", "stop", "pulse"] }, ref: T.ref, target: T.target, maxMs: T.num, ...tabSel }), A_ACT],
+  ["key", 'Press keys ("Enter", "ctrl+a Backspace").', obj({ keys: T.str, repeat: T.num, ...tabSel }, ["keys"]), A_ACT],
+  ["scroll", "Scroll direction or ref into view.",
     obj({ ...at, direction: { enum: ["up", "down", "left", "right", "top", "bottom"] }, amount: T.num }), A_NAV],
-  ["form_input", "Set an input, select, checkbox or textarea by ref or target name.",
+  ["form_input", "Set input/select/checkbox value.",
     obj({ ref: T.ref, target: T.target, waitMs: T.waitMs, value: { type: ["string", "number", "boolean"] }, ...tabSel }, ["value"]), A_ACT],
-  ["drag", "Drag a ref onto another ref (to), or to x/y: sortable lists, kanban cards, sliders, map pins.",
-    obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, ...tabSel }, ["ref"]), A_ACT],
-  ["upload", "Put files from this computer (absolute paths) into a file input, or the button that opens one, or drop them on a drop zone ref/target.",
+  ["drag", "Drag ref onto ref or x/y.", obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, ...tabSel }, ["ref"]), A_ACT],
+  ["upload", "Upload local file paths.",
     obj({ ref: T.ref, target: T.target, waitMs: T.waitMs, paths: { type: "array", items: T.str }, ...tabSel }, ["paths"]), A_ACT],
-  ["javascript", "Run JS in the page; returns the last expression.", obj({ code: T.str, ...tabSel }, ["code"]), A_ACT],
-  ["console_messages", "Console output and errors of a tab the user is recording (popup: Record this tab); otherwise it says how.",
+  ["javascript", "Run JS in page.", obj({ code: T.str, ...tabSel }, ["code"]), A_ACT],
+  ["page_tool", "List or call WebMCP page tools.",
+    obj({ action: { enum: ["list", "call"] }, name: T.str, args: { type: "object" }, ...tabSel }), A_ACT],
+  ["ask_user", "In-tab handoff banner (login/2FA/CAPTCHA/review).",
+    obj({ message: T.str, reason: { enum: ["login", "2fa", "captcha", "review", "input"] }, timeoutSec: T.num, ...tabSel }, ["message"]), A_NAV],
+  ["console_messages", "Recorded tab console logs.",
     obj({ ...tabSel, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool }), A_READ_WEB],
-  ["network", 'Requests of a tab the user is recording: [id] method status type size time url. filter (URL part), types ("xhr,fetch"), onlyErrors; id: that response body, if the user kept bodies.',
+  ["network", "Recorded tab requests (id=body).",
     obj({ ...tabSel, filter: T.str, types: T.str, onlyErrors: T.bool, limit: T.num, clear: T.bool, id: T.str }), A_READ_WEB],
-  ["wait", "Wait seconds; until text/selector appears (gone: disappears) or the URL contains url; or change: until new text appears, returning it. timeout in s.",
-    obj({ ...tabSel, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, timeout: T.num }), A_READ_WEB],
-  ["batch", 'Several calls in order; tab/tabId from an earlier step carries forward to later steps. Only the last reports changes; stops at the first error.',
+  ["listen", "Voice notes (<300ms), captions (20ms), or live tab audio.",
+    obj({ mode: { enum: ["auto", "voice_note", "captions", "tab", "live"] }, action: { enum: ["capture", "start", "read", "stop"] }, ref: T.ref, target: T.target, duration: T.num, stopOnSilence: T.bool, language: T.str, transcribe: T.bool, saveAudio: T.bool, silent: T.bool, ...tabSel }), A_READ_WEB],
+  ["wait", "Wait seconds, condition, or change:true (replies/audio).",
+    obj({ ...tabSel, seconds: T.num, text: T.str, selector: T.str, url: T.str, gone: T.bool, change: T.bool, autoTyping: T.bool, autoListen: T.bool, timeout: T.num }), A_READ_WEB],
+  ["batch", "Run [{tool,args}] in 1 turn.",
     obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) } }, ["steps"]), A_ACT],
+  ["workflow", "0-token local macros: save|run|list|delete.",
+    obj({ action: { enum: ["save", "run", "list", "delete"] }, name: T.str, description: T.str, steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) }, vars: { type: "object" }, ...tabSel }, ["action"]), A_ACT],
+  ["chat_autopilot", "Sub-2s local chat loop (Ollama/API).",
+    obj({ action: { enum: ["start", "status", "stop"] }, tabId: T.tab, tab: T.tabQ, target: T.target, persona: T.str, context: T.str, firstMessage: T.str, idleTimeoutSec: T.num, maxTurns: T.num, minDelayMs: T.num, autoTyping: T.bool, autoListen: T.bool, splitBubbles: T.bool, stopKeywords: { type: "array", items: T.str }, provider: { enum: ["auto", "ollama", "gemini", "groq", "openai"] }, model: T.str, baseUrl: T.str, apiKey: T.str }, ["action"]), A_ACT],
 ].map(([name, description, inputSchema, annotations]) => ({ name, description, inputSchema, annotations }));
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input", "upload", "drag"]);
@@ -872,6 +959,11 @@ async function runTool(name, args) {
   if (name === "batch") return runBatch(args.steps);
   if (name === "upload") {
     const { paths, ...rest } = args;
+    // Sensitive Action Shield pre-flight: when enabled, ask the user BEFORE reading any bytes from disk!
+    const st = bridge.mode === "hub" ? bridge.extInfo : null;
+    if (st?.actionShield && Array.isArray(paths) && paths.length) {
+      await bridge.call("__shield_upload", { tabId: rest.tabId, tab: rest.tab, browser: rest.browser, names: paths.map((p) => path.basename(String(p))) });
+    }
     return text(await bridge.call("upload", { ...rest, files: readUploads(paths) }));
   }
   if (name === "screenshot") {
@@ -879,8 +971,83 @@ async function runTool(name, args) {
     if (r.unchanged) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);
     const note = r.element
       ? `element [${r.element}] ${r.width}x${r.height}; act on it by ref`
-      : `tab ${r.tabId} ${r.width}x${r.height}` + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "");
+      : `tab ${r.tabId} ${r.width}x${r.height}` + (r.annotatedCount ? ` (${r.annotatedCount} [N] refs annotated)` : "") + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "");
     return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${r.switched || ""}${note} via ${r.driver}` }] };
+  }
+  if (name === "workflow") {
+    if (args.action === "save") return text(workflowEngine.save(args));
+    if (args.action === "list") return text(workflowEngine.list());
+    if (args.action === "delete") return text(workflowEngine.remove(args.name));
+    if (args.action === "run") return text(await workflowEngine.run(args));
+    throw new Error("workflow action must be save, run, list, or delete");
+  }
+  if (name === "listen") {
+    if (args.transcribe !== false) audioEngine.warmup();
+    const r = await bridge.call("listen", args);
+    if (args.action === "stop") return text(r?.stopped ? `stopped audio listening on tab ${r.tabId}` : JSON.stringify(r));
+    if (args.mode === "live" && args.action === "start") return text(r?.ok ? `live rolling captions started (${r.segmentSec || 3.5}s segments)` : (r?.error || "failed to start live listening"));
+    if (args.mode === "live" && args.action === "read") {
+      if (!r?.ok) return text(r?.error || "live listening not active");
+      if (!r.segments?.length) return text("(no new speech since last read)");
+      const lines = [];
+      for (const seg of r.segments) {
+        const res = await audioEngine.processAudio(seg, { transcribe: args.transcribe !== false, language: args.language || null });
+        if (res.ok && res.text) lines.push(`[${new Date(seg.at).toTimeString().slice(0, 8)}] "${res.text}"`);
+      }
+      return text(lines.length ? lines.join("\n") : "(silence/non-speech segments)");
+    }
+    if (r?.engine === "captions") {
+      if (r.tracks?.length) {
+        const tr = r.tracks[0];
+        return text(`[Captions: ${tr.label}, ${tr.lines.length} cues]\n` + tr.lines.slice(0, 80).join("\n"));
+      }
+      if (r.ytCaptionUrl) {
+        try {
+          const xml = await (await fetch(r.ytCaptionUrl)).text();
+          const lines = [...xml.matchAll(/<text start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g)]
+            .slice(0, 120)
+            .map((m) => `[${Math.round(Number(m[1]))}s] ${m[2].replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/<[^>]+>/g, "").trim()}`);
+          return text(`[YouTube Captions (${r.language || "auto"}), ${lines.length} lines]\n` + lines.join("\n"));
+        } catch {}
+      }
+    }
+    if (!r?.ok) return text(r?.error || "Audio capture failed.");
+    const processed = await audioEngine.processAudio(r, {
+      transcribe: args.transcribe !== false,
+      saveAudio: !!args.saveAudio,
+      language: args.language || null,
+    });
+    return text(audioEngine.formatReport(processed));
+  }
+  if (name === "chat_autopilot") {
+    let tabId = args.tabId;
+    if (args.action === "start" && tabId == null) {
+      const list = await bridge.call("tabs", { action: "list", ...(args.tab ? { query: args.tab } : {}) });
+      const lines = String(list || "").split("\n");
+      const pick = args.tab ? lines.find((l) => /^[* ](\d+)\s/.test(l)) : lines.find((l) => /^\*(\d+)\s/.test(l));
+      const m = pick?.match(/^[* ](\d+)\s/);
+      if (m) tabId = Number(m[1]);
+    }
+    if (args.action === "start") return text(await autopilot.start({ ...args, tabId }));
+    if (args.action === "stop") return text(autopilot.stop(tabId) || { stopped: false, error: "No autopilot session for that tab." });
+    return text(autopilot.status(tabId));
+  }
+  if (name === "type" || name === "wait") {
+    if (args.autoListen) audioEngine.warmup();
+    const r = await bridge.call(name, args);
+    if (r && typeof r === "object" && "text" in r) {
+      let out = r.text || "";
+      if (r.audio) {
+        const processed = await audioEngine.processAudio(r.audio, { transcribe: true });
+        out += "\n" + (processed.ok && processed.text
+          ? `+ [Voice note ${processed.durationSec || 0}s${processed.language ? ", " + processed.language : ""}]: "${processed.text}"`
+          : `+ [Audio: ${audioEngine.formatReport(processed).replace(/\n/g, " ")}]`);
+      } else if (r.audioError) {
+        out += `\n+ [Audio detected, grab note: ${r.audioError}]`;
+      }
+      return text(out);
+    }
+    return text(r);
   }
   return text(await bridge.call(name, args));
 }

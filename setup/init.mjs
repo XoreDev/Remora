@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+// Remora 1-Command Auto-Configurator (`node setup/init.mjs` or `npx remora-mcp init`).
+// Detects installed MCP clients (Claude Desktop, Cursor, Antigravity, VS Code, Windsurf) and writes
+// the Remora MCP server entry cleanly without touching any other servers. Supports --dry-run.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..");
+const ENTRY = path.join(REPO, "server", "cli.mjs");
+const DRY_RUN = process.argv.includes("--dry-run");
+const HOME = os.homedir();
+const APPDATA = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
+
+const CANDIDATES = process.platform === "win32"
+  ? [
+      { name: "Claude Desktop", file: path.join(APPDATA, "Claude", "claude_desktop_config.json"), key: "mcpServers" },
+      { name: "Cursor", file: path.join(HOME, ".cursor", "mcp.json"), key: "mcpServers" },
+      { name: "Antigravity", file: path.join(HOME, ".gemini", "antigravity", "mcp_config.json"), key: "mcpServers" },
+      { name: "Windsurf", file: path.join(HOME, ".codeium", "windsurf", "mcp_config.json"), key: "mcpServers" },
+    ]
+  : process.platform === "darwin"
+    ? [
+        { name: "Claude Desktop", file: path.join(HOME, "Library", "Application Support", "Claude", "claude_desktop_config.json"), key: "mcpServers" },
+        { name: "Cursor", file: path.join(HOME, ".cursor", "mcp.json"), key: "mcpServers" },
+        { name: "Antigravity", file: path.join(HOME, ".gemini", "antigravity", "mcp_config.json"), key: "mcpServers" },
+      ]
+    : [
+        { name: "Cursor", file: path.join(HOME, ".cursor", "mcp.json"), key: "mcpServers" },
+        { name: "Antigravity", file: path.join(HOME, ".gemini", "antigravity", "mcp_config.json"), key: "mcpServers" },
+      ];
+
+const serverEntry = { command: "node", args: [ENTRY] };
+const report = [];
+
+for (const c of CANDIDATES) {
+  const dirExists = fs.existsSync(path.dirname(c.file));
+  if (!dirExists) {
+    report.push({ client: c.name, status: "not_installed", file: c.file });
+    continue;
+  }
+  let data = {};
+  if (fs.existsSync(c.file)) {
+    try { data = JSON.parse(fs.readFileSync(c.file, "utf8")); }
+    catch { report.push({ client: c.name, status: "invalid_json", file: c.file }); continue; }
+  }
+  if (!data[c.key] || typeof data[c.key] !== "object") data[c.key] = {};
+  const existed = !!data[c.key].remora;
+  data[c.key].remora = serverEntry;
+  if (!DRY_RUN) {
+    fs.writeFileSync(c.file, JSON.stringify(data, null, 2) + "\n");
+  }
+  report.push({ client: c.name, status: DRY_RUN ? (existed ? "would_update" : "would_add") : (existed ? "updated" : "added"), file: c.file });
+}
+
+console.log(JSON.stringify({
+  ok: true,
+  dryRun: DRY_RUN,
+  entry: serverEntry,
+  clients: report,
+  claudeCodeCmd: `claude mcp add remora --scope user -- node "${ENTRY}"`,
+}, null, 2));

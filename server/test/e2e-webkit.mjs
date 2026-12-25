@@ -14,7 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, results, check, startWeb, driveSuite, sensitiveSuite, wave1Suite, cleanupKeys, harness } from "./shared.mjs";
 import { domInput, runUserCode, viewportInfo } from "../../extension/dom.js";
-import { snapshotPage, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
+import { snapshotPage, extractPageData, webMcpBridge, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition } from "../../extension/page.js";
 import { tabLine, describeChanges } from "../../extension/report.js";
 
 const PW = process.env.PLAYWRIGHT_CORE;
@@ -22,7 +22,12 @@ if (!PW || !fs.existsSync(path.join(PW, "index.mjs"))) { console.error("Set PLAY
 const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
 const WEB_PORT = 17395;
 const RECORDER = fs.readFileSync(path.join(ROOT, "extension", "diagnostics.js"), "utf8");
-const OLD_HOOK = (await import("node:child_process")).execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8" });
+const OVERLAY = fs.readFileSync(path.join(ROOT, "extension", "overlay.js"), "utf8");
+const AUDIO_HOOK = fs.readFileSync(path.join(ROOT, "extension", "audio-hook.js"), "utf8");
+let OLD_HOOK = null;
+try {
+  OLD_HOOK = (await import("node:child_process")).execSync("git show 7d1e4ee:extension/console-hook.js", { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+} catch {}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Same as chrome.scripting.executeScript({ func, args }): the function's source runs in the page.
@@ -243,14 +248,93 @@ try {
     await exec(page, dialogArm, "x", null, 60_000);
     check("[webkit] disarm-all (Disconnect) ends every arm", (await exec(page, dialogDisarmAll)) === 1 && real(await userAnswers(false), false));
     // A page that still runs 0.3.0's hook gets its real dialogs back.
-    await page.evaluate(OLD_HOOK);
-    const hooked = await userAnswers(true);
-    check("[webkit] (precondition) 0.3.0's hook answers by itself", !hooked.native && hooked.ans === "answer:false", JSON.stringify(hooked));
-    check("[webkit] restoreDialogs repairs it", (await exec(page, restoreDialogs)) === true && real(await userAnswers(true), true));
+    if (OLD_HOOK) {
+      await page.evaluate(OLD_HOOK);
+      const hooked = await userAnswers(true);
+      check("[webkit] (precondition) 0.3.0's hook answers by itself", !hooked.native && hooked.ans === "answer:false", JSON.stringify(hooked));
+      check("[webkit] restoreDialogs repairs it", (await exec(page, restoreDialogs)) === true && real(await userAnswers(true), true));
+    }
     await page.close();
   }
   await sensitiveSuite(hub, WEB_PORT, "webkit", { frames: false, sameWorld: true });
   await wave1Suite(hub, WEB_PORT, "webkit", { driver: "dom" });
+
+  // Remora v1.0 WebKit checks: nav folding, duplicate-button disambiguation, structured extract,
+  // WebMCP bridge, macOS clear+burst typing, typing_pulse, Shadow-DOM overlay, and Engine A audio capture.
+  {
+    const page = await context.newPage();
+    await page.setContent(`<!doctype html><html><body>
+      <nav aria-label="Main">${Array.from({ length: 16 }, (_, i) => `<a href="#n${i}">NavItem${i}</a>`).join(" ")}</nav>
+      <main>
+        <section>
+          <article class="card"><h3>Samsung DDR5 16GB</h3><p>AED 189.00</p><button>Add to cart</button></article>
+          <article class="card"><h3>Crucial DDR5 16GB</h3><p>AED 215.50</p><button>Add to cart</button></article>
+        </section>
+        <table><thead><tr><th>Item</th><th>Price</th></tr></thead><tbody><tr><td>RAM</td><td>189</td></tr></tbody></table>
+        <form id="f"><label for="q">Search</label><input id="q" value="old text" /><button type="submit">Go</button></form>
+      </main>
+    </body></html>`);
+
+    const snap = await exec(page, snapshotPage, { filter: "interactive", scope: "page", maxChars: 12000, mode: "text" });
+    check("[webkit v1] nav folding collapses 16-link nav bar", /more in/i.test(snap) && !snap.includes("NavItem15"), snap.slice(0, 300));
+    check("[webkit v1] duplicate buttons disambiguated with card context", snap.includes("Samsung DDR5 16GB") && snap.includes("Crucial DDR5 16GB"), snap);
+
+    const extProducts = await exec(page, extractPageData, "products", 10);
+    const extTable = await exec(page, extractPageData, "table", 10);
+    const extForms = await exec(page, extractPageData, "forms", 10);
+    check("[webkit v1] extract(products) parses cards & prices", extProducts?.ok && extProducts.items?.length >= 2 && /189/.test(JSON.stringify(extProducts.items)), JSON.stringify(extProducts));
+    check("[webkit v1] extract(table) reads header/rows", extTable?.ok && extTable.tables?.[0]?.rows?.[0]?.[0] === "RAM", JSON.stringify(extTable));
+    check("[webkit v1] extract(forms) detects form fields", extForms?.ok && extForms.forms?.[0]?.fields?.length >= 1, JSON.stringify(extForms));
+
+    // WebMCP bridge
+    await page.evaluate(() => {
+      navigator.modelContext = {
+        getTools: () => [{ name: "ping_webkit", description: "Echo test" }],
+        callTool: async (name, args) => ({ ok: true, echo: `${name}:${args?.v}` }),
+      };
+    });
+    const wmList = await exec(page, webMcpBridge, "list");
+    const wmCall = await exec(page, webMcpBridge, "call", "ping_webkit", { v: "safari" });
+    check("[webkit v1] webMcpBridge lists & invokes page tools", wmList?.ok && wmList.tools?.[0]?.name === "ping_webkit" && wmCall?.result?.echo === "ping_webkit:safari", JSON.stringify({ wmList, wmCall }));
+
+    // Clear + burst typing (uses meta+a on macOS, ctrl+a elsewhere) + typing_pulse
+    await page.focus("#q");
+    const typed = await exec(page, domInput, "type", { text: "hello mac", clear: true, burst: true });
+    const valAfter = await page.evaluate(() => document.getElementById("q").value);
+    check("[webkit v1] domInput type clear+burst replaces value cleanly", typed?.ok && valAfter === "hello mac", `val="${valAfter}" res=${JSON.stringify(typed)}`);
+    const pulsed = await exec(page, domInput, "typing_pulse", {});
+    const valAfterPulse = await page.evaluate(() => document.getElementById("q").value);
+    check("[webkit v1] domInput typing_pulse leaves input text intact", pulsed?.ok && valAfterPulse === "hello mac", `val="${valAfterPulse}"`);
+
+    // Shadow-DOM overlay card & auto-cleanup
+    await page.evaluate(OVERLAY);
+    await page.evaluate(() => window[Symbol.for("remora.overlay")].showCard({ token: "wk1", title: "Confirm", message: "Test WebKit card" }));
+    const waiting = await page.evaluate(() => window[Symbol.for("remora.overlay")].pollCard("wk1"));
+    await page.evaluate(() => document.getElementById("__remora_overlay_host").shadowRoot.querySelector(".primary").click());
+    const done = await page.evaluate(() => window[Symbol.for("remora.overlay")].pollCard("wk1"));
+    const cleaned = await page.evaluate(() => !document.getElementById("__remora_overlay_host"));
+    check("[webkit v1] Shadow-DOM overlay card resolves and cleans up", waiting?.status === "waiting" && done?.status === "done" && done?.choice === "ok" && cleaned, JSON.stringify({ waiting, done, cleaned }));
+
+    // Engine A audio-hook.js WAV blob capture in WebKit
+    await page.evaluate(AUDIO_HOOK);
+    const grabRes = await page.evaluate(async () => {
+      const hook = window[Symbol.for("remora.audio")];
+      hook.arm();
+      // Minimal valid 1KB RIFF/WAVE header + silence
+      const bytes = new Uint8Array(1024);
+      bytes.set([0x52, 0x49, 0x46, 0x46, 0xf8, 0x03, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45], 0);
+      const blob = new Blob([bytes], { type: "audio/wav" });
+      const u = URL.createObjectURL(blob);
+      await new Promise((r) => setTimeout(r, 80));
+      const got = await hook.grab({ waitMs: 500 });
+      URL.revokeObjectURL(u);
+      hook.disarm();
+      return got;
+    });
+    check("[webkit v1] Engine A audio-hook captures WAV blob in WebKit", grabRes?.ok === true && grabRes.mime === "audio/wav" && grabRes.size === 1024 && !!grabRes.base64, JSON.stringify(grabRes ? { ok: grabRes.ok, mime: grabRes.mime, size: grabRes.size } : null));
+
+    await page.close();
+  }
 } catch (e) {
   results.failures++;
   console.log("FAIL  exception:", e.message);

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Manage the always-on Remora bridge daemon.
-//   node setup/daemon.mjs status   show bridge/daemon state and log size (JSON)
-//   node setup/daemon.mjs start    start detached daemon (takes over from a session hub if running)
-//   node setup/daemon.mjs stop     stop the running always-on daemon cleanly
-//   node setup/daemon.mjs restart  stop then start a fresh daemon
+//   node setup/daemon.mjs status             show bridge/daemon state and log size (JSON)
+//   node setup/daemon.mjs start              start detached daemon (takes over from a session hub if running)
+//   node setup/daemon.mjs stop               stop the running always-on daemon cleanly
+//   node setup/daemon.mjs restart            stop then start a fresh daemon
+//   node setup/daemon.mjs install-startup    auto-start daemon on login (macOS LaunchAgent / Win Startup / systemd)
+//   node setup/daemon.mjs uninstall-startup  remove auto-start service
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -19,8 +21,8 @@ const WebSocket = createRequire(path.join(ROOT, "server", "package.json"))("ws")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const action = process.argv[2] || "status";
-if (!["status", "start", "stop", "restart"].includes(action)) {
-  console.error("Usage: node setup/daemon.mjs [status | start | stop | restart]");
+if (!["status", "start", "stop", "restart", "install-startup", "uninstall-startup"].includes(action)) {
+  console.error("Usage: node setup/daemon.mjs [status | start | stop | restart | install-startup | uninstall-startup]");
   process.exit(2);
 }
 
@@ -57,9 +59,104 @@ function logInfo() {
   return { file, bytes: size, hasRotatedBackup: fs.existsSync(backup) };
 }
 
+function startupFilePath() {
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "LaunchAgents", "dev.remora.daemon.plist");
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "RemoraDaemon.vbs");
+  }
+  return path.join(os.homedir(), ".config", "systemd", "user", "remora-daemon.service");
+}
+
+function xmlEsc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function installStartup() {
+  const file = startupFilePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(DIR, { recursive: true });
+  if (process.platform === "darwin") {
+    const logOut = path.join(DIR, "launchd.log");
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.remora.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEsc(process.execPath)}</string>
+    <string>${xmlEsc(SERVER)}</string>
+    <string>--daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REMORA_DIR</key><string>${xmlEsc(DIR)}</string>
+    <key>REMORA_PORT</key><string>${PORT}</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xmlEsc(logOut)}</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(logOut)}</string>
+</dict>
+</plist>
+`;
+    fs.writeFileSync(file, plist, "utf8");
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid != null) {
+      spawnSync("launchctl", ["bootout", `gui/${uid}`, file], { stdio: "ignore" });
+      const b = spawnSync("launchctl", ["bootstrap", `gui/${uid}`, file], { stdio: "pipe", encoding: "utf8" });
+      if (b.status !== 0) spawnSync("launchctl", ["load", "-w", file], { stdio: "ignore" });
+    } else {
+      spawnSync("launchctl", ["load", "-w", file], { stdio: "ignore" });
+    }
+    return { ok: true, platform: "darwin", installed: true, file };
+  }
+  if (process.platform === "win32") {
+    const q = (s) => `""${String(s).replace(/"/g, '""')}""`;
+    const vbs = `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${q(process.execPath)} ${q(SERVER)} --daemon", 0, False\r\n`;
+    fs.writeFileSync(file, vbs, "utf8");
+    return { ok: true, platform: "win32", installed: true, file };
+  }
+  const unit = `[Unit]
+Description=Remora local browser bridge daemon
+After=network.target
+
+[Service]
+ExecStart="${process.execPath}" "${SERVER}" --daemon
+Environment=REMORA_DIR=${DIR}
+Environment=REMORA_PORT=${PORT}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`;
+  fs.writeFileSync(file, unit, "utf8");
+  spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
+  spawnSync("systemctl", ["--user", "enable", "--now", "remora-daemon.service"], { stdio: "ignore" });
+  return { ok: true, platform: process.platform, installed: true, file };
+}
+
+function uninstallStartup() {
+  const file = startupFilePath();
+  const existed = fs.existsSync(file);
+  if (process.platform === "darwin" && existed) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid != null) spawnSync("launchctl", ["bootout", `gui/${uid}`, file], { stdio: "ignore" });
+    spawnSync("launchctl", ["unload", "-w", file], { stdio: "ignore" });
+  } else if (process.platform === "linux" && existed) {
+    spawnSync("systemctl", ["--user", "disable", "--now", "remora-daemon.service"], { stdio: "ignore" });
+  }
+  try { fs.unlinkSync(file); } catch {}
+  return { ok: true, platform: process.platform, removed: existed, file };
+}
+
 async function getStatus() {
+  const startupInstalled = fs.existsSync(startupFilePath());
   const r = await callHub("__status");
-  if (!r.ok) return { running: false, port: PORT, reason: r.reason || r.error, log: logInfo() };
+  if (!r.ok) return { running: false, port: PORT, reason: r.reason || r.error, startupInstalled, log: logInfo() };
   const s = r.result;
   return {
     running: true,
@@ -69,6 +166,7 @@ async function getStatus() {
     extensionConnected: !!s.extensionConnected,
     extensionVersion: s.extension?.version ?? null,
     paused: !!s.paused,
+    startupInstalled,
     log: logInfo(),
   };
 }
@@ -113,6 +211,7 @@ else if (action === "restart") {
   const stopped = await stopDaemon();
   if (!stopped.ok) out = stopped;
   else out = { stopped: stopped.stopped ? stopped.pid : null, ...(await startDaemon()) };
-}
+} else if (action === "install-startup") out = installStartup();
+else if (action === "uninstall-startup") out = uninstallStartup();
 console.log(JSON.stringify(out, null, 2));
 if (out.ok === false) process.exit(1);
