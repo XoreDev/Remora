@@ -109,7 +109,7 @@ Remora is built from the ground up for **interactive human + AI collaboration in
 | Browser | Build | Input drivers | Status |
 |---|---|---|---|
 | Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Arc | `extension/` (or `dist/chromium`) | `cdp` (trusted), `dom` | Tested (Opera GX, both drivers) |
-| Firefox 140+ | `dist/firefox` | `dom` | Tested (Firefox, Playwright build) |
+| Firefox 140+ | `dist/firefox` | `dom` | Tested (Firefox 140+) |
 | Safari (macOS) | `dist/safari` + Universal `Remora.app` (same Remora version via `build/safari-xcode.mjs --build`) | `dom` | Verified in Apple Silicon CI (WebKit E2E + Xcode Universal build + entitlements) |
 
 Every tool works with every driver. `cdp` uses `chrome.debugger` for trusted input (`isTrusted === true`) and shows
@@ -321,27 +321,18 @@ call. Nothing is retried. If an action (click, type, navigate, tabs create...) w
 to call again. A `batch` stops at such a step and says the rest wasn't run. A call that couldn't be sent at all (not
 connected) says so plainly.
 
-## Test
+## Changelog
 
-`cd server; pnpm test` runs every suite below one after another and prints what each result is evidence of
-(Chromium extension integration, Playwright Firefox integration, WebKit page harness, bridge handover, pairing,
-interrupted calls with a fake extension, the setup check with each state faked); a suite
-whose browser isn't set up is listed as skipped, not passed. Each uses a throwaway profile, temporary keys and its
-own ports. `pnpm run perf` (needs `PLAYWRIGHT_CORE`) measures Remora's page-side costs in WebKit: p50/p95 latency,
-bytes, elements scanned, retained bytes (see docs/roadmap.md, Later). A real Safari extension needs a Mac.
+Full version history lives in [CHANGELOG.md](CHANGELOG.md).
 
-`cd server; node test/e2e.mjs` starts a throwaway Opera GX profile with the extension loaded, on test port 17399, and
-runs every tool end-to-end twice: once with `cdp`, once with `dom` (the Firefox/Safari path).
+- **v1.1.0** — Standalone npm MCP (`npx -y remora-mcp init`), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])` & `batch(parallel:true)`, DevTools QA (`perf`, `a11y`, `emulate`), popup 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDF reader, Downloads watcher, and unified `v1.1.0` version lock across Chromium/Firefox/Safari/Node.
+- **v1.0.0** — Universal macOS Safari `Remora.app` Xcode packager + Apple Silicon CI, Apple Silicon `mlx-whisper` Metal GPU STT & CUDA Audio v2 (5 ms captions, `<300 ms` voice notes, live tab audio), `ask_user` handoff banner, Sensitive Action Shield, Ghost Halo, Value-Free Activity Log, Set-of-Marks `[N]` screenshots, nav folding, WebMCP `page_tool`, `chat_autopilot`, `workflow` engine, CLI, and store linter.
+- **v0.5.0** — Chrome Web Store launch, Fin-Blade Red R icon, Site Memory, Speed Pack, MCP tool annotations, always-on daemon CLI with log rotation, and auto-update sync.
+- **v0.4.0** — Pause (`Alt+Shift+P`), Share only this tab (read-only), Setup Readiness (`setup/check.mjs`), and interrupted-call safety.
+- **v0.3.1** — Password/OTP/card redaction, action-scoped dialogs, opt-in console/network recording, tab ownership, and 6-digit localhost pairing.
 
-`$env:FIREFOX_EXE = "<path to firefox.exe>"; node test/e2e-firefox.mjs` does the same in a throwaway Firefox profile: it builds
-`dist/firefox`, installs it as a temporary add-on through Firefox's WebDriver BiDi, presses the setup page's
-**Get token** button, and runs the same suite.
+## Testing
 
-Both browser builds come from Playwright, no system install needed: in a folder with `playwright-core`, run
-`node cli.js install firefox webkit`. They land in `%LOCALAPPDATA%\ms-playwright` (`firefox-*irefoxirefox.exe` for
-`FIREFOX_EXE`). On Windows Insider build 26300, Mozilla's own Firefox and Firefox ESR won't start ("Dependent Assembly
-mozglue could not be found"), but Playwright's Firefox does.
-
-`$env:PLAYWRIGHT_CORE = "<playwright-core folder>"; node test/e2e-webkit.mjs` runs the same suite against WebKit
-(Safari's engine) on Windows or Linux. It uses the extension's real page code but stands in for Safari's extension
-runtime, so manifest, permissions, the localhost WebSocket and tab capture still need a real Safari on a Mac.
+- **Full local suite (Windows/Linux/macOS):** `cd server && node test/run-all.mjs` runs all 11 suites using throwaway browser profiles, temporary keys, and isolated loopback ports (never touches `~/.remora`).
+- **Store & version compliance check:** `node build/lint-store.mjs` verifies manifest permissions, icons, Safari/Firefox target hygiene, release zip completeness, and unified version parity across all targets.
+- **macOS & Safari CI:** Every push runs `.github/workflows/macos-safari.yml` on Apple Silicon (`macos-latest`) to execute the macOS Node suites, LaunchAgent plist checks, WebKit E2E suite, and Universal Xcode `Remora.app` build + entitlement verification.
