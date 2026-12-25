@@ -12,12 +12,13 @@ import { WebSocket } from "ws";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
+const CLI_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, "package.json"), "utf8")).version;
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 
 // Help flag must be checked before the generic "-" server-flag pass-through.
 if (cmd === "help" || cmd === "-h" || cmd === "--help") {
-  console.log(`Remora CLI (v1.0.0)
+  console.log(`Remora CLI (v${CLI_VERSION})
 Usage:
   remora-mcp                     Start MCP stdio server
   remora init [--dry-run]        Auto-configure AI clients (Claude, Cursor, Antigravity, Codex, VS Code)
@@ -25,11 +26,11 @@ Usage:
   remora tabs [query]            List tabs (capped compact output)
   remora read [--tab N]          Compact [N] refs of active/target tab
   remora find <query> [--tab N]  Search elements across the page
-  remora extract <kind>          Extract products|table|article|chat|links|forms
+  remora extract <kind>          Extract products|table|article|chat|links|forms|pdf
   remora click <target>          Click element by target name or ref
   remora type <target> <text>    Type text (--submit to press Enter)
   remora listen [mode]           Listen: auto|voice_note|captions|tab|live
-  remora check | daemon | pair | install-audio`);
+  remora check | daemon | pair | update | install-audio`);
   process.exit(0);
 } else if (!cmd || cmd.startsWith("-")) {
   await import("./index.mjs");
@@ -44,6 +45,9 @@ Usage:
   process.exit(r.status ?? 0);
 } else if (cmd === "pair") {
   const r = spawnSync(process.execPath, [path.join(REPO, "setup", "pair.mjs"), ...argv.slice(1)], { stdio: "inherit" });
+  process.exit(r.status ?? 0);
+} else if (cmd === "update") {
+  const r = spawnSync(process.execPath, [path.join(REPO, "setup", "update.mjs"), ...argv.slice(1)], { stdio: "inherit" });
   process.exit(r.status ?? 0);
 } else if (cmd === "install-audio") {
   const r = spawnSync(process.execPath, [path.join(REPO, "setup", "install-audio.mjs"), ...argv.slice(1)], { stdio: "inherit" });

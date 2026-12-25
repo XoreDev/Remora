@@ -37,19 +37,29 @@ Because Remora runs inside your real browser with native file uploads, compact D
 "I shared only this tab (read-only). Read the billing table on screen and flag any unexpected charges compared to last month."
 ```
 
-## Quick Setup (60 Seconds — Chrome Web Store + Your AI)
+## Quick Setup (30 Seconds — Chrome Web Store + `npx remora-mcp`)
 
 **Chrome Web Store:** [Install Remora on Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) *(works in Chrome, Opera GX, Brave, Edge, Arc, Vivaldi)*
 
 1. **Install the extension** from the [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) and pin **Remora** to your toolbar.
-2. **Copy-paste this prompt into your AI assistant** (Claude Code, Antigravity, Cursor, Codex, etc.):
-
-```text
-Set up Remora from https://github.com/XoreDev/Remora — I already installed the Chrome Web Store extension, follow SETUP.md.
-```
-
-3. **Pair in one click:** click the Remora icon in your toolbar → press **Get token** → tell your AI the 6-digit code shown in the popup to approve it.
-4. **Automatic updates:** when a new Remora version releases on the Chrome Web Store, Chrome updates the extension automatically and your AI will notify you after Remora calls and offer to run `node setup/update.mjs` to update your local connector.
+2. **Add the Remora MCP server (one command — no `git clone` needed):**
+   - **Auto-configure Claude Desktop, Cursor, Antigravity & Windsurf:**
+     ```bash
+     npx -y remora-mcp init
+     ```
+   - **Claude Code:**
+     ```bash
+     claude mcp add remora --scope user -- npx -y remora-mcp
+     ```
+   - **Manual `mcpServers` JSON (any MCP client):**
+     ```json
+     "remora": { "command": "npx", "args": ["-y", "remora-mcp"] }
+     ```
+3. **Pair in one click:** click the Remora icon in your toolbar → press **Get token** → approve the 6-digit code:
+   ```bash
+   npx -y remora-mcp pair approve <code>
+   ```
+   *(Or just read the 6-digit code to your AI assistant and it approves it for you.)*
 
 ## Manual Install (Without Chrome Web Store)
 

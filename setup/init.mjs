@@ -11,6 +11,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const ENTRY = path.join(REPO, "server", "cli.mjs");
 const DRY_RUN = process.argv.includes("--dry-run");
+const USE_NPX = process.argv.includes("--npx") || /[\\/]node_modules[\\/]remora-mcp$/i.test(REPO) || /[\\/]_npx[\\/]/i.test(REPO);
 const HOME = os.homedir();
 const APPDATA = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
 
@@ -32,7 +33,9 @@ const CANDIDATES = process.platform === "win32"
         { name: "Antigravity", file: path.join(HOME, ".gemini", "antigravity", "mcp_config.json"), key: "mcpServers" },
       ];
 
-const serverEntry = { command: "node", args: [ENTRY] };
+const serverEntry = USE_NPX
+  ? { command: "npx", args: ["-y", "remora-mcp"] }
+  : { command: "node", args: [ENTRY] };
 const report = [];
 
 for (const c of CANDIDATES) {
@@ -55,16 +58,19 @@ for (const c of CANDIDATES) {
   report.push({ client: c.name, status: DRY_RUN ? (existed ? "would_update" : "would_add") : (existed ? "updated" : "added"), file: c.file });
 }
 
-const version = JSON.parse(fs.readFileSync(path.join(REPO, "extension", "manifest.json"), "utf8")).version;
+const version = JSON.parse(fs.readFileSync(path.join(REPO, "server", "package.json"), "utf8")).version;
 console.log(JSON.stringify({
   ok: true,
   version,
   dryRun: DRY_RUN,
+  mode: USE_NPX ? "npx" : "local",
   entry: serverEntry,
   clients: report,
-  claudeCodeCmd: `claude mcp add remora --scope user -- node "${ENTRY}"`,
+  claudeCodeCmd: USE_NPX
+    ? "claude mcp add remora --scope user -- npx -y remora-mcp"
+    : `claude mcp add remora --scope user -- node "${ENTRY}"`,
   ...(process.platform === "darwin" ? {
     safariAppCmd: `node "${path.join(REPO, "build", "safari-xcode.mjs")}" --build`,
-    launchAgentCmd: `node "${path.join(REPO, "setup", "daemon.mjs")}" install-startup`,
+    launchAgentCmd: USE_NPX ? "npx -y remora-mcp daemon install-startup" : `node "${path.join(REPO, "setup", "daemon.mjs")}" install-startup`,
   } : {}),
 }, null, 2));

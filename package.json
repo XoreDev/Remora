@@ -1,0 +1,60 @@
+{
+  "name": "remora-mcp",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Private localhost MCP server and CLI that lets your AI assistant work inside your real browser (Chrome, Opera GX, Brave, Edge, Firefox, Safari).",
+  "main": "server/index.mjs",
+  "bin": {
+    "remora-mcp": "server/cli.mjs",
+    "remora": "server/cli.mjs"
+  },
+  "files": [
+    "server/index.mjs",
+    "server/cli.mjs",
+    "server/pairing.mjs",
+    "server/audio.mjs",
+    "server/chat-loop.mjs",
+    "server/workflows.mjs",
+    "server/pdf.mjs",
+    "server/stt_worker.py",
+    "server/package.json",
+    "setup/init.mjs",
+    "setup/check.mjs",
+    "setup/daemon.mjs",
+    "setup/pair.mjs",
+    "setup/install-audio.mjs",
+    "setup/update.mjs",
+    "setup/browsers.mjs",
+    "README.md",
+    "PRIVACY.md"
+  ],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "browser",
+    "chrome",
+    "opera-gx",
+    "firefox",
+    "safari",
+    "ai-agent",
+    "automation",
+    "remora"
+  ],
+  "homepage": "https://github.com/XoreDev/Remora#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XoreDev/Remora.git"
+  },
+  "bugs": {
+    "url": "https://github.com/XoreDev/Remora/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.0",
+    "zod": "^3.25.76"
+  }
+}
