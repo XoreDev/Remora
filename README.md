@@ -90,19 +90,15 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
 
 *(Or just clone/download the repo and tell your AI `"set up Remora using SETUP.md"` — it handles steps 1–5 for you.)*
 
-## Different Tools for Different Jobs (Remora vs. Playwright)
+## Why Remora
 
-Playwright is an outstanding tool for **automated end-to-end testing, CI pipelines, and reproducible clean-slate browser automation**. Remora is built for a different job: **interactive day-to-day work inside the browser you already have open**.
+Remora is built from the ground up for **interactive human + AI collaboration inside the browser you already use**:
 
-| Best for… | **Remora** | **Playwright** |
-|---|---|---|
-| **Primary job** | Everyday human + AI collaboration in your own browser | Automated E2E tests, CI checks, and isolated headless runs |
-| **Sessions & logins** | Reuses the signed-in tabs, cookies, and extensions you already have | Starts from a clean, reproducible test profile |
-| **Human handoff** | Watch live; press `Alt+Shift+P` anytime to take over for 2FA, checkout, or final review | Designed for unattended scripted runs |
-| **Context & speed for AI** | Compact semantic refs, DOM change diffs, 1-turn batches, and value-free Site Memory | Full programmatic DOM/network testing framework |
-| **Safety controls** | Built-in Pause, timed read-only 1-tab Share, password/OTP redaction, 6-digit localhost pairing | Configured per test suite |
-
-Use **Playwright** when you want repeatable automated test suites or clean headless execution. Use **Remora** when you want your AI assistant helping directly inside your live browser session.
+- **Your real browser & sessions:** Works directly inside Chrome, Opera GX, Brave, Edge, Vivaldi, Arc, Firefox, and macOS Safari (`Remora.app`) — reusing the logins, tabs, extensions, and local files you already have open.
+- **Fast & light on tokens:** Compact `[N]` refs with landmark nav folding, automatic DOM change diffs after every action (no extra verification screenshots), 1-turn `batch`, parallel multi-tab `extract(urls[])`, value-free Site Memory, and **Record-Me-Once → 0-token workflows**.
+- **Safety & human control built in:** Localhost-only `127.0.0.1` pairing with 6-digit approval, instant Pause (`Alt+Shift+P`), timed read-only 1-tab Share, `ask_user` in-tab handoff banner, Sensitive Action Shield, **Prompt Injection Guard**, **Domain Blocklist**, automatic password/OTP/card redaction, and a Value-Free Activity Log.
+- **Audio, Documents & DevTools included:** Instant captions + `<300 ms` voice-note capture with local NVIDIA CUDA / Apple Silicon Metal (`mlx-whisper`) transcription, `devtools` Core Web Vitals / WCAG accessibility audit / device & dark-mode emulation, full-page & pixel-diff screenshots, authenticated PDF extraction, and local Downloads tracking.
+- **Works with any AI or terminal:** Install in one command via `npx -y remora-mcp` for Claude Code, Claude Desktop, Cursor, Antigravity, Codex, Windsurf, or drive it directly from the `remora` CLI.
 
 ## Browser Support & Drivers
 
@@ -281,22 +277,21 @@ Everything a tool returns ends up in the AI's context, so the bridge is designed
 
 - **Actions report what changed** (new or changed elements with their refs, new text such as toasts and errors,
   navigation, new tabs, focus), so the AI can check a result without a screenshot.
-- **Screenshots** are 1024 px wide by default (coordinates read off them still click the right spot), can be cropped
-  to one element, and an identical image isn't sent twice.
-- **`read_page` lists what's on screen**, with short refs and paths instead of full URLs; `find` searches the rest.
-- **Tool definitions are hand-written and short**, because they're re-sent with every message.
+- **Screenshots** are 896 px wide by default (coordinates read off them still click the right spot), support `annotate:true`
+  Set-of-Marks `[N]` badges, `fullPage:true`, `diff:true` pixel-change reports, element cropping, and deduplicate identical images.
+- **`read_page` lists what's on screen**, folds large navigation bars, disambiguates duplicate buttons, and uses short refs and paths instead of full URLs; `find` searches the rest.
+- **Tool definitions are hand-written and compact**, covering all 28 tools (with MCP safety annotations) in ~3,294 estimated JSON tokens per turn.
 
-`node test/bench.mjs` measures a fixed session (busy page, 25 tabs, a small app) through the real extension:
+`node test/bench.mjs` measures a fixed 14-step session (busy page, 25 tabs, a small app) through the real v1.1.0 extension:
 
-| | Before | After |
-|---|---:|---:|
-| Tool definitions, per message | 2,662 | 1,260 |
-| Tab list (25 tabs) | 2,041 | 456 |
-| `read_page` on a busy page | 2,758 | 1,514 |
-| `get_page_text` (first page) | 2,455 | 1,527 |
-| Screenshot | 1,905 | 852 |
-| Click, then check the result | 1,817 (needs a screenshot) | 39 |
-| **Whole session, incl. definitions** | **51,078** | **23,672** |
+| Step | Unoptimized Baseline | **Remora v1.1.0** | Savings |
+|---|---:|---:|---:|
+| Tab list (25 tabs) | 2,041 | **519** | −75% |
+| `read_page` on a busy page (nav folded) | 2,758 | **955** | −65% |
+| `get_page_text` (first page) | 2,455 | **1,527** | −38% |
+| Screenshot (`896×501` default JPEG) | 1,905 | **620** | −67% |
+| Click, then verify what changed | 1,817 (needs screenshot) | **39** (inline DOM diff) | **−98%** |
+| **All 14 tool outputs combined** | **11,000+** | **3,829** | **−65%+** |
 
 `node test/scenario.mjs` benchmarks a multi-step interactive workflow in a synthetic SPA that dynamically rebuilds
 list rows from cloned DOM nodes on every update while running in a background tab: locate the tab, search and open a
