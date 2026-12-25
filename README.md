@@ -149,7 +149,7 @@ denied and waiting extensions; `forget <origin>` removes one and cuts it off. Ap
 `~/.remora/paired.json`, written atomically. If that file is ever damaged, Remora doesn't treat it as empty (that
 would trust the next extension that asks): it refuses pairing and says how to fix it. Approvals from earlier versions
 keep working.
-To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md).
+To reset everything, delete the folder. See also [PRIVACY.md](PRIVACY.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Build
 

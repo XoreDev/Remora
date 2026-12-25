@@ -26,6 +26,7 @@
     "setup/update.mjs",
     "setup/browsers.mjs",
     "README.md",
+    "CHANGELOG.md",
     "PRIVACY.md"
   ],
   "keywords": [
