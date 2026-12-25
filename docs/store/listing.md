@@ -1,4 +1,4 @@
-# Chrome Web Store Listing Copy (v1.1.0 — Policy-Clean, Zero Keyword Stuffing)
+# Chrome Web Store Listing Copy (v1.1.0, Policy-Clean, Zero Keyword Stuffing)
 
 ## Short Summary (<= 132 chars)
 Your AI agent rides along in this browser: it reads and drives your tabs over a private connection on your own computer.

@@ -4,13 +4,13 @@
 
 [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Privacy](PRIVACY.md)
 
-Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use — with your existing tabs, logins, bookmarks, extensions, and local files — over a private, paired `127.0.0.1` connection.
+Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use, with your existing tabs, logins, bookmarks, extensions, and local files, over a private, paired `127.0.0.1` connection.
 
 ```
 MCP client ──stdio──▶ npx remora-mcp (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-> **Latest: v1.1.0** — One-command `npx -y remora-mcp init`, Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
+> **Latest: v1.1.0:** One-command `npx -y remora-mcp init`, Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
 
 ## What You Can Use Remora For
 
@@ -18,9 +18,9 @@ Because Remora runs inside your real browser with native file uploads, compact D
 
 - **Selling & listing items (Facebook Marketplace, eBay, Craigslist, Depop):** Point your AI at a local folder of photos and rough notes. Remora uploads the images straight from your computer, fills out titles, descriptions, categories, condition, and pricing across multiple listings, and stops before publishing so you can review and click **Post**.
 - **Live web-app debugging & QA:** Developing on `localhost` or staging? Turn on opt-in **Record this tab** in Remora's popup so your AI can reproduce flows in your actual browser, inspect console errors and failed network calls (with response bodies if enabled), and verify UI fixes in real time.
-- **Multi-tab product, travel & vendor research:** Ask your AI to compare specs, prices, flights, apartments, or suppliers across 5–10 tabs — even on sites where you're already signed in. Remora opens them neatly inside a `"Remora"` tab group, extracts the exact details, and gives you a clean comparison table.
+- **Multi-tab product, travel & vendor research:** Ask your AI to compare specs, prices, flights, apartments, or suppliers across 5-10 tabs, even on sites where you're already signed in. Remora opens them neatly inside a `"Remora"` tab group, extracts the exact details, and gives you a clean comparison table.
 - **Forms, admin portals & cloud dashboards:** Knock out repetitive multi-step forms, expense reports, CMS updates, store listings, or dashboard configurations using your existing SSO session. Hit **`Alt+Shift+P`** (or **Pause**) anytime to step in for 2FA, payment, or final approval, then press **Resume**.
-- **Creator & project workspace chores:** Upload media and thumbnails, fill metadata/release descriptions, organize bookmarks, triage GitHub issues, or update Notion, Linear, and Jira boards — with multi-step **batched actions** and **Site Memory** speeding up sites you visit often.
+- **Creator & project workspace chores:** Upload media and thumbnails, fill metadata/release descriptions, organize bookmarks, triage GitHub issues, or update Notion, Linear, and Jira boards, using multi-step **batched actions** and **Site Memory** to speed up sites you visit often.
 - **Safe read-only help on sensitive pages:** Turn on **Share only this tab** (5–60 min, read-only) when you want your AI to analyze a report, analytics dashboard, or complex document while every click, keystroke, upload, and other tab stays completely blocked.
 
 ### Example Prompts You Can Try Right Away
@@ -41,12 +41,12 @@ Because Remora runs inside your real browser with native file uploads, compact D
 "I shared only this tab (read-only). Read the billing table on screen and flag any unexpected charges compared to last month."
 ```
 
-## Quick Setup (30 Seconds — Chrome Web Store + `npx remora-mcp`)
+## Quick Setup (30 Seconds: Chrome Web Store + `npx remora-mcp`)
 
 **Chrome Web Store:** [Install Remora on Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) *(works in Chrome, Opera GX, Brave, Edge, Arc, Vivaldi)*
 
 1. **Install the extension** from the [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) and pin **Remora** to your toolbar.
-2. **Add the Remora MCP server (one command — no `git clone` needed):**
+2. **Add the Remora MCP server (one command, no `git clone` needed):**
    - **Auto-configure Claude Desktop, Cursor, Antigravity & Windsurf:**
      ```bash
      npx -y remora-mcp init
@@ -92,13 +92,13 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
    ```
 5. **Verify:** run `node setup/check.mjs`.
 
-*(Or just clone/download the repo and tell your AI `"set up Remora using SETUP.md"` — it handles steps 1–5 for you.)*
+*(Or just clone/download the repo and tell your AI `"set up Remora using SETUP.md"`, and it handles steps 1-5 for you.)*
 
 ## Why Remora
 
 Remora is built from the ground up for **interactive human + AI collaboration inside the browser you already use**:
 
-- **Your real browser & sessions:** Works directly inside Chrome, Opera GX, Brave, Edge, Vivaldi, Arc, Firefox, and macOS Safari (`Remora.app`) — reusing the logins, tabs, extensions, and local files you already have open.
+- **Your real browser & sessions:** Works directly inside Chrome, Opera GX, Brave, Edge, Vivaldi, Arc, Firefox, and macOS Safari (`Remora.app`), reusing the logins, tabs, extensions, and local files you already have open.
 - **Fast & light on tokens:** Compact `[N]` refs with landmark nav folding, automatic DOM change diffs after every action (no extra verification screenshots), 1-turn `batch`, parallel multi-tab `extract(urls[])`, value-free Site Memory, and **Record-Me-Once → 0-token workflows**.
 - **Safety & human control built in:** Localhost-only `127.0.0.1` pairing with 6-digit approval, instant Pause (`Alt+Shift+P`), timed read-only 1-tab Share, `ask_user` in-tab handoff banner, Sensitive Action Shield, **Prompt Injection Guard**, **Domain Blocklist**, automatic password/OTP/card redaction, and a Value-Free Activity Log.
 - **Audio, Documents & DevTools included:** Instant captions + `<300 ms` voice-note capture with local NVIDIA CUDA / Apple Silicon Metal (`mlx-whisper`) transcription, `devtools` Core Web Vitals / WCAG accessibility audit / device & dark-mode emulation, full-page & pixel-diff screenshots, authenticated PDF extraction, and local Downloads tracking.
@@ -299,7 +299,7 @@ Everything a tool returns ends up in the AI's context, so the bridge is designed
 
 `node test/scenario.mjs` benchmarks a multi-step interactive workflow in a synthetic SPA that dynamically rebuilds
 list rows from cloned DOM nodes on every update while running in a background tab: locate the tab, search and open a
-row, submit updates, and wait for live UI responses. **7 agent turns and about 215 tokens** across three round trips —
+row, submit updates, and wait for live UI responses. **7 agent turns and about 215 tokens** across three round trips:
 minimizing tool turns cuts model round-trip latency dramatically.
 
 ## Limits
@@ -325,11 +325,11 @@ connected) says so plainly.
 
 Full version history lives in [CHANGELOG.md](CHANGELOG.md).
 
-- **v1.1.0** — Standalone npm MCP (`npx -y remora-mcp init`), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])` & `batch(parallel:true)`, DevTools QA (`perf`, `a11y`, `emulate`), popup 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDF reader, Downloads watcher, and unified `v1.1.0` version lock across Chromium/Firefox/Safari/Node.
-- **v1.0.0** — Universal macOS Safari `Remora.app` Xcode packager + Apple Silicon CI, Apple Silicon `mlx-whisper` Metal GPU STT & CUDA Audio v2 (5 ms captions, `<300 ms` voice notes, live tab audio), `ask_user` handoff banner, Sensitive Action Shield, Ghost Halo, Value-Free Activity Log, Set-of-Marks `[N]` screenshots, nav folding, WebMCP `page_tool`, `chat_autopilot`, `workflow` engine, CLI, and store linter.
-- **v0.5.0** — Chrome Web Store launch, Fin-Blade Red R icon, Site Memory, Speed Pack, MCP tool annotations, always-on daemon CLI with log rotation, and auto-update sync.
-- **v0.4.0** — Pause (`Alt+Shift+P`), Share only this tab (read-only), Setup Readiness (`setup/check.mjs`), and interrupted-call safety.
-- **v0.3.1** — Password/OTP/card redaction, action-scoped dialogs, opt-in console/network recording, tab ownership, and 6-digit localhost pairing.
+- **v1.1.0:** Standalone npm MCP (`npx -y remora-mcp init`), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])` & `batch(parallel:true)`, DevTools QA (`perf`, `a11y`, `emulate`), popup 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDF reader, Downloads watcher, and unified `v1.1.0` version lock across Chromium/Firefox/Safari/Node.
+- **v1.0.0:** Universal macOS Safari `Remora.app` Xcode packager + Apple Silicon CI, Apple Silicon `mlx-whisper` Metal GPU STT & CUDA Audio v2 (5 ms captions, `<300 ms` voice notes, live tab audio), `ask_user` handoff banner, Sensitive Action Shield, Ghost Halo, Value-Free Activity Log, Set-of-Marks `[N]` screenshots, nav folding, WebMCP `page_tool`, `chat_autopilot`, `workflow` engine, CLI, and store linter.
+- **v0.5.0:** Chrome Web Store launch, Fin-Blade Red R icon, Site Memory, Speed Pack, MCP tool annotations, always-on daemon CLI with log rotation, and auto-update sync.
+- **v0.4.0:** Pause (`Alt+Shift+P`), Share only this tab (read-only), Setup Readiness (`setup/check.mjs`), and interrupted-call safety.
+- **v0.3.1:** Password/OTP/card redaction, action-scoped dialogs, opt-in console/network recording, tab ownership, and 6-digit localhost pairing.
 
 ## Testing
 
