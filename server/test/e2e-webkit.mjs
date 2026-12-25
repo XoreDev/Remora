@@ -275,16 +275,16 @@ try {
       </main>
     </body></html>`);
 
-    const snap = await exec(page, snapshotPage, { filter: "interactive", scope: "page", maxChars: 12000, mode: "text" });
-    check("[webkit v1] nav folding collapses 16-link nav bar", /more in/i.test(snap) && !snap.includes("NavItem15"), snap.slice(0, 300));
+    const snap = await exec(page, snapshotPage, { filter: "interactive", scope: "viewport", maxChars: 12000, mode: "text" });
+    check("[webkit v1] nav folding collapses 16-link nav bar", /16 links folded/i.test(snap) && !snap.includes("NavItem15"), snap.slice(0, 300));
     check("[webkit v1] duplicate buttons disambiguated with card context", snap.includes("Samsung DDR5 16GB") && snap.includes("Crucial DDR5 16GB"), snap);
 
     const extProducts = await exec(page, extractPageData, "products", 10);
     const extTable = await exec(page, extractPageData, "table", 10);
     const extForms = await exec(page, extractPageData, "forms", 10);
-    check("[webkit v1] extract(products) parses cards & prices", extProducts?.ok && extProducts.items?.length >= 2 && /189/.test(JSON.stringify(extProducts.items)), JSON.stringify(extProducts));
-    check("[webkit v1] extract(table) reads header/rows", extTable?.ok && extTable.tables?.[0]?.rows?.[0]?.[0] === "RAM", JSON.stringify(extTable));
-    check("[webkit v1] extract(forms) detects form fields", extForms?.ok && extForms.forms?.[0]?.fields?.length >= 1, JSON.stringify(extForms));
+    check("[webkit v1] extract(products) parses cards & prices", extProducts?.kind === "products" && extProducts.items?.length >= 2 && /189/.test(JSON.stringify(extProducts.items)), JSON.stringify(extProducts));
+    check("[webkit v1] extract(table) reads header/rows", extTable?.kind === "table" && extTable.tables?.[0]?.[1]?.[0] === "RAM", JSON.stringify(extTable));
+    check("[webkit v1] extract(forms) detects form fields", extForms?.kind === "forms" && extForms.fields?.length >= 1, JSON.stringify(extForms));
 
     // WebMCP bridge
     await page.evaluate(() => {
@@ -302,9 +302,11 @@ try {
     const typed = await exec(page, domInput, "type", { text: "hello mac", clear: true, burst: true });
     const valAfter = await page.evaluate(() => document.getElementById("q").value);
     check("[webkit v1] domInput type clear+burst replaces value cleanly", typed?.ok && valAfter === "hello mac", `val="${valAfter}" res=${JSON.stringify(typed)}`);
+    const pulseSkipped = await exec(page, domInput, "typing_pulse", {});
+    await page.evaluate(() => { document.getElementById("q").value = ""; });
     const pulsed = await exec(page, domInput, "typing_pulse", {});
     const valAfterPulse = await page.evaluate(() => document.getElementById("q").value);
-    check("[webkit v1] domInput typing_pulse leaves input text intact", pulsed?.ok && valAfterPulse === "hello mac", `val="${valAfterPulse}"`);
+    check("[webkit v1] domInput typing_pulse skips non-empty and pulses empty cleanly", pulseSkipped?.skipped === "not_empty" && pulsed?.ok && valAfterPulse === "", `skip=${JSON.stringify(pulseSkipped)} pulse=${JSON.stringify(pulsed)} val="${valAfterPulse}"`);
 
     // Shadow-DOM overlay card & auto-cleanup
     await page.evaluate(OVERLAY);
