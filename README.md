@@ -2,11 +2,15 @@
 
 *Your AI rides along in your real browser.*
 
-Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use — with your existing tabs, logins, bookmarks, and extensions — over a private, paired `127.0.0.1` connection.
+[Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Privacy](PRIVACY.md)
+
+Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use — with your existing tabs, logins, bookmarks, extensions, and local files — over a private, paired `127.0.0.1` connection.
 
 ```
-MCP client ──stdio──▶ server/index.mjs (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
+MCP client ──stdio──▶ npx remora-mcp (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
+
+> **Latest: v1.1.0** — One-command `npx -y remora-mcp init`, Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
 
 ## What You Can Use Remora For
 
