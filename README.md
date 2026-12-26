@@ -10,7 +10,7 @@ Like a remora riding with a shark, Remora lets your AI assistant work inside the
 MCP client ──stdio──▶ npx remora-mcp (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-> **Latest: v1.1.0:** One-command `npx -y remora-mcp init`, Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
+> **Latest: v1.1.1:** One-command `npx -y remora-mcp init`, smarter cross-install auto-update detection (Store, `npx`, zip, and manual installs), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
 
 ## What You Can Use Remora For
 
@@ -75,7 +75,7 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
    cd Remora/server
    npm install
    ```
-   *(Or download `remora-1.1.0.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
+   *(Or download `remora-1.1.1.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
 2. **Load the extension in your browser:**
    - **Chrome / Opera GX / Brave / Edge / Vivaldi / Arc:** open `chrome://extensions` (or `opera://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `Remora/extension` folder. Pin **Remora** to your toolbar.
    - **Firefox / Safari:** see the full step-by-step guide in [docs/manual-setup.md](docs/manual-setup.md).
@@ -325,6 +325,7 @@ connected) says so plainly.
 
 Full version history lives in [CHANGELOG.md](CHANGELOG.md).
 
+- **v1.1.1:** Smarter auto-update detection and guidance across Chrome Web Store, `npx`/`npm`, release `.zip`, and manual unpacked installs, plus refreshed store listing assets.
 - **v1.1.0:** Standalone npm MCP (`npx -y remora-mcp init`), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])` & `batch(parallel:true)`, DevTools QA (`perf`, `a11y`, `emulate`), popup 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDF reader, Downloads watcher, and unified `v1.1.0` version lock across Chromium/Firefox/Safari/Node.
 - **v1.0.0:** Universal macOS Safari `Remora.app` Xcode packager + Apple Silicon CI, Apple Silicon `mlx-whisper` Metal GPU STT & CUDA Audio v2 (5 ms captions, `<300 ms` voice notes, live tab audio), `ask_user` handoff banner, Sensitive Action Shield, Ghost Halo, Value-Free Activity Log, Set-of-Marks `[N]` screenshots, nav folding, WebMCP `page_tool`, `chat_autopilot`, `workflow` engine, CLI, and store linter.
 - **v0.5.0:** Chrome Web Store launch, Fin-Blade Red R icon, Site Memory, Speed Pack, MCP tool annotations, always-on daemon CLI with log rotation, and auto-update sync.

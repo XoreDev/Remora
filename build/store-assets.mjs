@@ -1,21 +1,18 @@
 #!/usr/bin/env node
-// Renders Chrome Web Store listing assets (1280x800 screenshot + 440x280 small promo tile)
+// Renders Chrome Web Store listing assets (1280x800 screenshots + 440x280 small promo tile + 1400x560 marquee)
 // as opaque 24-bit PNGs in docs/store/ using Remora's real extension/icons/remora.svg.
-// Usage: $env:PLAYWRIGHT_CORE = "<playwright-core folder>"; node build/store-assets.mjs
+// Works out of the box with local Chrome/Edge headless, or PLAYWRIGHT_CORE if set.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "docs", "store");
 fs.mkdirSync(outDir, { recursive: true });
 
-const PW = process.env.PLAYWRIGHT_CORE;
-if (!PW || !fs.existsSync(path.join(PW, "index.mjs"))) {
-  console.error("Set PLAYWRIGHT_CORE to the playwright-core folder");
-  process.exit(2);
-}
-const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
+const version = JSON.parse(fs.readFileSync(path.join(root, "extension", "manifest.json"), "utf8")).version;
 const logoSvg = fs.readFileSync(path.join(root, "extension", "icons", "remora.svg"), "utf8");
 
 const SCREENSHOT_HTML = `<!doctype html>
@@ -24,15 +21,15 @@ const SCREENSHOT_HTML = `<!doctype html>
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b0c10; }
   body {
-    width: 1280px; height: 800px; overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     background: radial-gradient(900px 600px at 18% 20%, rgba(224,17,43,0.18), transparent 65%),
                 radial-gradient(700px 500px at 85% 85%, rgba(255,59,82,0.12), transparent 60%),
                 #0b0c10;
     color: #f3f4f6;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 72px 84px; gap: 64px;
+    padding: 56px 76px; gap: 56px;
   }
   .left { flex: 1; display: flex; flex-direction: column; gap: 26px; }
   .brand { display: flex; align-items: center; gap: 18px; }
@@ -97,23 +94,23 @@ const SCREENSHOT_HTML = `<!doctype html>
     </div>
     <div class="badge">100% Local · 127.0.0.1 Bridge · Zero Cloud Telemetry</div>
     <h1>Let your AI drive <span>your real browser.</span></h1>
-    <p class="lead">Connect any MCP-compatible AI assistant directly to your logged-in tabs over a private localhost bridge — with instant human takeover whenever you need it.</p>
+    <p class="lead">Connect your local AI assistant directly to your logged-in tabs over a private localhost bridge, with instant human takeover whenever you need it.</p>
     <div class="grid">
       <div class="card">
         <h3>Private Localhost Only</h3>
         <p>Talks strictly to 127.0.0.1 with paired keys. Passwords, OTPs &amp; card fields are redacted.</p>
       </div>
       <div class="card">
-        <h3>Site Memory Speed</h3>
-        <p>Learns value-free UI selectors per site for sub-millisecond lookups and 1-turn batched actions.</p>
+        <h3>Site Memory &amp; Fast Refs</h3>
+        <p>Compact interactive refs, page-change diffs, parallel multi-tab reads, and value-free Site Memory.</p>
       </div>
       <div class="card">
-        <h3>Instant Pause (Alt+Shift+P)</h3>
-        <p>Stop your AI immediately for logins, captchas or payments. Resume only from the popup.</p>
+        <h3>Instant Pause &amp; Shield</h3>
+        <p>Freeze the AI anytime with Alt+Shift+P, confirm sensitive actions, and guard against prompt injection.</p>
       </div>
       <div class="card">
-        <h3>Read-Only 1-Tab Share</h3>
-        <p>Restrict your AI to reading a single tab for 5–60 minutes with zero clicks or typing allowed.</p>
+        <h3>1-Tab Share &amp; Blocklist</h3>
+        <p>Lock the AI to one read-only tab for 5-60 minutes, or block private domains permanently.</p>
       </div>
     </div>
   </div>
@@ -121,7 +118,7 @@ const SCREENSHOT_HTML = `<!doctype html>
   <div class="popup-wrap">
     <div class="p-head">
       <div class="p-status"><span class="dot"></span>Connected</div>
-      <span class="p-ver">v0.5.0</span>
+      <span class="p-ver">v${version}</span>
     </div>
     <div class="p-btn sec">Pause: I'll do this part</div>
     <div class="p-note">Press <b>Alt+Shift+P</b> anytime to freeze the AI while you sign in or verify.</div>
@@ -148,13 +145,13 @@ const PROMO_HTML = `<!doctype html>
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b0c10; }
   body {
-    width: 440px; height: 280px; overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     background: radial-gradient(320px 240px at 22% 28%, rgba(224,17,43,0.28), transparent 68%), #0b0c10;
     color: #f3f4f6;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 16px; text-align: center; padding: 28px;
+    gap: 14px; text-align: center; padding: 24px;
   }
   svg { width: 88px; height: 88px; filter: drop-shadow(0 10px 26px rgba(224,17,43,0.42)); }
   h1 { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
@@ -180,15 +177,15 @@ const MARQUEE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0b0f; }
   body {
-    width: 1400px; height: 560px; overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     background: radial-gradient(760px 520px at 18% 50%, rgba(224,17,43,0.26), transparent 66%),
                 radial-gradient(640px 440px at 86% 20%, rgba(255,59,82,0.14), transparent 62%),
                 #0a0b0f;
     color: #f3f4f6;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 64px 96px; gap: 64px;
+    padding: 52px 84px; gap: 56px;
   }
   .hero { display: flex; align-items: center; gap: 42px; max-width: 820px; }
   .hero svg { width: 156px; height: 156px; flex: none; filter: drop-shadow(0 18px 42px rgba(224,17,43,0.45)); }
@@ -214,13 +211,13 @@ const MARQUEE_HTML = `<!doctype html>
     ${logoSvg}
     <div class="copy">
       <div class="kicker">Local MCP Browser Bridge · 127.0.0.1</div>
-      <h1>Remora <span>v0.5</span></h1>
-      <p>Let your AI drive the browser you already use — with your real logins, zero cloud servers, and instant human takeover.</p>
+      <h1>Remora <span>v${version}</span></h1>
+      <p>Let your AI drive the browser you already use, with your real logins, zero cloud servers, and instant human takeover.</p>
     </div>
   </div>
   <div class="pills">
-    <div class="pill"><strong>Your Real Browser, Not Playwright</strong><span>No blank automation profiles or endless re-logins.</span></div>
-    <div class="pill"><strong>Site Memory Speed</strong><span>Learns value-free UI selectors for &lt;1 ms lookups.</span></div>
+    <div class="pill"><strong>Your Real Browser &amp; Logins</strong><span>Works inside your open tabs, bookmarks, and local files.</span></div>
+    <div class="pill"><strong>Site Memory &amp; Parallel Tabs</strong><span>Compact refs, page diffs, and multi-tab extraction.</span></div>
     <div class="pill"><strong>100% Local &amp; Pausable</strong><span>Alt+Shift+P instant pause · paired keys on 127.0.0.1.</span></div>
   </div>
 </body>
@@ -232,14 +229,14 @@ const SCREENSHOT2_HTML = `<!doctype html>
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b0c10; }
   body {
-    width: 1280px; height: 800px; overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     background: radial-gradient(840px 560px at 80% 18%, rgba(224,17,43,0.18), transparent 64%),
                 #0b0c10;
     color: #f3f4f6;
     display: flex; flex-direction: column; justify-content: space-between;
-    padding: 58px 78px;
+    padding: 46px 72px;
   }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .brand { display: flex; align-items: center; gap: 14px; }
@@ -260,7 +257,7 @@ const SCREENSHOT2_HTML = `<!doctype html>
   .panel h2 { font-size: 20px; font-weight: 700; margin-bottom: 18px; color: #f9fafb; }
   table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
   th { text-align: left; padding: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #8b93a6; border-bottom: 1px solid rgba(255,255,255,0.1); }
-  td { padding: 14px 10px 14px 0; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; line-height: 1.4; }
+  td { padding: 11px 10px 11px 0; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; line-height: 1.4; }
   tr:last-child td { border-bottom: 0; }
   .k { font-weight: 700; color: #e5e7eb; width: 145px; }
   .good { color: #f3f4f6; }
@@ -289,21 +286,20 @@ const SCREENSHOT2_HTML = `<!doctype html>
       <div class="brand">${logoSvg}<span>Remora</span></div>
       <div class="tag">Built for real daily browser work</div>
     </div>
-    <h1>Why Remora beats <span>Playwright</span> in your own browser.</h1>
+    <h1>Built for your <span>real daily browser</span> work.</h1>
   </div>
 
   <div class="cols">
     <div class="panel">
       <div>
-        <h2>Remora vs. Playwright</h2>
+        <h2>Why people use Remora</h2>
         <table>
-          <thead><tr><th></th><th>Remora</th><th>Playwright</th></tr></thead>
           <tbody>
-            <tr><td class="k">Browser</td><td class="good"><b>✓</b> Your real browser &amp; tabs</td><td class="bad">Separate blank profile</td></tr>
-            <tr><td class="k">Logins &amp; 2FA</td><td class="good"><b>✓</b> Already signed in</td><td class="bad">Re-login every session</td></tr>
-            <tr><td class="k">Takeover</td><td class="good"><b>✓</b> Alt+Shift+P live pause</td><td class="bad">Headless / isolated</td></tr>
-            <tr><td class="k">Speed</td><td class="good"><b>✓</b> Semantic refs + Site Memory</td><td class="bad">Heavy snapshots</td></tr>
-            <tr><td class="k">Footprint</td><td class="good"><b>✓</b> Zero extra Chromium binary</td><td class="bad">Hundreds of MB download</td></tr>
+            <tr><td class="k">Your Session</td><td class="good"><b>✓</b> Runs inside your existing tabs, logins, bookmarks, and local files</td></tr>
+            <tr><td class="k">Token Light</td><td class="good"><b>✓</b> Compact interactive refs, automatic page diffs, and value-free Site Memory</td></tr>
+            <tr><td class="k">Multi-Tab &amp; QA</td><td class="good"><b>✓</b> Parallel tab extraction, Core Web Vitals, accessibility audits, and emulation</td></tr>
+            <tr><td class="k">Human Control</td><td class="good"><b>✓</b> Alt+Shift+P live pause, Action Shield, Domain Blocklist, and injection guard</td></tr>
+            <tr><td class="k">Workflows &amp; Media</td><td class="good"><b>✓</b> 0-token recorded workflows, PDF reading, screenshots, and opt-in tab audio</td></tr>
           </tbody>
         </table>
       </div>
@@ -311,11 +307,11 @@ const SCREENSHOT2_HTML = `<!doctype html>
 
     <div class="panel">
       <div>
-        <h2>60-Second AI Setup</h2>
+        <h2>30-Second Setup</h2>
         <div class="steps">
-          <div class="step"><div class="num">1</div><div><strong>Install Remora &amp; pin it</strong><p>Add the extension from Chrome Web Store.</p></div></div>
-          <div class="step"><div class="num">2</div><div><strong>Paste 1 line to your AI</strong><p>Works with any MCP-compatible AI assistant:</p><div class="prompt">Set up Remora from github.com/XoreDev/Remora — I installed the Chrome Web Store extension, follow SETUP.md.</div></div></div>
-          <div class="step"><div class="num">3</div><div><strong>Click Get token &amp; confirm</strong><p>Approve the 6-digit code once. Everything stays on 127.0.0.1.</p></div></div>
+          <div class="step"><div class="num">1</div><div><strong>Install Remora &amp; pin it</strong><p>Add the extension from the Chrome Web Store.</p></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Connect your local AI (1 command)</strong><p>Auto-configures your local MCP client with zero cloning:</p><div class="prompt">npx -y remora-mcp init</div></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Click Get token &amp; confirm</strong><p>Approve the 6-digit pairing code once. Everything stays on 127.0.0.1.</p></div></div>
         </div>
       </div>
     </div>
@@ -328,31 +324,68 @@ const SCREENSHOT2_HTML = `<!doctype html>
 </body>
 </html>`;
 
-const browser = await webkit.launch();
-try {
-  const p1 = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-  await p1.setContent(SCREENSHOT_HTML);
-  await p1.screenshot({ path: path.join(outDir, "screenshot-1-1280x800.png"), omitBackground: false });
-  await p1.close();
-  console.log("docs/store/screenshot-1-1280x800.png");
+const ASSETS = [
+  { file: "screenshot-1-1280x800.png", width: 1280, height: 800, html: SCREENSHOT_HTML },
+  { file: "promo-small-440x280.png", width: 440, height: 280, html: PROMO_HTML },
+  { file: "marquee-1400x560.png", width: 1400, height: 560, html: MARQUEE_HTML },
+  { file: "screenshot-2-1280x800.png", width: 1280, height: 800, html: SCREENSHOT2_HTML },
+];
 
-  const p2 = await browser.newPage({ viewport: { width: 440, height: 280 }, deviceScaleFactor: 1 });
-  await p2.setContent(PROMO_HTML);
-  await p2.screenshot({ path: path.join(outDir, "promo-small-440x280.png"), omitBackground: false });
-  await p2.close();
-  console.log("docs/store/promo-small-440x280.png");
+function findChromiumBin() {
+  const candidates = process.platform === "win32"
+    ? [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      ]
+    : process.platform === "darwin"
+      ? [
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ]
+      : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
 
-  const p3 = await browser.newPage({ viewport: { width: 1400, height: 560 }, deviceScaleFactor: 1 });
-  await p3.setContent(MARQUEE_HTML);
-  await p3.screenshot({ path: path.join(outDir, "marquee-1400x560.png"), omitBackground: false });
-  await p3.close();
-  console.log("docs/store/marquee-1400x560.png");
-
-  const p4 = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-  await p4.setContent(SCREENSHOT2_HTML);
-  await p4.screenshot({ path: path.join(outDir, "screenshot-2-1280x800.png"), omitBackground: false });
-  await p4.close();
-  console.log("docs/store/screenshot-2-1280x800.png");
-} finally {
-  await browser.close();
+const PW = process.env.PLAYWRIGHT_CORE;
+if (PW && fs.existsSync(path.join(PW, "index.mjs"))) {
+  const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
+  const browser = await webkit.launch();
+  try {
+    for (const a of ASSETS) {
+      const p = await browser.newPage({ viewport: { width: a.width, height: a.height }, deviceScaleFactor: 1 });
+      await p.setContent(a.html);
+      await p.screenshot({ path: path.join(outDir, a.file), omitBackground: false });
+      await p.close();
+      console.log(`docs/store/${a.file}`);
+    }
+  } finally {
+    await browser.close();
+  }
+} else {
+  const bin = findChromiumBin();
+  if (!bin) {
+    console.error("No Chromium/Edge binary found and PLAYWRIGHT_CORE is unset.");
+    process.exit(2);
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "remora-store-assets-"));
+  try {
+    for (const a of ASSETS) {
+      const htmlPath = path.join(tmp, a.file.replace(/\.png$/, ".html"));
+      const outPath = path.join(outDir, a.file);
+      fs.writeFileSync(htmlPath, a.html, "utf8");
+      execFileSync(bin, [
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        `--window-size=${a.width},${a.height}`,
+        `--screenshot=${outPath}`,
+        pathToFileURL(htmlPath).href,
+      ], { stdio: "ignore" });
+      console.log(`docs/store/${a.file}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }

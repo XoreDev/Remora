@@ -1,6 +1,6 @@
 {
   "name": "remora-mcp",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Remora: private localhost AI browser bridge (MCP + CLI) for your real browser.",

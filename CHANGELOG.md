@@ -2,7 +2,7 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
-## [Unreleased]
+## [1.1.1] - 2026-12-26
 
 ### Fixed
 - **Update detection & guidance across all install types:**
@@ -10,6 +10,9 @@ All notable changes to Remora are documented here. Every release keeps the Chrom
   - `npx` and global `npm` installs now report `npx -y remora-mcp@latest` / `npm install -g remora-mcp@latest` in `[Remora Update]` notices instead of pointing into `setup/update.mjs` inside `node_modules`.
   - Release `.zip` updates in `setup/update.mjs` now copy `extension/` and `CHANGELOG.md` and automatically reload manually loaded extensions.
   - Enabled the non-blocking 12-hour cached GitHub release check by default against `XoreDev/Remora` (still disabled when `REMORA_NO_UPDATE_CHECK=1`) so manual/unpacked, Firefox, and Safari installs also receive update notices.
+
+### Changed
+- Refreshed Chrome Web Store screenshots and marquee promo tile (`docs/store/`) to reflect `v1.1.1`, 30-second `npx -y remora-mcp init` setup, and Remora's core strengths without competitor comparisons.
 
 ---
 
