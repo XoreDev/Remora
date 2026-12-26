@@ -5,12 +5,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import zlib from "node:zlib";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "docs", "store");
 fs.mkdirSync(outDir, { recursive: true });
+const WebSocket = createRequire(path.join(root, "server", "package.json"))("ws");
 
 const version = JSON.parse(fs.readFileSync(path.join(root, "extension", "manifest.json"), "utf8")).version;
 const logoSvg = fs.readFileSync(path.join(root, "extension", "icons", "remora.svg"), "utf8");
@@ -153,7 +156,7 @@ const PROMO_HTML = `<!doctype html>
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 14px; text-align: center; padding: 24px;
   }
-  svg { width: 88px; height: 88px; filter: drop-shadow(0 10px 26px rgba(224,17,43,0.42)); }
+  svg { width: 84px; height: 84px; flex: none; filter: drop-shadow(0 10px 26px rgba(224,17,43,0.42)); }
   h1 { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
   p { font-size: 14px; color: #a1a8b8; line-height: 1.4; max-width: 320px; }
   .pill {
@@ -347,6 +350,69 @@ function findChromiumBin() {
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
+// Strip alpha channel from 32-bit RGBA PNG -> 24-bit opaque RGB PNG (required by Chrome Web Store).
+function toRgb24Png(buf) {
+  if (buf[25] === 2) return buf; // already 24-bit RGB
+  if (buf[25] !== 6 || buf[24] !== 8) return buf;
+  const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20);
+  const idat = [];
+  for (let off = 8; off < buf.length;) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString("ascii", off + 4, off + 8);
+    if (type === "IDAT") idat.push(buf.subarray(off + 8, off + 8 + len));
+    off += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const srcStride = 1 + w * 4;
+  const dstStride = 1 + w * 3;
+  // Unfilter RGBA scanlines first, then drop alpha byte per pixel
+  const unfilt = Buffer.alloc(h * w * 4);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * srcStride];
+    const rowOff = y * w * 4;
+    for (let i = 0; i < w * 4; i++) {
+      const x = raw[y * srcStride + 1 + i];
+      const a = i >= 4 ? unfilt[rowOff + i - 4] : 0;
+      const b = y > 0 ? unfilt[rowOff - w * 4 + i] : 0;
+      const c = y > 0 && i >= 4 ? unfilt[rowOff - w * 4 + i - 4] : 0;
+      unfilt[rowOff + i] = (f === 0 ? x : f === 1 ? x + a : f === 2 ? x + b : f === 3 ? x + ((a + b) >> 1) : x + paeth(a, b, c)) & 0xff;
+    }
+  }
+  const outRaw = Buffer.alloc(h * dstStride);
+  for (let y = 0; y < h; y++) {
+    outRaw[y * dstStride] = 0; // filter None
+    for (let x = 0; x < w; x++) {
+      const s = (y * w + x) * 4;
+      const d = y * dstStride + 1 + x * 3;
+      outRaw[d] = unfilt[s];
+      outRaw[d + 1] = unfilt[s + 1];
+      outRaw[d + 2] = unfilt[s + 2];
+    }
+  }
+  const CRC = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+  const crc32 = (b) => { let c = -1; for (const v of b) c = CRC[(c ^ v) & 0xff] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, "ascii");
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB (24-bit opaque)
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(outRaw, { level: 9 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 const PW = process.env.PLAYWRIGHT_CORE;
 if (PW && fs.existsSync(path.join(PW, "index.mjs"))) {
   const { webkit } = await import(pathToFileURL(path.join(PW, "index.mjs")).href);
@@ -355,7 +421,8 @@ if (PW && fs.existsSync(path.join(PW, "index.mjs"))) {
     for (const a of ASSETS) {
       const p = await browser.newPage({ viewport: { width: a.width, height: a.height }, deviceScaleFactor: 1 });
       await p.setContent(a.html);
-      await p.screenshot({ path: path.join(outDir, a.file), omitBackground: false });
+      const buf = await p.screenshot({ omitBackground: false });
+      fs.writeFileSync(path.join(outDir, a.file), toRgb24Png(buf));
       await p.close();
       console.log(`docs/store/${a.file}`);
     }
@@ -369,23 +436,61 @@ if (PW && fs.existsSync(path.join(PW, "index.mjs"))) {
     process.exit(2);
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "remora-store-assets-"));
+  const port = 19222 + Math.floor(Math.random() * 500);
+  const proc = spawn(bin, [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    `--user-data-dir=${tmp}`,
+    `--remote-debugging-port=${port}`,
+    "about:blank",
+  ], { stdio: "ignore" });
   try {
+    let pageWs = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+        if (page) { pageWs = page.webSocketDebuggerUrl; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (!pageWs) throw new Error("Timed out connecting to headless Chromium CDP.");
+    const ws = new WebSocket(pageWs);
+    await new Promise((res, rej) => { ws.once("open", res); ws.once("error", rej); });
+    let seq = 1;
+    const pending = new Map();
+    ws.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      if (m.id && pending.has(m.id)) {
+        const { res, rej } = pending.get(m.id);
+        pending.delete(m.id);
+        m.error ? rej(new Error(m.error.message)) : res(m.result);
+      }
+    });
+    const cdp = (method, params = {}) => new Promise((res, rej) => {
+      const id = seq++;
+      pending.set(id, { res, rej });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    await cdp("Page.enable");
+    const { frameTree } = await cdp("Page.getFrameTree");
+    const frameId = frameTree.frame.id;
     for (const a of ASSETS) {
-      const htmlPath = path.join(tmp, a.file.replace(/\.png$/, ".html"));
-      const outPath = path.join(outDir, a.file);
-      fs.writeFileSync(htmlPath, a.html, "utf8");
-      execFileSync(bin, [
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=1",
-        `--window-size=${a.width},${a.height}`,
-        `--screenshot=${outPath}`,
-        pathToFileURL(htmlPath).href,
-      ], { stdio: "ignore" });
+      await cdp("Emulation.setDeviceMetricsOverride", {
+        width: a.width, height: a.height, deviceScaleFactor: 1, mobile: false,
+      });
+      await cdp("Page.setDocumentContent", { frameId, html: a.html });
+      await new Promise((r) => setTimeout(r, 120));
+      const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(outDir, a.file), toRgb24Png(Buffer.from(data, "base64")));
       console.log(`docs/store/${a.file}`);
     }
+    ws.close();
   } finally {
+    try { proc.kill(); } catch {}
+    await new Promise((r) => setTimeout(r, 200));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
