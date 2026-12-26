@@ -32,6 +32,19 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(path.dirname(SELF), "pa
 // Settings come from REMORA_*; the old OPERA_BRIDGE_* names (before the rename) still work.
 const env = (name) => process.env[`REMORA_${name}`] || process.env[`OPERA_BRIDGE_${name}`];
 const SERVER_VERSION = env("VERSION") || PKG_VERSION;
+function detectInstallKind() {
+  if (fs.existsSync(path.join(REPO_ROOT, ".git"))) return "git";
+  const norm = REPO_ROOT.replace(/\\/g, "/").toLowerCase();
+  if (norm.includes("/_npx/") || norm.includes("/.npm/_npx/")) return "npx";
+  if (norm.includes("/node_modules/")) return "npm";
+  return "local";
+}
+const INSTALL_KIND = env("INSTALL_KIND") || detectInstallKind();
+function connectorUpdateCommand() {
+  if (INSTALL_KIND === "npx") return "npx -y remora-mcp@latest";
+  if (INSTALL_KIND === "npm") return "npm install -g remora-mcp@latest";
+  return `node "${UPDATE_SCRIPT}"`;
+}
 const isSemver = (v) => /^v?\d+(?:\.\d+)+/i.test(String(v || "").trim());
 const cmpVer = (a, b) => {
   const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -194,11 +207,11 @@ class Bridge {
   // "Get token" from an extension that isn't approved yet: code -> { origin, browser, sock, at, timer }
   pairRequests = new Map();
 
-  // Optional non-blocking release check for the local connector (only when REMORA_UPDATE_REPO is set
-  // and REMORA_NO_UPDATE_CHECK is unset). Cached for 12 h in ~/.remora/update-check.json; never blocks tools.
+  // Non-blocking release check for the local connector (defaults to XoreDev/Remora unless
+  // REMORA_NO_UPDATE_CHECK=1). Cached for 12 h in ~/.remora/update-check.json; never blocks tools.
   #refreshLatestRelease() {
     if (this.latestRelease || env("NO_UPDATE_CHECK")) return;
-    const repo = env("UPDATE_REPO");
+    const repo = env("UPDATE_REPO") ?? "XoreDev/Remora";
     if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
     const cacheFile = path.join(DIR, "update-check.json");
     try {
@@ -413,7 +426,7 @@ class Bridge {
           sock.gen = ++this.extGen;
           sock.browserKey = browserKey;
           const info = {
-            version: msg.version, browser: msg.browser || "chromium", label, drivers: msg.drivers || ["cdp", "dom"],
+            version: msg.version, storeInstall: msg.storeInstall !== false, browser: msg.browser || "chromium", label, drivers: msg.drivers || ["cdp", "dom"],
             userAgent: msg.userAgent, connectedAt: new Date().toISOString(),
             pendingUpdate: msg.pendingUpdate || null, justUpdated: msg.justUpdated || null,
           };
@@ -666,6 +679,9 @@ class Bridge {
     const extVer = this.ext && isSemver(this.extInfo?.version) ? this.extInfo.version : null;
     const pending = this.ext && isSemver(this.extInfo?.pendingUpdate) ? this.extInfo.pendingUpdate : null;
     const latest = isSemver(this.latestRelease) ? this.latestRelease : null;
+    const isStore = this.extInfo?.storeInstall !== false;
+    const updateCmd = connectorUpdateCommand();
+    const restartHint = INSTALL_KIND === "npx" || INSTALL_KIND === "npm" ? " and reconnect MCP / restart the AI app" : "";
     if (!isSemver(SERVER_VERSION)) return null;
     if (pending && (!extVer || cmpVer(pending, extVer) > 0)) {
       return {
@@ -673,8 +689,8 @@ class Bridge {
         availableVersion: pending,
         extensionVersion: extVer,
         bridgeVersion: SERVER_VERSION,
-        command: `node "${UPDATE_SCRIPT}"`,
-        notice: `Remora v${pending} is downloaded and ready to install (extension is v${extVer || "unknown"}, local connector is v${SERVER_VERSION}). Ask the user if they would like you to apply the update now (run: node "${UPDATE_SCRIPT}").`,
+        command: updateCmd,
+        notice: `Remora v${pending} is downloaded and ready to install (extension is v${extVer || "unknown"}, local connector is v${SERVER_VERSION}). Ask the user if they would like you to apply the update now (run: ${updateCmd}${restartHint}).`,
       };
     }
     if (extVer && cmpVer(extVer, SERVER_VERSION) > 0) {
@@ -683,16 +699,29 @@ class Bridge {
         availableVersion: extVer,
         extensionVersion: extVer,
         bridgeVersion: SERVER_VERSION,
-        command: `node "${UPDATE_SCRIPT}"`,
-        notice: `The Remora browser extension updated to v${extVer}, while your local connector is still v${SERVER_VERSION}. Ask the user if they would like you to update the local connector now (run: node "${UPDATE_SCRIPT}").`,
+        command: updateCmd,
+        notice: `The Remora browser extension updated to v${extVer}, while your local connector is still v${SERVER_VERSION}. Ask the user if they would like you to update the local connector now (run: ${updateCmd}${restartHint}).`,
       };
     }
     if (extVer && cmpVer(SERVER_VERSION, extVer) > 0) {
+      if (!isStore) {
+        const reloadCmd = `node "${SELF}" --reload-extension`;
+        return {
+          kind: "extension_outdated",
+          availableVersion: SERVER_VERSION,
+          extensionVersion: extVer,
+          bridgeVersion: SERVER_VERSION,
+          storeInstall: false,
+          command: reloadCmd,
+          notice: `Your local Remora connector is v${SERVER_VERSION}, while the manually loaded browser extension is still v${extVer}. Make sure the extension folder is updated, then reload it (run: ${reloadCmd}).`,
+        };
+      }
       return {
         kind: "extension_outdated",
         availableVersion: SERVER_VERSION,
         extensionVersion: extVer,
         bridgeVersion: SERVER_VERSION,
+        storeInstall: true,
         command: `node "${UPDATE_SCRIPT}" --apply-extension`,
         notice: `Your local Remora connector is v${SERVER_VERSION}, while the browser extension is still v${extVer}. Ask the user if they would like you to check for and apply the extension update (run: node "${UPDATE_SCRIPT}" --apply-extension).`,
       };
@@ -704,8 +733,8 @@ class Bridge {
         availableVersion: latest,
         extensionVersion: extVer,
         bridgeVersion: SERVER_VERSION,
-        command: `node "${UPDATE_SCRIPT}"`,
-        notice: `Remora v${latest} is available (currently v${maxLocal}). Ask the user if they would like you to update Remora now (run: node "${UPDATE_SCRIPT}").`,
+        command: updateCmd,
+        notice: `Remora v${latest} is available (currently v${maxLocal}). Ask the user if they would like you to update Remora now (run: ${updateCmd}${restartHint}).`,
       };
     }
     return null;

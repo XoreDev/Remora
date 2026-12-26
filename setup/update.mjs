@@ -56,7 +56,12 @@ function run(cmd, argv, cwd = ROOT) {
 }
 
 function gitInfo() {
-  if (!fs.existsSync(path.join(ROOT, ".git"))) return { mode: "local", remote: null, dirty: false };
+  if (!fs.existsSync(path.join(ROOT, ".git"))) {
+    const norm = ROOT.replace(/\\/g, "/").toLowerCase();
+    if (norm.includes("/_npx/") || norm.includes("/.npm/_npx/")) return { mode: "npx", remote: null, dirty: false };
+    if (norm.includes("/node_modules/")) return { mode: "npm", remote: null, dirty: false };
+    return { mode: "local", remote: null, dirty: false };
+  }
   let remote = null, dirty = false;
   try {
     const remotes = run("git", ["remote"]).split(/\r?\n/).filter(Boolean);
@@ -101,9 +106,11 @@ async function applyZipUpdate(source) {
     if (!fs.existsSync(path.join(srcRoot, "server", "package.json"))) {
       throw new Error("Archive does not look like a Remora release (missing server/package.json).");
     }
-    for (const rel of ["server", "setup", "build", "docs", "README.md", "SETUP.md", "PRIVACY.md"]) {
+    let extensionCopied = false;
+    for (const rel of ["extension", "server", "setup", "build", "docs", "README.md", "SETUP.md", "CHANGELOG.md", "PRIVACY.md"]) {
       const from = path.join(srcRoot, rel);
       if (!fs.existsSync(from)) continue;
+      if (rel === "extension") extensionCopied = true;
       fs.cpSync(from, path.join(ROOT, rel), {
         recursive: true,
         force: true,
@@ -111,7 +118,7 @@ async function applyZipUpdate(source) {
       });
     }
     const installer = installDeps();
-    return { updatedFrom: source, installer };
+    return { updatedFrom: source, installer, extensionCopied };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -167,9 +174,20 @@ if (EXT_ONLY) {
   process.exit(0);
 }
 
-// 1. Update local connector code (explicit --from zip/URL, git remote, or REMORA_UPDATE_REPO)
+// 1. Update local connector code (explicit --from zip/URL, git remote, npm/npx guidance, or GitHub release zip)
+let extensionFilesUpdated = false;
 if (FROM) {
-  actions.push({ step: "connector_zip", ...(await applyZipUpdate(FROM)) });
+  const res = await applyZipUpdate(FROM);
+  extensionFilesUpdated = !!res.extensionCopied;
+  actions.push({ step: "connector_zip", ...res });
+} else if (git.mode === "npx" || git.mode === "npm") {
+  const cmd = git.mode === "npx" ? "npx -y remora-mcp@latest" : "npm install -g remora-mcp@latest";
+  actions.push({
+    step: "connector_npm",
+    mode: git.mode,
+    command: cmd,
+    detail: `Installed via ${git.mode}. Run "${cmd}" and restart your AI app to update the local connector.`,
+  });
 } else if (git.mode === "git") {
   if (git.dirty) {
     console.log(JSON.stringify({
@@ -180,13 +198,20 @@ if (FROM) {
     process.exit(1);
   }
   const beforePkg = fs.readFileSync(path.join(SERVER_DIR, "package.json"), "utf8");
+  const beforeExt = fs.existsSync(path.join(ROOT, "extension", "manifest.json"))
+    ? fs.readFileSync(path.join(ROOT, "extension", "manifest.json"), "utf8") : "";
   run("git", ["pull", "--ff-only"]);
   const afterPkg = fs.readFileSync(path.join(SERVER_DIR, "package.json"), "utf8");
+  const afterExt = fs.existsSync(path.join(ROOT, "extension", "manifest.json"))
+    ? fs.readFileSync(path.join(ROOT, "extension", "manifest.json"), "utf8") : "";
+  extensionFilesUpdated = beforeExt !== afterExt;
   const installedWith = beforePkg !== afterPkg ? installDeps() : null;
-  actions.push({ step: "git_pull", installedWith });
+  actions.push({ step: "git_pull", installedWith, extensionFilesUpdated });
 } else if (process.env.REMORA_UPDATE_REPO || git.mode === "local") {
   const url = await resolveGitHubZip(process.env.REMORA_UPDATE_REPO || "XoreDev/Remora");
-  actions.push({ step: "connector_github_release", ...(await applyZipUpdate(url)) });
+  const res = await applyZipUpdate(url);
+  extensionFilesUpdated = !!res.extensionCopied;
+  actions.push({ step: "connector_github_release", ...res });
 } else {
   actions.push({
     step: "connector_skipped",
@@ -209,12 +234,15 @@ if (status?.hub?.alwaysOn) {
   });
 }
 
-// 3. Apply staged Chrome Web Store update if one is waiting
+// 3. Apply staged Chrome Web Store update if one is waiting, or reload a manual unpacked extension after file updates
 if (status?.extensionConnected) {
   const chk = await callHub("__check_update");
   if (chk.ok && (chk.result.pendingUpdate || chk.result.status === "update_available")) {
     const app = await callHub("__apply_update");
     actions.push({ step: "apply_extension", ...(app.ok ? app.result : { error: app.error || app.reason }) });
+  } else if (chk.ok && chk.result.status === "manual_install" && extensionFilesUpdated) {
+    const rel = await callHub("__reload");
+    actions.push({ step: "reload_manual_extension", ...(rel.ok ? { result: rel.result } : { error: rel.error || rel.reason }) });
   } else if (chk.ok) {
     actions.push({ step: "check_extension", ...chk.result });
   }

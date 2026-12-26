@@ -70,6 +70,7 @@ const savePause = () => api.storage.session?.set({ pause }).catch(() => {});
 // Extension/connector update state: driven natively by Chrome Web Store lifecycle (onUpdateAvailable,
 // onInstalled) plus the bridge's version from welcome. No external network calls from the extension.
 const EXT_VERSION = api.runtime.getManifest().version;
+const IS_STORE_INSTALL = Boolean(api.runtime.getManifest().update_url);
 let pendingUpdate = null; // version string staged by Chrome Web Store waiting to apply on reload
 let justUpdated = null; // { from, to, at } after Chrome auto-updates the extension
 let bridgeVersion = null; // reported by local bridge in welcome
@@ -89,7 +90,7 @@ const updateLoaded = Promise.all([
   if (l?.justUpdated && l.justUpdated.to === EXT_VERSION) justUpdated = l.justUpdated;
   else if (l?.justUpdated) api.storage.local.remove("justUpdated").catch(() => {});
 });
-const updatePayload = () => ({ version: EXT_VERSION, bridgeVersion, pendingUpdate, justUpdated });
+const updatePayload = () => ({ version: EXT_VERSION, storeInstall: IS_STORE_INSTALL, bridgeVersion, pendingUpdate, justUpdated });
 const pushPopupState = () => api.runtime.sendMessage({
   type: "state",
   state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), autopilot: autopilotSummary, ...updatePayload() },
@@ -250,7 +251,7 @@ async function connect({ manual = false } = {}) {
   sock.onopen = () => {
     sock.send(JSON.stringify({
       type: "hello", role: "extension", token,
-      version: EXT_VERSION, userAgent: navigator.userAgent,
+      version: EXT_VERSION, storeInstall: IS_STORE_INSTALL, userAgent: navigator.userAgent,
       browser: BROWSER, drivers: HAS_DEBUGGER ? ["cdp", "dom"] : ["dom"],
       ...(pendingUpdate ? { pendingUpdate } : {}),
       ...(justUpdated ? { justUpdated } : {}),
@@ -473,6 +474,11 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (pendingUpdate) {
       setTimeout(() => api.runtime.reload(), 120);
       sendResponse({ reloading: true, version: pendingUpdate });
+      return false;
+    }
+    if (!IS_STORE_INSTALL) {
+      setTimeout(() => api.runtime.reload(), 120);
+      sendResponse({ reloading: true, manual: true });
       return false;
     }
     handlers.__check_update().then((r) => {
@@ -1759,8 +1765,11 @@ const handlers = {
     return "extension reloading";
   },
   async __check_update() {
+    if (!IS_STORE_INSTALL) {
+      return { status: "manual_install", currentVersion: EXT_VERSION, pendingUpdate, storeInstall: false };
+    }
     if (typeof api.runtime.requestUpdateCheck !== "function") {
-      return { status: "unsupported", currentVersion: EXT_VERSION, pendingUpdate };
+      return { status: "unsupported", currentVersion: EXT_VERSION, pendingUpdate, storeInstall: true };
     }
     const r = await new Promise((resolve) => {
       try {
@@ -1776,7 +1785,7 @@ const handlers = {
       sendPauseState();
       pushPopupState();
     }
-    return { status: r.status, version: r.version || pendingUpdate, currentVersion: EXT_VERSION, pendingUpdate };
+    return { status: r.status, version: r.version || pendingUpdate, currentVersion: EXT_VERSION, pendingUpdate, storeInstall: true };
   },
   async __apply_update() {
     setTimeout(() => api.runtime.reload(), 200);

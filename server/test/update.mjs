@@ -27,7 +27,7 @@ function check(name, ok, info = "") {
 
 const baseEnv = { ...process.env, REMORA_DIR: DIR, REMORA_PORT: String(PORT), REMORA_NO_UPDATE_CHECK: "1" };
 
-function connectMockExt({ version, pendingUpdate = null, onMethod = () => "ok" }) {
+function connectMockExt({ version, pendingUpdate = null, storeInstall = true, onMethod = () => "ok" }) {
   const token = fs.readFileSync(path.join(DIR, "token"), "utf8").trim();
   return new Promise((resolve, reject) => {
     const sock = new WebSocket(`ws://127.0.0.1:${PORT}`);
@@ -35,7 +35,7 @@ function connectMockExt({ version, pendingUpdate = null, onMethod = () => "ok" }
     const t = setTimeout(() => reject(new Error("mock extension welcome timeout")), 5000);
     sock.on("open", () => {
       sock.send(JSON.stringify({
-        type: "hello", role: "extension", token, version, browser: "chromium", drivers: ["cdp", "dom"],
+        type: "hello", role: "extension", token, version, storeInstall, browser: "chromium", drivers: ["cdp", "dom"],
         ...(pendingUpdate ? { pendingUpdate } : {}),
       }));
     });
@@ -126,19 +126,53 @@ try {
   check("notice clears immediately on both hub and relay once synced",
     !hubTabsClean.includes("[Remora Update]") && !relayTabsClean.includes("[Remora Update]"));
 
-  // 6. Connector ahead of extension (bridge 0.6.0 vs ext 0.5.0)
+  // 6. Connector ahead of store extension (bridge 0.6.0 vs ext 0.5.0)
   extSock.close();
   await relayClient.close();
   await hubClient.close();
   relayClient = null;
   hubClient = new Client({ name: "update-hub-newer", version: "0" });
   await hubClient.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...baseEnv, REMORA_VERSION: "0.6.0" }, stderr: "pipe" }));
-  ext = await connectMockExt({ version: "0.5.0", onMethod: () => "1 tab\n*1 Example | https://example.com" });
+  ext = await connectMockExt({ version: "0.5.0", storeInstall: true, onMethod: () => "1 tab\n*1 Example | https://example.com" });
   extSock = ext.sock;
   const hubTabsExtOld = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
-  check("connector ahead of extension triggers extension_outdated notice",
-    hubTabsExtOld.includes("[Remora Update]") && hubTabsExtOld.includes("v0.6.0") && hubTabsExtOld.includes("v0.5.0"),
+  check("connector ahead of store extension triggers --apply-extension notice",
+    hubTabsExtOld.includes("[Remora Update]") && hubTabsExtOld.includes("--apply-extension") && hubTabsExtOld.includes("v0.6.0") && hubTabsExtOld.includes("v0.5.0"),
     hubTabsExtOld);
+
+  // 7. Connector ahead of manual/unpacked extension (storeInstall: false) -> --reload-extension instead of --apply-extension
+  extSock.close();
+  await new Promise((r) => setTimeout(r, 80));
+  ext = await connectMockExt({ version: "0.5.0", storeInstall: false, onMethod: () => "1 tab\n*1 Example | https://example.com" });
+  extSock = ext.sock;
+  const hubTabsManualOld = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
+  check("connector ahead of manual/unpacked extension suggests --reload-extension",
+    hubTabsManualOld.includes("[Remora Update]") && hubTabsManualOld.includes("--reload-extension") && !hubTabsManualOld.includes("--apply-extension"),
+    hubTabsManualOld);
+
+  // 8. npx install behind extension -> suggests npx -y remora-mcp@latest instead of setup/update.mjs
+  extSock.close();
+  await hubClient.close();
+  hubClient = new Client({ name: "update-hub-npx", version: "0" });
+  await hubClient.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...baseEnv, REMORA_VERSION: "0.5.0", REMORA_INSTALL_KIND: "npx" }, stderr: "pipe" }));
+  ext = await connectMockExt({ version: "0.6.0", storeInstall: true, onMethod: () => "1 tab\n*1 Example | https://example.com" });
+  extSock = ext.sock;
+  const hubTabsNpx = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
+  check("npx connector outdated suggests npx -y remora-mcp@latest",
+    hubTabsNpx.includes("[Remora Update]") && hubTabsNpx.includes("npx -y remora-mcp@latest") && !hubTabsNpx.includes("update.mjs"),
+    hubTabsNpx);
+
+  // 9. Matching versions with newer GitHub release available -> release_available notice
+  extSock.close();
+  await hubClient.close();
+  hubClient = new Client({ name: "update-hub-release", version: "0" });
+  await hubClient.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...baseEnv, REMORA_VERSION: "0.5.0", REMORA_LATEST_VERSION: "1.1.0" }, stderr: "pipe" }));
+  ext = await connectMockExt({ version: "0.5.0", storeInstall: false, onMethod: () => "1 tab\n*1 Example | https://example.com" });
+  extSock = ext.sock;
+  const hubTabsRel = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
+  check("matching local versions with newer release triggers release_available notice",
+    hubTabsRel.includes("[Remora Update]") && hubTabsRel.includes("v1.1.0") && hubTabsRel.includes("v0.5.0"),
+    hubTabsRel);
 } catch (e) {
   failures++;
   console.log("FAIL  exception:", e.stack || e.message);

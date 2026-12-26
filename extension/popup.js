@@ -91,9 +91,11 @@ function renderUpdate(s) {
   const extV = s.version || "";
   const bridgeV = s.bridgeVersion || "";
   const pending = s.pendingUpdate || "";
+  const isStore = s.storeInstall !== false;
   if (pending && cmpVer(pending, extV) > 0) {
     box.hidden = false;
     btn.hidden = false;
+    btn.textContent = "Apply update & reload";
     note.textContent = `Remora v${pending} is ready to install (currently v${extV}). Reload to apply, then ask your AI to update the local connector if needed.`;
   } else if (extV && bridgeV && cmpVer(extV, bridgeV) > 0) {
     box.hidden = false;
@@ -102,8 +104,13 @@ function renderUpdate(s) {
   } else if (extV && bridgeV && cmpVer(bridgeV, extV) > 0) {
     box.hidden = false;
     btn.hidden = false;
-    btn.textContent = "Check for extension update";
-    note.textContent = `Local connector is v${bridgeV}, while this extension is v${extV}.`;
+    if (isStore) {
+      btn.textContent = "Check for extension update";
+      note.textContent = `Local connector is v${bridgeV}, while this extension is v${extV}.`;
+    } else {
+      btn.textContent = "Reload extension";
+      note.textContent = `Local connector is v${bridgeV}, while this manual extension is v${extV}. Update your Remora folder (or ask your AI), then click Reload.`;
+    }
   } else {
     box.hidden = true;
   }
@@ -113,13 +120,14 @@ $("updateApply")?.addEventListener("click", async () => {
   btn.disabled = true;
   const r = await api.runtime.sendMessage({ type: "applyUpdate" }).catch((e) => ({ error: e.message }));
   if (r?.reloading) {
-    $("updateNote").textContent = "Applying update and reloading Remora…";
+    $("updateNote").textContent = r.manual ? "Reloading Remora..." : "Applying update and reloading Remora...";
     return;
   }
   btn.disabled = false;
   if (r?.error) $("updateNote").textContent = r.error;
-  else if (r?.status === "no_update") $("updateNote").textContent = "No newer store build found yet — Chrome checks automatically in the background.";
-  else if (r?.status === "throttled") $("updateNote").textContent = "Chrome throttled update checks; it will apply automatically soon.";
+  else if (r?.status === "manual_install") $("updateNote").textContent = "Manual/unpacked install detected. Update your Remora folder (or ask your AI), then click Reload.";
+  else if (r?.status === "no_update") $("updateNote").textContent = "No newer store build found yet. Your browser checks automatically in the background.";
+  else if (r?.status === "throttled") $("updateNote").textContent = "Your browser rate-limited manual update checks; it will apply automatically soon.";
 });
 
 function renderAutopilot(s) {
