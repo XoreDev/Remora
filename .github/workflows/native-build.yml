@@ -2,7 +2,7 @@ name: Remora Native (Rust N-API)
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
     paths:
       - "native/**"
       - ".github/workflows/native-build.yml"
