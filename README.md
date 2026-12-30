@@ -10,7 +10,7 @@ Like a remora riding with a shark, Remora lets your AI assistant work inside the
 MCP client ──stdio──▶ npx remora-mcp (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-> **Latest: v1.1.1:** One-command `npx -y remora-mcp init`, smarter cross-install auto-update detection (Store, `npx`, zip, and manual installs), Prompt Injection Guard & Domain Blocklist, parallel multi-tab `extract(urls[])`, DevTools QA (`perf`, `a11y`, `emulate`), 0-token Workflow Recorder, full-page & pixel-diff screenshots, authenticated PDFs, Downloads watcher, Audio v2 + local GPU STT, and unified macOS Safari `Remora.app`. See the full [CHANGELOG.md](CHANGELOG.md).
+> **Latest: v2.0.0 (JS + Rust Hybrid):** Optional `napi-rs` Rust native engine (zero-model `15 ms` local OS OCR, SIMD WebP + `diff:"crop"` up to -95% vision tokens, opt-in Native OS fallback for `chrome://` & Chrome Web Store with Yes/No AI button prompts, zero-`ffmpeg` audio decoding, Rust PDF with `pageRange`, 0-CPU download watcher) + Token Engine v2 (`core` profile -48% session tokens, dialog-first focus isolation, anonymous icon collapsing, auto-diff, spill-to-disk) + faster adaptive action settle. Zero new Chrome Web Store permissions. See the full [CHANGELOG.md](CHANGELOG.md).
 
 ## What You Can Use Remora For
 
@@ -75,7 +75,7 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
    cd Remora/server
    npm install
    ```
-   *(Or download `remora-1.1.1.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
+   *(Or download `remora-2.0.0.zip` from [Releases](https://github.com/XoreDev/Remora/releases) and extract it.)*
 2. **Load the extension in your browser:**
    - **Chrome / Opera GX / Brave / Edge / Vivaldi / Arc:** open `chrome://extensions` (or `opera://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `Remora/extension` folder. Pin **Remora** to your toolbar.
    - **Firefox / Safari:** see the full step-by-step guide in [docs/manual-setup.md](docs/manual-setup.md).
@@ -99,8 +99,8 @@ Prefer to install unpacked from source (or use Firefox / Safari)?
 Remora is built from the ground up for **interactive human + AI collaboration inside the browser you already use**:
 
 - **Your real browser & sessions:** Works directly inside Chrome, Opera GX, Brave, Edge, Vivaldi, Arc, Firefox, and macOS Safari (`Remora.app`), reusing the logins, tabs, extensions, and local files you already have open.
-- **Fast & light on tokens:** Compact `[N]` refs with landmark nav folding, automatic DOM change diffs after every action (no extra verification screenshots), 1-turn `batch`, parallel multi-tab `extract(urls[])`, value-free Site Memory, and **Record-Me-Once → 0-token workflows**.
-- **Safety & human control built in:** Localhost-only `127.0.0.1` pairing with 6-digit approval, instant Pause (`Alt+Shift+P`), timed read-only 1-tab Share, `ask_user` in-tab handoff banner, Sensitive Action Shield, **Prompt Injection Guard**, **Domain Blocklist**, automatic password/OTP/card redaction, and a Value-Free Activity Log.
+- **Fast & light on tokens:** Compact `[N]` refs with landmark nav folding, dialog-first modal isolation, anonymous icon-button collapsing, server-side `diff:"auto"`, spill-to-disk for huge payloads, `REMORA_TOOLSET=core` (-48% session tokens), SIMD WebP `screenshot({ diff:"crop" })` (-95% vision tokens on localized UI changes), `screenshot({ ocr:true })` (~15 ms zero-model local OCR), 1-turn `batch`, parallel multi-tab `extract(urls[])`, Site Memory, and **Record-Me-Once -> 0-token workflows**.
+- **Safety & human control built in:** Localhost-only `127.0.0.1` pairing with 6-digit approval, instant Pause (`Alt+Shift+P`), timed read-only 1-tab Share, `ask_user` in-tab handoff banner, Sensitive Action Shield, **Prompt Injection Guard**, **Domain Blocklist**, opt-in **Native OS Fallback** (off by default, interactive Yes/No prompt on blocked pages, browser-window scoped, password managers hard-blocked), automatic password/OTP/card redaction, and a Value-Free Activity Log.
 - **Audio, Documents & DevTools included:** Instant captions + `<300 ms` voice-note capture with local NVIDIA CUDA / Apple Silicon Metal (`mlx-whisper`) transcription, `devtools` Core Web Vitals / WCAG accessibility audit / device & dark-mode emulation, full-page & pixel-diff screenshots, authenticated PDF extraction, and local Downloads tracking.
 - **Works with any AI or terminal:** Install in one command via `npx -y remora-mcp` for Claude Code, Claude Desktop, Cursor, Antigravity, Codex, Windsurf, or drive it directly from the `remora` CLI.
 

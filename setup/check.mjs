@@ -143,6 +143,7 @@ async function run() {
     chosenDriver: rd.input.chosen,
     tabGroups: rd.tabGroups ? "yes: tabs Remora opens go in a Remora group" : "no: this browser has no tab groups; tabs open ungrouped",
     dialogs: rd.dialogs === "debugger" ? "real dialogs, answered through the debugger" : "answered by a page hook while an action runs",
+    native: st.native?.available ? `loaded (${st.native.source})` : `off (${st.native?.reason || "pure-JS fallback"})`,
   };
   const notes = [];
   if (rd.input.chosen === "cdp" && !rd.input.drivers.includes("cdp")) notes.push("the popup's Input setting is Trusted (debugger), which this browser doesn't have: set it to Automatic");

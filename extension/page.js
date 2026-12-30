@@ -163,12 +163,45 @@ export function snapshotPage(opts) {
   const inter = new Set();
   const nodes = [];
   const wantAll = filter === "all";
+
+  // Dialog-First Focus Isolation (v2.0): when an open visible modal dialog with interactive controls is
+  // on screen in viewport text mode, emit ONLY the active modal's elements + 1 compact background summary
+  // line instead of dumping 60-100 dimmed background buttons before the dialog's 2 buttons.
+  let activeDialog = null;
+  let dialogBgCount = 0;
+  if (mode === "text" && scope === "viewport" && !query && within == null) {
+    const dlgCandidates = [];
+    const findTopDialogs = (root) => {
+      if (!root) return;
+      if (root.nodeType === 1) {
+        if (root.matches('dialog[open],[role=dialog],[role=alertdialog]') && visible(root) && inView(root)) {
+          dlgCandidates.push(root);
+        }
+        if (root.shadowRoot) findTopDialogs(root.shadowRoot);
+      }
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) findTopDialogs(c);
+    };
+    findTopDialogs(document.body || document.documentElement);
+    // Pick the deepest / last-mounted visible modal dialog that actually holds interactive controls.
+    for (let i = dlgCandidates.length - 1; i >= 0; i--) {
+      const cand = dlgCandidates[i];
+      const r = cand.getBoundingClientRect();
+      // Ignore full-page app wrappers masquerading as role=dialog (require >=1 interactive child & not full-document shell).
+      if (r.width >= vw * 0.98 && r.height >= vh * 0.98 && cand.tagName !== "DIALOG") continue;
+      if (cand.querySelector(INTERACTIVE)) { activeDialog = cand; break; }
+    }
+  }
+
   const visit = (root) => {
     if (!root) return;
     if (root.nodeType === 1) {
       const isInter = root.matches(INTERACTIVE);
-      if (isInter) { inter.add(root); nodes.push(root); }
-      else if (wantAll && root.matches(CONTENT)) nodes.push(root);
+      if (isInter) {
+        if (activeDialog && !activeDialog.contains(root)) { dialogBgCount++; }
+        else { inter.add(root); nodes.push(root); }
+      } else if (wantAll && root.matches(CONTENT)) {
+        if (!activeDialog || activeDialog.contains(root)) nodes.push(root);
+      }
       if (root.shadowRoot) visit(root.shadowRoot);
     }
     for (let c = root.firstElementChild; c; c = c.nextElementSibling) visit(c);
@@ -297,8 +330,36 @@ export function snapshotPage(opts) {
     rawEntries.push({ el, line, bare, role, name });
   }
 
+  // Anonymous Icon-Button Run Collapsing (v2.0): collapse >= 4 consecutive unlabeled buttons
+  // (`[101] button ""` / `[102] button "" (disabled)`) into 1 compact line while keeping every ref live.
+  const anonRun = [];
+  const flushAnon = () => {
+    if (!anonRun.length) return;
+    if (anonRun.length < 4) {
+      for (const a of anonRun) {
+        if (seenLines.has(a.line)) continue;
+        if (size + a.line.length > maxChars) { truncated = true; break; }
+        seenLines.add(a.line); lines.push(a.line); if (a.bare) bares[a.line] = a.bare; size += a.line.length + 1;
+      }
+    } else {
+      const firstId = anonRun[0].refId, lastId = anonRun[anonRun.length - 1].refId;
+      const dis = anonRun.filter((a) => a.disabled).length;
+      const summary = `[${firstId}..${lastId}] ${anonRun.length} unlabeled icon buttons${dis ? ` (${dis} disabled)` : ""} — use find or screenshot(annotate:true)`;
+      if (size + summary.length <= maxChars) { lines.push(summary); size += summary.length + 1; }
+      else truncated = true;
+    }
+    anonRun.length = 0;
+  };
   for (const item of rawEntries) {
     let { line, bare } = item;
+    if (mode === "text" && !q && item.el && item.role === "button" && !item.name && !bare) {
+      const refId = line.match(/^\[(\d+)\]/)?.[1];
+      if (refId) {
+        anonRun.push({ refId, line, bare, disabled: line.includes("(disabled)") });
+        continue;
+      }
+    }
+    flushAnon();
     // Duplicate-label spatial disambiguation (e.g. 5 identical "Add to cart" buttons in a product grid).
     if (mode === "text" && item.el && item.role === "button" && item.name && (dupNameCounts.get(item.name) || 0) >= 2) {
       const ctx = cardHeadingOf(item.el);
@@ -315,6 +376,7 @@ export function snapshotPage(opts) {
     if (bare) bares[line] = bare;
     size += line.length + 1;
   }
+  flushAnon();
 
   if (mode === "state") {
     // Visible text near the elements (toasts, errors, new list items) for change reports, including open Shadow DOM.
@@ -377,6 +439,7 @@ export function snapshotPage(opts) {
   }
   window.__remoraLastSnap = { lines, bares };
   const tail = [
+    activeDialog && dialogBgCount ? `[background: ${dialogBgCount} elements behind open dialog hidden; scope:"page" to show all]` : "",
     truncated ? "…truncated; narrow it with find" : "",
     moreMatches ? `+${moreMatches} more matches; use a more specific query` : "",
     outside ? `${outside} more interactive elements outside the viewport (scroll, or scope "page" to list all)` : "",
@@ -756,13 +819,24 @@ export function scrollRefIntoView(ref) {
 // Resolves once the DOM has been quiet for quietMs (or after maxMs), so change reports see the result.
 // Ignores high-frequency churning nodes (tickers, rAF redraws, animations) after 3 mutations so live apps
 // don't burn the entire maxMs ceiling on every single click or keystroke.
+// Adaptive settle (v2.0): fast-exits after 2 quiet animation frames (~34ms) when no DOM mutations occur
+// after an action, while still stretching up to maxMs (re-arming quietMs) during active SPA/React renders.
+// Ignores high-frequency churning nodes (tickers, rAF redraws, animations) after 3 mutations.
 export function settle(quietMs, maxMs) {
   return new Promise((resolve) => {
     const start = Date.now();
-    let timer, maxTimer;
+    let timer, maxTimer, sawReal = false, rafId = 0, finished = false;
     const hits = new WeakMap();
     const noisy = new WeakSet();
-    const done = () => { mo.disconnect(); clearTimeout(timer); clearTimeout(maxTimer); resolve(Date.now() - start); };
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      mo.disconnect();
+      clearTimeout(timer);
+      clearTimeout(maxTimer);
+      if (rafId) cancelAnimationFrame(rafId);
+      resolve(Date.now() - start);
+    };
     const mo = new MutationObserver((muts) => {
       let real = false;
       for (const m of muts) {
@@ -779,11 +853,21 @@ export function settle(quietMs, maxMs) {
         real = true;
       }
       if (real) {
+        sawReal = true;
         clearTimeout(timer);
         timer = setTimeout(done, quietMs);
       }
     });
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // Fast-path: if 2 consecutive animation frames pass with zero real mutations, settle immediately!
+    const fastCheck = () => {
+      rafId = requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(() => {
+          if (!sawReal) done();
+        });
+      });
+    };
+    if (typeof requestAnimationFrame === "function") fastCheck();
     timer = setTimeout(done, quietMs);
     maxTimer = setTimeout(done, maxMs);
   });

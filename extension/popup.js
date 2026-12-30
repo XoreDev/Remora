@@ -23,6 +23,7 @@ function render(s) {
   renderShare(s);
   renderUpdate(s);
   renderAutopilot(s);
+  if ($("nativeFallback") && "nativeFallback" in s) $("nativeFallback").checked = !!s.nativeFallback;
   // The header says what the agent can do right now: nothing while paused, one tab's reads while sharing.
   if (paused && s.status === "connected") { $("dot").className = "dot approval"; $("status").textContent = "Paused"; }
   else if (sharing && s.status === "connected") $("status").textContent = "Connected: one tab, read-only";
@@ -175,10 +176,11 @@ async function renderGrant() {
 }
 
 (async () => {
-  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect", "ghostHalo", "actionShield", "blockedDomains"]);
+  const c = await api.storage.local.get(["token", "port", "enabled", "driver", "autoConnect", "ghostHalo", "actionShield", "nativeFallback", "blockedDomains"]);
   $("autoConnect").checked = c.autoConnect !== false;
   $("ghostHalo").checked = c.ghostHalo !== false;
   $("actionShield").checked = !!c.actionShield;
+  if ($("nativeFallback")) $("nativeFallback").checked = !!c.nativeFallback;
   if ($("blockedDomains")) $("blockedDomains").value = Array.isArray(c.blockedDomains) ? c.blockedDomains.join(", ") : "";
   $("token").value = c.token || "";
   $("port").value = c.port || 17345;
@@ -228,6 +230,7 @@ $("grant").onclick = async () => {
 $("autoConnect").onchange = () => api.storage.local.set({ autoConnect: $("autoConnect").checked });
 $("ghostHalo").onchange = () => api.storage.local.set({ ghostHalo: $("ghostHalo").checked });
 $("actionShield").onchange = () => api.storage.local.set({ actionShield: $("actionShield").checked });
+if ($("nativeFallback")) $("nativeFallback").onchange = () => api.storage.local.set({ nativeFallback: $("nativeFallback").checked });
 $("groupTabs").onchange = () => api.storage.local.set({ groupTabs: $("groupTabs").checked });
 api.storage.local.get("groupTabs").then((c) => ($("groupTabs").checked = c.groupTabs !== false));
 // Browsers without tab groups (Safari, Firefox before 138): nothing to switch.

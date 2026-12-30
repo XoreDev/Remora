@@ -1,6 +1,6 @@
 # Remora privacy policy
 
-*Last updated: 24 December 2026*
+*Last updated: 30 December 2026*
 
 Remora is a browser extension and a small program (the "bridge") that runs on your own computer. Together they let
 an AI app that you choose and install (for example Claude Code, Claude Desktop, Codex or Cursor) read and use the
@@ -41,8 +41,14 @@ AI model provider) is covered by that app's own privacy policy, not this one. Di
 
 - In the browser (extension storage, on your computer): the pairing key, the port number, and your settings
   (connect automatically, input method, tab grouping, theme).
-- In the `.remora` folder in your home directory: the keys, the list of extensions you approved, and the bridge's
-  log file (connection events, no page content).
+- In the `.remora` folder in your home directory: the keys, the list of extensions you approved, optional local
+  config (`config.json`), temporary oversized-response spill files (`spill/`, private `0600` permissions, auto-deleted
+  after 2 hours), and the bridge's log file (connection events, no page content).
+- Optional **Native OS Fallback** (off by default; enabled only if you tick "Native OS fallback" in Settings or run
+  `remora init --native`): lets the local Rust native helper read and click browser-restricted pages (`chrome://`,
+  Chrome Web Store, browser-owned OS file dialogs) using your OS's built-in local OCR (`Windows.Media.Ocr` / Apple
+  Vision). It is strictly scoped to your browser window, hard-blocks password manager windows, obeys Pause
+  (`Alt+Shift+P`), and never sends anything over the network.
 - Only while you record a tab: its console messages (up to 500, 2,000 characters each) and network requests (up to
   300; response bodies only if you chose them, text only, up to 20 kB each and 1 MB in all). In Chromium browsers
   they're held by the extension; in Firefox and Safari, in that page's own memory. They're deleted when recording

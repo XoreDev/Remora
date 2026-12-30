@@ -1,0 +1,65 @@
+name: Remora Native (Rust N-API)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/**"
+      - ".github/workflows/native-build.yml"
+  pull_request:
+    paths:
+      - "native/**"
+  workflow_dispatch:
+
+jobs:
+  build-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: remora-native.win32-x64-msvc.node
+            lib: target/x86_64-pc-windows-msvc/release/remora_native.dll
+          - os: macos-14
+            target: aarch64-apple-darwin
+            artifact: remora-native.darwin-arm64.node
+            lib: target/aarch64-apple-darwin/release/libremora_native.dylib
+          - os: macos-14
+            target: x86_64-apple-darwin
+            artifact: remora-native.darwin-x64.node
+            lib: target/x86_64-apple-darwin/release/libremora_native.dylib
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: remora-native.linux-x64-gnu.node
+            lib: target/x86_64-unknown-linux-gnu/release/libremora_native.so
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Rust unit tests
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: native
+        run: cargo test --lib
+      - name: Build release cdylib
+        working-directory: native
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package .node addon
+        working-directory: native
+        shell: bash
+        run: |
+          cp "${{ matrix.lib }}" "${{ matrix.artifact }}"
+          ls -lh "${{ matrix.artifact }}"
+      - name: Smoke test Node N-API load
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: server
+        run: node -e "import('./native.mjs').then(m => { const n = m.getNative(); console.log(n.status()); if (!n.available) process.exit(1); })"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: native/${{ matrix.artifact }}

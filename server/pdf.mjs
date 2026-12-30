@@ -7,6 +7,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { getNative } from "./native.mjs";
 
 function tryPdftotext(buf) {
   const tmp = path.join(os.tmpdir(), `remora-pdf-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.pdf`);
@@ -136,9 +137,33 @@ function parsePureNode(buf) {
   return { ok: true, pages, engine: "node-pdf", text };
 }
 
-export function extractPdfText(buf, maxChars = 12_000) {
+export function extractPdfText(buf, optsOrMax = 12_000) {
+  const opts = typeof optsOrMax === "object" && optsOrMax !== null
+    ? optsOrMax
+    : { maxChars: Number(optsOrMax) || 12_000 };
+  const maxChars = Number(opts.maxChars) || 12_000;
   if (!Buffer.isBuffer(buf) || buf.length < 8 || !buf.subarray(0, 8).toString("latin1").includes("%PDF")) {
     return { ok: false, error: "Not a valid PDF document." };
+  }
+  // 1. Try native Rust PDF extractor first (supports /ObjStm, ToUnicode, pageRange, scanned-PDF detection).
+  const nat = getNative();
+  if (nat.available && nat.capabilities?.pdf) {
+    try {
+      const nr = nat.binding.extractPdf(buf, { maxChars, ...(opts.pageRange ? { pageRange: String(opts.pageRange) } : {}) });
+      if (nr?.ok && (nr.text?.trim() || !tryPdftotext(buf))) {
+        return {
+          ok: true,
+          pages: nr.pages,
+          extractedPages: nr.extractedPages,
+          bytes: buf.length,
+          engine: nr.engine,
+          chars: nr.chars,
+          truncated: nr.truncated,
+          needsOcr: nr.needsOcr,
+          text: nr.text || "(PDF contains no extractable text — likely scanned images; take a screenshot with ocr:true to read it locally)",
+        };
+      }
+    } catch {}
   }
   const ext = tryPdftotext(buf);
   const res = ext || parsePureNode(buf);
@@ -152,6 +177,7 @@ export function extractPdfText(buf, maxChars = 12_000) {
     engine: res.engine,
     chars: full.length,
     truncated: full.length > maxChars,
-    text: clipped || "(PDF contains no extractable text — may be scanned images; take a screenshot to inspect)",
+    needsOcr: full.trim().length < 20,
+    text: clipped || "(PDF contains no extractable text — may be scanned images; pass ocr:true or take a screenshot to inspect)",
   };
 }

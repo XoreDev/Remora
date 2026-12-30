@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { getNative } from "./native.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.join(HERE, "stt_worker.py");
@@ -258,8 +259,25 @@ export function createAudioEngine({ dir, log = () => {} }) {
     const wavFile = opts.saveAudio ? path.join(audioDir, `clip-${id}.wav`) : path.join(os.tmpdir(), `remora-wav-${id}.wav`);
     fs.writeFileSync(inFile, rawBuf);
     try {
-      await runFfmpeg(["-y", "-loglevel", "error", "-i", inFile, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavFile]);
-      const stats = inspectWav(wavFile);
+      let stats = null;
+      let decodeEngine = "ffmpeg";
+      // Try pure-Rust symphonia + rubato decoder first (zero ffmpeg required for WAV/MP3/OGG/AAC/M4A/MKV!).
+      const nat = getNative();
+      const decodeFn = nat.binding?.decodeAudioToWav16K || nat.binding?.decodeAudioToWav16k;
+      if (nat.available && nat.capabilities?.audioDecode && decodeFn) {
+        try {
+          const dec = decodeFn(rawBuf, extForMime(capture.mime));
+          if (dec?.ok && dec.wavBytes?.length > 44) {
+            fs.writeFileSync(wavFile, dec.wavBytes);
+            stats = { durationSec: dec.durationSec, peakDb: dec.peakDb, rmsDb: dec.rmsDb };
+            decodeEngine = dec.engine || "rust-symphonia";
+          }
+        } catch {}
+      }
+      if (!stats) {
+        await runFfmpeg(["-y", "-loglevel", "error", "-i", inFile, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavFile]);
+        stats = inspectWav(wavFile);
+      }
       const durationSec = stats.durationSec || capture.durationSec || capture.duration || 0;
       const peakDb = capture.peakDb ?? stats.peakDb;
 
@@ -286,6 +304,7 @@ export function createAudioEngine({ dir, log = () => {} }) {
       return {
         ok: true,
         engine: capture.engine || "audio",
+        decodeEngine,
         source: capture.source || null,
         durationSec,
         peakDb,

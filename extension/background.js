@@ -17,17 +17,22 @@ import { createActivityLog } from "./bg/activity.js";
 import { classifyRisk, scanPromptInjection, normalizeBlockedDomains, isDomainBlocked } from "./bg/shield.js";
 
 const activity = createActivityLog(api);
-let uxPrefs = { ghostHalo: true, actionShield: false };
+let uxPrefs = { ghostHalo: true, actionShield: false, nativeFallback: false };
+let suppressNativeSync = false;
 let blockedDomains = [];
 const injectionArmedTabs = new Map(); // tabId -> { reason, url, at }
-const uxLoaded = api.storage.local.get(["ghostHalo", "actionShield", "blockedDomains"]).catch(() => ({})).then((c) => {
-  uxPrefs = { ghostHalo: c.ghostHalo !== false, actionShield: !!c.actionShield };
+const uxLoaded = api.storage.local.get(["ghostHalo", "actionShield", "nativeFallback", "blockedDomains"]).catch(() => ({})).then((c) => {
+  uxPrefs = { ghostHalo: c.ghostHalo !== false, actionShield: !!c.actionShield, nativeFallback: !!c.nativeFallback };
   blockedDomains = normalizeBlockedDomains(c.blockedDomains || []);
 });
 api.storage.onChanged.addListener((ch, area) => {
   if (area !== "local") return;
   if ("ghostHalo" in ch) uxPrefs.ghostHalo = ch.ghostHalo.newValue !== false;
   if ("actionShield" in ch) { uxPrefs.actionShield = !!ch.actionShield.newValue; sendPauseState(); }
+  if ("nativeFallback" in ch) {
+    uxPrefs.nativeFallback = !!ch.nativeFallback.newValue;
+    if (!suppressNativeSync) sendPauseState();
+  }
   if ("blockedDomains" in ch) blockedDomains = normalizeBlockedDomains(ch.blockedDomains.newValue || []);
 });
 function assertNotBlocked(url) {
@@ -93,7 +98,7 @@ const updateLoaded = Promise.all([
 const updatePayload = () => ({ version: EXT_VERSION, storeInstall: IS_STORE_INSTALL, bridgeVersion, pendingUpdate, justUpdated });
 const pushPopupState = () => api.runtime.sendMessage({
   type: "state",
-  state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), autopilot: autopilotSummary, ...updatePayload() },
+  state: { ...state, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), autopilot: autopilotSummary, nativeFallback: uxPrefs.nativeFallback, ...updatePayload() },
 }).catch(() => {});
 // The user's "Share only this tab" (see "share just this tab" below). In storage.local: a restart can't widen it.
 let share = null; // { tabId, origin, until, startedAt }
@@ -283,6 +288,17 @@ async function connect({ manual = false } = {}) {
     if (msg.type === "autopilot") {
       autopilotSummary = msg.summary || null;
       pushPopupState();
+      return;
+    }
+    if (msg.type === "config") {
+      if ("nativeFallback" in msg) {
+        uxPrefs.nativeFallback = !!msg.nativeFallback;
+        suppressNativeSync = true;
+        api.storage.local.set({ nativeFallback: uxPrefs.nativeFallback })
+          .catch(() => {})
+          .finally(() => setTimeout(() => { suppressNativeSync = false; }, 150));
+        pushPopupState();
+      }
       return;
     }
     if (msg.type === "pong" || msg.id == null || !msg.method) return;
@@ -637,7 +653,7 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
     const listener = (id, info) => id === tabId && info.status === "complete" && finish();
     const timer = setTimeout(finish, timeoutMs);
     api.tabs.onUpdated.addListener(listener);
-    api.tabs.get(tabId).then((t) => t.status === "complete" && !t.pendingUrl && setTimeout(finish, 300)).catch(finish);
+    api.tabs.get(tabId).then((t) => t.status === "complete" && !t.pendingUrl && setTimeout(finish, 60)).catch(finish);
   });
 }
 
@@ -1341,10 +1357,10 @@ async function changesAround(tab, changes, run, within, dialogsAfter) {
   try {
     result = await run();
     if (dialogs.has(tab.id)) return result + await dialogsAfter(); // the page is frozen until it's answered
-    await sleep(40);
+    await sleep(16);
     const t = await api.tabs.get(tab.id).catch(() => null);
     if (t && (t.status === "loading" || (!tab.frameId && before && t.url !== before.url))) await waitForLoad(tab.id, 15_000);
-    else await timeout(inject(at(tab), settle, [120, 700]), 2000).catch(() => {});
+    else await timeout(inject(at(tab), settle, [70, 550]), 1800).catch(() => {});
   } finally {
     api.tabs.onCreated.removeListener(onCreated);
   }
@@ -2833,7 +2849,7 @@ async function setPaused(on, reason = "") {
 }
 const shareInfo = () => share && { tabId: share.tabId, host: hostOf(share.origin), until: share.until };
 const sendPauseState = () => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({
-  type: "state", paused: pause.paused, share: shareInfo(), actionShield: uxPrefs.actionShield, pendingUpdate, justUpdated,
+  type: "state", paused: pause.paused, share: shareInfo(), actionShield: uxPrefs.actionShield, nativeFallback: uxPrefs.nativeFallback, pendingUpdate, justUpdated,
 }));
 self.remoraSetUpdate = (v) => { pendingUpdate = v || null; sendPauseState(); pushPopupState(); return pendingUpdate; };
 

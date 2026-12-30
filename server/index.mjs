@@ -23,6 +23,7 @@ import { createAudioEngine } from "./audio.mjs";
 import { createChatAutopilot } from "./chat-loop.mjs";
 import { createWorkflowEngine } from "./workflows.mjs";
 import { extractPdfText } from "./pdf.mjs";
+import { getNative } from "./native.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SELF), "..");
@@ -99,6 +100,16 @@ if (!env("DIR")) {
 }
 const PAIRED_FILE = path.join(DIR, "paired.json");
 const EXTENSION_ORIGIN = /^(chrome|opera|moz|safari-web)-extension:\/\/[^/]+$/;
+
+// MCP Toolset Profile resolved early so --daemon __status can read it safely.
+function resolveToolsetProfile() {
+  let prof = (env("TOOLSET") || "").toLowerCase();
+  if (!prof) {
+    try { prof = String(JSON.parse(fs.readFileSync(path.join(DIR, "config.json"), "utf8")).toolset || "").toLowerCase(); } catch {}
+  }
+  return prof === "core" || prof === "dev" ? prof : "full";
+}
+const TOOLSET_PROFILE = resolveToolsetProfile();
 
 const log = (...a) => console.error("[remora]", ...a);
 
@@ -454,6 +465,13 @@ class Bridge {
           if (was !== now) log(now ? `the user shares only tab ${now} (${msg.share.host}), read-only` : "sharing ended");
           info.share = msg.share || null;
           if ("actionShield" in msg) info.actionShield = !!msg.actionShield;
+          if ("nativeFallback" in msg) {
+            const nextVal = !!msg.nativeFallback;
+            if (info.nativeFallback !== undefined && info.nativeFallback !== nextVal) {
+              writeConfigKey("nativeFallback", nextVal);
+            }
+            info.nativeFallback = nextVal;
+          }
           if ("pendingUpdate" in msg) info.pendingUpdate = msg.pendingUpdate || null;
           if ("justUpdated" in msg) info.justUpdated = msg.justUpdated || null;
         }
@@ -632,6 +650,16 @@ class Bridge {
     }
   }
 
+  broadcastConfig(patch) {
+    if (this.mode !== "hub") return;
+    if (this.extInfo && "nativeFallback" in patch) this.extInfo.nativeFallback = !!patch.nativeFallback;
+    const msg = JSON.stringify({ type: "config", ...patch });
+    for (const slot of this.browsers.values()) {
+      if (slot.info && "nativeFallback" in patch) slot.info.nativeFallback = !!patch.nativeFallback;
+      if (slot.sock?.readyState === WebSocket.OPEN) slot.sock.send(msg);
+    }
+  }
+
   #onClientRequest(client, msg) {
     if (msg.id == null || !msg.method) return;
     if (msg.method === "__status") {
@@ -640,6 +668,14 @@ class Bridge {
     if (msg.method === "__pairing") {
       try { return client.send(JSON.stringify({ id: msg.id, result: this.#pairing(msg.params) })); }
       catch (e) { return client.send(JSON.stringify({ id: msg.id, error: e.message })); }
+    }
+    if (msg.method === "__set_config") {
+      const patch = msg.params || {};
+      if ("nativeFallback" in patch) {
+        writeConfigKey("nativeFallback", !!patch.nativeFallback);
+        this.broadcastConfig({ nativeFallback: !!patch.nativeFallback });
+      }
+      return client.send(JSON.stringify({ id: msg.id, result: { ok: true, ...patch } }));
     }
     if (msg.method === "__yield") {
       const me = { stamp: STAMP, daemon: IS_DAEMON, pid: process.pid };
@@ -771,6 +807,8 @@ class Bridge {
       } : {}),
       hub: { pid: process.pid, alwaysOn: IS_DAEMON, codeStamp: STAMP },
       audio: audioEngine.status(),
+      native: getNative().status(),
+      toolset: TOOLSET_PROFILE,
     };
   }
 
@@ -915,19 +953,19 @@ const A_READ_WEB = { readOnlyHint: true, destructiveHint: false, idempotentHint:
 const A_NAV = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const A_ACT = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const TOOLS = [
-  ["status", "Bridge, browsers & audio state.", obj({}), A_READ],
+  ["status", "Bridge, browsers, native & audio state.", obj({}), A_READ],
   ["tabs", "list/create/close/select/keep/close_mine.",
     obj({ action: { enum: ["list", "create", "close", "select", "close_mine", "keep"] }, tabId: T.tab, url: T.str, query: T.str, active: T.bool, limit: T.num, browser: T.str }), A_ACT],
   ["navigate", "Go to URL, back or forward.", obj({ url: T.str, ...tabSel }, ["url"]), A_NAV],
-  ["read_page", "Compact [N] refs (nav folded). scope:page|filter:all|diff.",
-    obj({ ...tabSel, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: T.bool, maxChars: T.num }), A_READ_WEB],
+  ["read_page", "Compact [N] refs (nav/dialog/icon folded). scope:page|filter:all|diff:auto|true|false.",
+    obj({ ...tabSel, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: { type: ["boolean", "string"] }, maxChars: T.num }), A_READ_WEB],
   ["find", "Search page elements.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
   ["get_page_text", "Page text (6000 chars; from:end).",
     obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } }), A_READ_WEB],
-  ["extract", "Structured data: products|table|article|chat|links|forms|pdf. urls[] runs in parallel.",
-    obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms", "pdf"] }, maxItems: T.num, urls: { type: "array", items: T.str }, keepTabs: T.bool, ...tabSel }), A_READ_WEB],
-  ["screenshot", "Tab JPEG (896px); annotate:true draws [N] badges; fullPage/diff supported.",
-    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, annotate: T.bool, fullPage: T.bool, diff: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
+  ["extract", "Structured data: products|table|article|chat|links|forms|pdf (pageRange, ocr). urls[] runs in parallel.",
+    obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms", "pdf"] }, maxItems: T.num, pageRange: T.str, ocr: T.bool, urls: { type: "array", items: T.str }, keepTabs: T.bool, ...tabSel }), A_READ_WEB],
+  ["screenshot", "Tab WebP/JPEG (896px); annotate:[N] badges; fullPage; diff:true|\"crop\"; ocr:true (text+xy, ~90% fewer tokens).",
+    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, format: { enum: ["auto", "webp", "jpeg"] }, annotate: T.bool, fullPage: T.bool, diff: { type: ["boolean", "string"] }, ocr: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
   ["click", "Click ref, target, or x/y.",
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str }), A_ACT],
   ["hover", "Hover ref, target, or x/y.", obj({ ...at }), A_NAV],
@@ -946,8 +984,8 @@ const TOOLS = [
   ["javascript", "Run JS in page.", obj({ code: T.str, ...tabSel }, ["code"]), A_ACT],
   ["page_tool", "List or call WebMCP page tools.",
     obj({ action: { enum: ["list", "call"] }, name: T.str, args: { type: "object" }, ...tabSel }), A_ACT],
-  ["ask_user", "In-tab handoff banner (login/2FA/CAPTCHA/review).",
-    obj({ message: T.str, reason: { enum: ["login", "2fa", "captcha", "review", "input"] }, timeoutSec: T.num, ...tabSel }, ["message"]), A_NAV],
+  ["ask_user", "In-tab handoff banner (login/2FA/CAPTCHA/review) or apply user-approved native_fallback toggle.",
+    obj({ message: T.str, reason: { enum: ["login", "2fa", "captcha", "review", "input", "native_fallback"] }, enableNativeFallback: T.bool, timeoutSec: T.num, ...tabSel }, ["message"]), A_NAV],
   ["console_messages", "Recorded tab console logs.",
     obj({ ...tabSel, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool }), A_READ_WEB],
   ["network", "Recorded tab requests (id=body).",
@@ -965,8 +1003,94 @@ const TOOLS = [
   ["chat_autopilot", "Sub-2s local chat loop (Ollama/API).",
     obj({ action: { enum: ["start", "status", "stop"] }, tabId: T.tab, tab: T.tabQ, target: T.target, persona: T.str, context: T.str, firstMessage: T.str, idleTimeoutSec: T.num, maxTurns: T.num, minDelayMs: T.num, autoTyping: T.bool, autoListen: T.bool, splitBubbles: T.bool, stopKeywords: { type: "array", items: T.str }, provider: { enum: ["auto", "ollama", "gemini", "groq", "openai"] }, model: T.str, baseUrl: T.str, apiKey: T.str }, ["action"]), A_ACT],
 ].map(([name, description, inputSchema, annotations]) => ({ name, description, inputSchema, annotations }));
+
+// MCP Toolset Profiles (v2.0): REMORA_TOOLSET=core|dev|full (or ~/.remora/config.json {"toolset":"core"}).
+// "core" trims per-turn schema overhead by ~55% (~1,700+ tokens saved on EVERY turn) while keeping full backwards-compat as default.
+const CORE_TOOL_SET = new Set(["status", "tabs", "navigate", "read_page", "find", "extract", "screenshot", "click", "type", "key", "scroll", "batch", "ask_user"]);
+const DEV_TOOL_SET = new Set([...CORE_TOOL_SET, "console_messages", "network", "devtools", "javascript", "wait"]);
+const ACTIVE_TOOLS = TOOLSET_PROFILE === "core"
+  ? TOOLS.filter((t) => CORE_TOOL_SET.has(t.name))
+  : TOOLSET_PROFILE === "dev"
+    ? TOOLS.filter((t) => DEV_TOOL_SET.has(t.name))
+    : TOOLS;
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input", "upload", "drag"]);
+
+// Server-side Auto-Diff Cache for repeat read_page calls (v2.0 Token Engine).
+const readPageCache = new Map(); // key(tabId|scope|filter) -> { url, head, lines, at }
+const AUTO_DIFF_TTL_MS = 60_000;
+function applyAutoReadDiff(args, rawText) {
+  if (typeof rawText !== "string") return rawText;
+  // Explicit diff:false forces a full snapshot (still updates cache); explicit diff:true already diffed in extension.
+  const wantAuto = args.diff === "auto";
+  const linesAll = rawText.split("\n");
+  if (linesAll.length < 3) return rawText;
+  const head1 = linesAll[0]; // "Title | URL"
+  const head2 = linesAll[1]; // "viewport WxH, scrolled ..."
+  const url = head1.split(" | ").slice(-1)[0] || "";
+  const bodyLines = linesAll.slice(2);
+  const key = `${args.tabId ?? args.tab ?? "active"}|${args.scope || "viewport"}|${args.filter || "interactive"}`;
+  const prev = readPageCache.get(key);
+  const now = Date.now();
+  readPageCache.set(key, { url, head1, head2, lines: bodyLines, at: now });
+  if (readPageCache.size > 40) readPageCache.delete(readPageCache.keys().next().value);
+  if (!wantAuto || !prev || prev.url !== url || prev.head2 !== head2 || now - prev.at > AUTO_DIFF_TTL_MS) {
+    return rawText;
+  }
+  const before = new Set(prev.lines), curr = new Set(bodyLines);
+  const added = bodyLines.filter((l) => !before.has(l));
+  const removed = prev.lines.filter((l) => !curr.has(l));
+  if (!added.length && !removed.length) {
+    return `${head1}\n${head2}\n[auto-diff: no change since last read_page; pass diff:false for full view]`;
+  }
+  const changeRatio = (added.length + removed.length) / Math.max(1, bodyLines.length);
+  if (changeRatio > 0.45) return rawText; // major layout change -> full snapshot is clearer
+  return `${head1}\n${head2}\n[auto-diff vs last read_page (${bodyLines.length} total lines; diff:false for full)]:\n` +
+    [...added.map((l) => "+ " + l), ...removed.map((l) => "- " + l)].join("\n");
+}
+
+// Out-of-Context Spill-to-Disk (v2.0 Token Engine): prevents giant dumps from blowing up LLM context.
+const SPILL_LIMIT = Math.max(2000, Number(env("SPILL_CHARS")) || 8500);
+const SPILL_TOOLS = new Set(["network", "console_messages", "get_page_text", "extract"]);
+function maybeSpill(toolName, value) {
+  const str = typeof value === "string" ? value : JSON.stringify(value);
+  if (!SPILL_TOOLS.has(toolName) || str.length <= SPILL_LIMIT) return str;
+  const spillDir = path.join(DIR, "spill");
+  try {
+    fs.mkdirSync(spillDir, { recursive: true, mode: 0o700 });
+    const files = fs.readdirSync(spillDir).map((f) => {
+      const p = path.join(spillDir, f);
+      return { p, m: fs.statSync(p).mtimeMs };
+    }).sort((a, b) => b.m - a.m);
+    const cutoff = Date.now() - 2 * 3600_000;
+    for (let i = 0; i < files.length; i++) {
+      if (i >= 25 || files[i].m < cutoff) try { fs.unlinkSync(files[i].p); } catch {}
+    }
+    const outPath = path.join(spillDir, `${Date.now()}-${toolName}-${crypto.randomBytes(2).toString("hex")}.txt`);
+    fs.writeFileSync(outPath, str, { mode: 0o600 });
+    const preview = str.slice(0, 2600);
+    return `${preview}\n\n…[Remora Spill: ${str.length} chars saved to ${outPath} to protect context window; read targeted slices from disk]`;
+  } catch {
+    return str;
+  }
+}
+
+function writeConfigKey(key, value) {
+  try {
+    fs.mkdirSync(DIR, { recursive: true });
+    const cfgPath = path.join(DIR, "config.json");
+    let cfg = {};
+    try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch {}
+    cfg[key] = value;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+  } catch {}
+}
+
+function isNativeFallbackEnabled() {
+  if (bridge.mode === "hub" && bridge.extInfo?.nativeFallback) return true;
+  if (env("NATIVE_FALLBACK") === "1") return true;
+  try { return !!JSON.parse(fs.readFileSync(path.join(DIR, "config.json"), "utf8")).nativeFallback; } catch { return false; }
+}
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const MIME = {
@@ -1001,11 +1125,119 @@ async function runTool(name, args) {
   if (name === "extract" && Array.isArray(args.urls) && args.urls.length) {
     return runParallelExtract(args);
   }
+  if (name === "ask_user" && args.reason === "native_fallback" && typeof args.enableNativeFallback === "boolean") {
+    const on = !!args.enableNativeFallback;
+    writeConfigKey("nativeFallback", on);
+    if (bridge.mode === "hub") bridge.broadcastConfig({ nativeFallback: on });
+    else await bridge.call("__set_config", { nativeFallback: on }).catch(() => {});
+    return text(
+      on
+        ? 'Native OS fallback is now ON (synced to Remora popup -> Settings and ~/.remora/config.json). You can now retry read_page on the restricted page, and the user can turn it off anytime in Remora Settings or Pause (Alt+Shift+P).'
+        : 'Native OS fallback is now OFF (synced to Remora popup -> Settings).',
+    );
+  }
+  if (name === "read_page") {
+    const extArgs = { ...args, diff: args.diff === true };
+    try {
+      const r = await bridge.call("read_page", extArgs);
+      return text(args.diff === true ? r : applyAutoReadDiff(args, r));
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/Cannot control browser-internal page/i.test(msg)) {
+        const nat = getNative();
+        if (!isNativeFallbackEnabled()) {
+          // Path 1: Native MCP Elicitation UI (real Yes/No buttons inside the AI host when supported!)
+          if (mcp.getClientCapabilities()?.elicitation?.form) {
+            try {
+              const el = await mcp.elicitInput({
+                mode: "form",
+                message:
+                  `Native OS fallback is currently off in Remora, so I can't access this restricted browser page.\n` +
+                  `Would you like me to turn it on so I can continue? (Scoped to browser windows; password managers stay blocked; Alt+Shift+P pauses anytime.)`,
+                requestedSchema: {
+                  type: "object",
+                  properties: {
+                    enableNativeFallback: {
+                      type: "boolean",
+                      title: "Yes, turn on Native OS fallback",
+                      default: true,
+                    },
+                  },
+                  required: ["enableNativeFallback"],
+                },
+              });
+              if (el?.action === "accept" && el.content?.enableNativeFallback === true) {
+                writeConfigKey("nativeFallback", true);
+                if (bridge.mode === "hub") bridge.broadcastConfig({ nativeFallback: true });
+                else await bridge.call("__set_config", { nativeFallback: true }).catch(() => {});
+              } else {
+                throw new Error(`${msg} User declined turning on Native OS fallback.`);
+              }
+            } catch (elErr) {
+              if (/User declined/i.test(String(elErr?.message || elErr))) throw elErr;
+              // Fall through to Path 2 if host rejected/timed out elicitation
+            }
+          }
+          // Path 2: Hosts without MCP Elicitation -> instruct AI to show Yes/No interactive choice buttons!
+          if (!isNativeFallbackEnabled()) {
+            throw new Error(
+              `${msg} "Native OS fallback" is currently off in Remora. Use your interactive Yes/No button prompt (e.g. ask_question / AskUserQuestion) with options ["Yes, turn it on", "No, keep it off"] to ask the user: ` +
+              `"Native OS fallback is currently off in Remora, so I can't access this restricted browser page. Would you like me to turn it on so I can continue?" ` +
+              `Only if they pick Yes, call ask_user({ reason: "native_fallback", enableNativeFallback: true, message: "Enable Native OS fallback" }) (synced live to Remora popup -> Settings) and retry.`,
+            );
+          }
+        }
+        if (bridge.mode === "hub" && bridge.extInfo?.paused) {
+          throw new Error("Remora is paused by the user; Native OS fallback is blocked until Resume.");
+        }
+        if (!nat.available || !nat.capabilities?.osFallback) {
+          throw new Error(`${msg} Native OS fallback is enabled, but @remora-mcp/native OS fallback isn't available on this platform (${nat.reason || process.platform}).`);
+        }
+        const nr = nat.binding.nativeReadWindow({
+          ...(args.browser || bridge.extInfo?.label ? { browserHint: String(args.browser || bridge.extInfo?.label) } : {}),
+          ...(typeof args.tab === "string" ? { titleHint: args.tab } : {}),
+        });
+        return text(`${nr.snapshot}\n(native OS fallback via ${nr.engine} in ${nr.elapsedMs}ms; ${nr.refCount} refs)`);
+      }
+      throw e;
+    }
+  }
+  if ((name === "click" || name === "type" || name === "key") && typeof args.ref === "string" && /^native:\d+$/i.test(args.ref)) {
+    const nat = getNative();
+    if (!isNativeFallbackEnabled()) {
+      throw new Error('Native OS fallback is off. Ask the user to enable "Native OS fallback" in Remora popup -> Settings.');
+    }
+    if (bridge.mode === "hub" && bridge.extInfo?.paused) {
+      throw new Error("Remora is paused by the user; Native OS fallback is blocked until Resume.");
+    }
+    if (!nat.available || !nat.capabilities?.osFallback) {
+      throw new Error("Native OS fallback addon isn't available on this platform.");
+    }
+    const refId = Number(args.ref.split(":")[1]);
+    if (name === "click") {
+      const r = nat.binding.nativeClick({ refId, button: args.button || "left", clickCount: args.clickCount || 1 });
+      return text(`clicked native:${refId} at (${r.x}, ${r.y}) inside "${r.windowTitle}" via native-os`);
+    }
+    if (name === "type") {
+      nat.binding.nativeClick({ refId, button: "left", clickCount: 1 });
+      const r = nat.binding.nativeType(String(args.text || ""), undefined);
+      if (args.submit) nat.binding.nativeKey("Enter", undefined);
+      return text(`typed ${String(args.text || "").length} chars into native:${refId} inside "${r.windowTitle}" via native-os`);
+    }
+    if (name === "key") {
+      const r = nat.binding.nativeKey(String(args.keys || ""), undefined);
+      return text(`pressed ${args.keys} inside "${r.windowTitle}" via native-os`);
+    }
+  }
   if (name === "extract" && args.kind === "pdf") {
     const r = await bridge.call("extract", args);
     if (!r?.base64) return text(r);
-    const parsed = extractPdfText(Buffer.from(r.base64, "base64"), Number(args.maxItems) > 500 ? Number(args.maxItems) : 12_000);
-    return text({ kind: "pdf", url: r.url, ...parsed });
+    const parsed = extractPdfText(Buffer.from(r.base64, "base64"), {
+      maxChars: Number(args.maxItems) > 500 ? Number(args.maxItems) : 12_000,
+      pageRange: args.pageRange || null,
+      ocr: !!args.ocr,
+    });
+    return text(maybeSpill("extract", { kind: "pdf", url: r.url, ...parsed }));
   }
   if (name === "wait" && args.download) {
     return text(await waitForDownload({ timeoutSec: args.timeout ?? 30 }));
@@ -1020,13 +1252,60 @@ async function runTool(name, args) {
     return text(await bridge.call("upload", { ...rest, files: readUploads(paths) }));
   }
   if (name === "screenshot") {
-    const r = await bridge.call("screenshot", args);
-    if (r.unchanged) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);
-    const diffStr = r.diff ? ` | diff: ${r.diff.changedPct}% changed${r.diff.region ? ` in (${r.diff.region.x},${r.diff.region.y} ${r.diff.region.width}x${r.diff.region.height})` : ""}` : "";
+    const wantOcr = !!args.ocr;
+    const wantCrop = args.diff === "crop";
+    const extArgs = {
+      ...args,
+      diff: args.diff === true,
+      // When native vision handles crop/OCR, always receive pixels from extension (native does perceptual dHash dedupe!)
+      force: args.force || wantOcr || wantCrop,
+    };
+    const r = await bridge.call("screenshot", extArgs);
+    if (r.unchanged && !wantOcr) return text(`unchanged since the last screenshot of tab ${r.tabId} (force: true resends it)`);
+    const nat = getNative();
+    if (wantOcr && r.data) {
+      if (nat.available && nat.capabilities?.ocr) {
+        const ocr = nat.binding.ocrImage(r.data);
+        const lines = ocr.lines.map((l) => `[${l.id}] "${l.text}" @(${l.cx},${l.cy})`).join("\n");
+        return text(`[OCR ${ocr.engine}, ${ocr.elapsedMs}ms, ${ocr.width}x${ocr.height}, ${ocr.lines.length} lines (~90% fewer tokens than image)]\n${lines || "(no text detected)"}`);
+      }
+      // Fallback: if OS OCR unavailable, return standard screenshot with a note
+    }
+    let imgData = r.data;
+    let mimeType = "image/jpeg";
+    let outW = r.width, outH = r.height;
+    let nativeNote = "";
+    if (r.data && nat.available && nat.capabilities?.vision && !args.annotate && !args.fullPage) {
+      try {
+        const vr = nat.binding.processScreenshot(r.data, {
+          cacheKey: `tab:${r.tabId}:${r.element || "full"}`,
+          maxWidth: args.maxWidth ?? 896,
+          quality: args.quality ?? 72,
+          format: args.format || "auto",
+          diffMode: wantCrop ? "crop" : args.diff === true ? "meta" : "none",
+          force: !!args.force,
+        });
+        if (vr.unchanged && !wantCrop && !args.force) {
+          return text(`unchanged since the last screenshot of tab ${r.tabId} (perceptual dHash match; force:true resends it)`);
+        }
+        if (vr.dataBase64) {
+          imgData = vr.dataBase64;
+          mimeType = vr.mimeType;
+          outW = vr.width;
+          outH = vr.height;
+          if (vr.cropped && vr.cropRegion) {
+            nativeNote = ` | diff-crop (${vr.changedPct ?? 0}% changed, offset ${vr.cropRegion.x},${vr.cropRegion.y} from ${vr.fullWidth}x${vr.fullHeight})`;
+          } else if (vr.changedPct != null) {
+            nativeNote = ` | diff: ${vr.changedPct}% changed`;
+          }
+        }
+      } catch {}
+    }
+    const diffStr = !nativeNote && r.diff ? ` | diff: ${r.diff.changedPct}% changed${r.diff.region ? ` in (${r.diff.region.x},${r.diff.region.y} ${r.diff.region.width}x${r.diff.region.height})` : ""}` : nativeNote;
     const note = r.element
-      ? `element [${r.element}] ${r.width}x${r.height}; act on it by ref`
-      : `tab ${r.tabId} ${r.width}x${r.height}${r.fullPage ? " fullPage" : ""}` + (r.annotatedCount ? ` (${r.annotatedCount} [N] refs annotated)` : "") + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "") + diffStr;
-    return { content: [{ type: "image", data: r.data, mimeType: "image/jpeg" }, { type: "text", text: `${r.switched || ""}${note} via ${r.driver}` }] };
+      ? `element [${r.element}] ${outW}x${outH}; act on it by ref`
+      : `tab ${r.tabId} ${outW}x${outH}${r.fullPage ? " fullPage" : ""}` + (r.annotatedCount ? ` (${r.annotatedCount} [N] refs annotated)` : "") + (r.scale < 1 ? ` (viewport ${r.cssWidth}x${r.cssHeight} scaled; x/y in image pixels work)` : "") + diffStr;
+    return { content: [{ type: "image", data: imgData, mimeType }, { type: "text", text: `${r.switched || ""}${note} via ${r.driver}` }] };
   }
   if (name === "workflow") {
     if (args.action === "save") return text(workflowEngine.save(args));
@@ -1103,13 +1382,21 @@ async function runTool(name, args) {
     }
     return text(r);
   }
-  return text(await bridge.call(name, args));
+  const res = await bridge.call(name, args);
+  return text(SPILL_TOOLS.has(name) ? maybeSpill(name, res) : res);
 }
 
 const TEMP_DL_RE = /\.(crdownload|part|download|tmp|opdownload)$/i;
 async function waitForDownload({ timeoutSec = 30 } = {}) {
   const dlDir = process.env.REMORA_DOWNLOADS_DIR || path.join(os.homedir(), "Downloads");
   if (!fs.existsSync(dlDir)) throw new Error(`Downloads folder not found: ${dlDir}`);
+  const nat = getNative();
+  if (nat.available && nat.capabilities?.fsWatch) {
+    try {
+      const r = await nat.binding.watchDownload(dlDir, Math.min(Math.max(Number(timeoutSec) || 30, 1), 300) * 1000);
+      return r;
+    } catch {}
+  }
   const snap = new Map();
   for (const name of fs.readdirSync(dlDir)) {
     try {
@@ -1240,7 +1527,7 @@ function withUpdateNotice(name, res) {
 }
 
 const mcp = new Server({ name: "remora", version: SERVER_VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: ACTIVE_TOOLS }));
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
     return withUpdateNotice(req.params.name, await runTool(req.params.name, req.params.arguments ?? {}));

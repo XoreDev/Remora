@@ -12,7 +12,20 @@ const REPO = path.resolve(HERE, "..");
 const ENTRY = path.join(REPO, "server", "cli.mjs");
 const DRY_RUN = process.argv.includes("--dry-run");
 const USE_NPX = process.argv.includes("--npx") || /[\\/]node_modules[\\/]remora-mcp$/i.test(REPO) || /[\\/]_npx[\\/]/i.test(REPO);
+const ENABLE_NATIVE = process.argv.includes("--native");
+const profileIdx = process.argv.indexOf("--profile");
+const PROFILE = profileIdx !== -1 ? String(process.argv[profileIdx + 1] || "").toLowerCase() : null;
 const HOME = os.homedir();
+const REMORA_DIR = process.env.REMORA_DIR || path.join(HOME, ".remora");
+if (!DRY_RUN && (ENABLE_NATIVE || (PROFILE && ["core", "dev", "full"].includes(PROFILE)))) {
+  fs.mkdirSync(REMORA_DIR, { recursive: true });
+  const cfgPath = path.join(REMORA_DIR, "config.json");
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch {}
+  if (ENABLE_NATIVE) cfg.nativeFallback = true;
+  if (PROFILE && ["core", "dev", "full"].includes(PROFILE)) cfg.toolset = PROFILE;
+  fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+}
 const APPDATA = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
 
 const CANDIDATES = process.platform === "win32"

@@ -2,6 +2,32 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
+## [2.0.0] - 2026-12-30
+
+### Added
+- **Optional Rust Native Engine (`@remora-mcp/native` via `napi-rs`, 100% graceful pure-JS fallback):**
+  - **Scoped Native OS Fallback for Restricted Pages & Dialogs:** Opt-in toggle in Remora popup Settings (off by default) that lets Remora read and click Chromium-blocked pages (`chrome://`, Chrome Web Store, extension pages) and browser-owned OS file dialogs using built-in OS OCR (`Windows.Media.Ocr` / Apple Vision) and window-clipped OS input. Hard-blocks password managers and immediately stops on Pause (`Alt+Shift+P`).
+  - **Interactive Yes/No AI Consent Flow:** When an AI hits a blocked page while Native OS fallback is off, Remora pops a native Yes/No elicitation prompt (on MCP elicitation hosts) or instructs the AI to present clickable `Yes, turn it on` / `No, keep it off` buttons, syncing live to Remora popup Settings and `~/.remora/config.json` with zero restart.
+  - **SIMD Vision Engine & Low-Token Vision Modes:** `fast_image_resize` + auto WebP/JPEG encoding, 64-bit perceptual `dHash` dedupe, **`screenshot({ diff: "crop" })`** (crops only the padded changed patch, cutting vision tokens up to 95%), and **`screenshot({ ocr: true })`** (zero-model local OS OCR in ~15 ms, ~90% fewer tokens than images).
+  - **Zero-`ffmpeg` Pure-Rust Audio Decoding:** `symphonia` + `rubato` decodes and normalizes browser audio to 16 kHz mono WAV in memory without requiring `ffmpeg` on PATH (with automatic `ffmpeg` fallback).
+  - **Pure-Rust PDF Engine:** `lopdf` multi-page PDF extraction with `pageRange` selection (`"1-3"`), compressed object stream support, and automatic scanned-PDF detection (`needsOcr`).
+  - **Zero-CPU Download Watcher:** Native OS filesystem events (`notify` crate) powering `wait({ download: true })` instead of 200 ms polling.
+- **Token Engine v2:**
+  - **MCP Toolset Profiles (`REMORA_TOOLSET=core|dev|full` or `remora init --profile core`):** `core` profile trims per-turn tool schema overhead by ~52% (`3,294` -> `1,590` tokens/turn; `-47.8%` total session tokens in `bench.mjs`) while keeping `full` as the backwards-compatible default.
+  - **Dialog-First Focus Isolation:** When an open modal dialog is visible, `read_page` emits only the dialog's controls plus one compact summary line for hidden background elements.
+  - **Anonymous Icon-Button Collapsing:** Collapses runs of 4+ unlabeled `button ""` controls into one summary line while keeping every ref clickable.
+  - **Server-Side Auto-Diff (`read_page({ diff: "auto" })`):** Skips resending unchanged elements on repeat reads of the same tab and URL.
+  - **Out-of-Context Spill-to-Disk (`~/.remora/spill/`):** Automatically spills oversized (>8.5 KB) `network`, `console_messages`, `get_page_text`, and `extract` dumps to private `0600` temp files (auto-pruned after 2 hours) to protect the AI's context window.
+- **Action Speed v2:**
+  - Adaptive 2-rAF `MutationObserver` settle (~34 ms fast-exit on idle DOM vs 160 ms fixed wait) and faster `waitForLoad` (60 ms vs 300 ms).
+- **Cross-Platform Rust CI Matrix:** Automated `.github/workflows/native-build.yml` building Windows x64, macOS arm64/x64, and Linux x64 `.node` addons.
+
+### Changed
+- Updated `PRIVACY.md`, `setup/check.mjs`, `setup/init.mjs` (`--native`, `--profile`), and `build/package.mjs` for v2.0.0.
+- Zero new Chrome Web Store manifest permissions added in `2.0.0`.
+
+---
+
 ## [1.1.1] - 2026-12-26
 
 ### Fixed

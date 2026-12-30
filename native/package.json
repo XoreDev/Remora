@@ -1,0 +1,24 @@
+{
+  "name": "@remora-mcp/native",
+  "version": "2.0.0",
+  "description": "Precompiled Rust N-API native engine for Remora MCP (SIMD vision/WebP/diff-crop, zero-model OS OCR, scoped OS fallback, PDF & audio decode, 0-CPU download watcher).",
+  "license": "MIT",
+  "main": "index.js",
+  "napi": {
+    "name": "remora-native",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "cargo build --release"
+  }
+}
