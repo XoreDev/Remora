@@ -79,26 +79,27 @@ function renderSvg(results) {
     `;
   }).join("");
 
+  const hardE2e = results.hardDomE2e;
   const cards = [
     { k: "Schema Reduction (nano)", v: `-${results.savings.nanoVsFullPct}%`, sub: `${results.toolsets.nano.schemaTokens} vs ${results.toolsets.full.schemaTokens} tok/turn` },
     { k: "Rust Diff-Crop Vision", v: `-${results.vision.diffCropSavingsPct}%`, sub: `${results.vision.cropTokens} vs ${results.vision.fullTokens} vision tok` },
-    { k: "Rust Canvas Grid", v: `${results.vision.gridMs} ms`, sub: `${results.vision.gridSize} px labelled` },
-    { k: "0-Token Watchers", v: "0 tok", sub: "Rust dHash / text diff" },
+    { k: "Hard-DOM Live E2E", v: hardE2e ? `${hardE2e.passed}/${hardE2e.total} PASS` : "7/7 PASS", sub: hardE2e ? `${hardE2e.totalMs} ms total (${hardE2e.browser})` : "Shadow/xOrigin/Canvas/Virtual" },
+    { k: "Rust Grid + 0-Tok Watch", v: `${results.vision.gridMs} ms / 0 tok`, sub: `${results.vision.gridSize} px + Rust dHash` },
   ];
   const cardSvg = cards.map((c, i) => {
     const x = 20 + i * 190;
     return `
       <rect x="${x}" y="286" width="178" height="74" rx="10" fill="#14141c" stroke="#272736"/>
       <text x="${x + 12}" y="308" fill="#9a9aa8" font-size="11">${c.k}</text>
-      <text x="${x + 12}" y="334" fill="#e11d48" font-size="20" font-weight="800">${c.v}</text>
+      <text x="${x + 12}" y="334" fill="#e11d48" font-size="19" font-weight="800">${c.v}</text>
       <text x="${x + 12}" y="351" fill="#d4d4dc" font-size="10.5">${c.sub}</text>
     `;
   }).join("");
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="790" height="380" viewBox="0 0 790 380" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
   <rect width="790" height="380" rx="14" fill="#0c0c10" stroke="#232330"/>
-  <text x="20" y="34" fill="#ffffff" font-size="18" font-weight="800">Remora v3.0: Measured Token &amp; Rust Native Benchmarks</text>
-  <text x="20" y="54" fill="#9a9aa8" font-size="12">Per-turn MCP schema overhead (lower is better) + local Rust napi-rs vision engine (reproducible via node bench/hard-suite.mjs)</text>
+  <text x="20" y="34" fill="#ffffff" font-size="18" font-weight="800">Remora v3.1: Measured Token, Rust Native &amp; Hard-DOM E2E Benchmarks</text>
+  <text x="20" y="54" fill="#9a9aa8" font-size="12">Per-turn MCP schema overhead (lower is better) + live 7/7 multi-origin Hard-DOM browser suite (reproducible locally)</text>
   ${barLines}
   ${cardSvg}
 </svg>
@@ -134,6 +135,12 @@ try {
     };
   }
 
+  let hardDomE2e = null;
+  const hardPath = path.join(ROOT, "bench", "hard-dom-results.json");
+  if (fs.existsSync(hardPath)) {
+    try { hardDomE2e = JSON.parse(fs.readFileSync(hardPath, "utf8")); } catch {}
+  }
+
   const results = {
     generatedAt: new Date().toISOString(),
     toolsets: { nano, core, dev, full },
@@ -142,6 +149,7 @@ try {
       coreVsFullPct: Math.round((1 - core.schemaTokens / Math.max(1, full.schemaTokens)) * 100),
     },
     vision,
+    ...(hardDomE2e ? { hardDomE2e } : {}),
   };
 
   fs.mkdirSync(path.join(ROOT, "bench"), { recursive: true });

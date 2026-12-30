@@ -1,4 +1,5 @@
-// Remora Side Panel controller (v3.0) — Local Agent CLI Chat, Target Lens, Zero-Token Watchers & Playbooks.
+// Remora Side Panel v2 controller (v3.1) — Local Agent CLI Chat, Voice Mic,
+// Target Lens Thumbnail Chip, Live Action Step Timeline, Inline Shield Approvals, Watchers & Playbooks.
 const api = typeof browser !== "undefined" ? browser : chrome;
 const $ = (id) => document.getElementById(id);
 
@@ -6,6 +7,8 @@ let pickedElement = null;
 let activeRunId = null;
 let activeAiBubble = null;
 let currentDomain = "";
+let activeShieldToken = null;
+let speechRec = null;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -17,6 +20,13 @@ function sendBg(msg) {
   });
 }
 
+// Live browser theme sync
+api.storage?.onChanged?.addListener((ch, area) => {
+  if (area === "local" && ch.theme && typeof applyTheme === "function") {
+    applyTheme(ch.theme.newValue === "auto" ? null : ch.theme.newValue);
+  }
+});
+
 // Tab switching
 for (const btn of document.querySelectorAll("nav.tabs button")) {
   btn.addEventListener("click", () => {
@@ -26,6 +36,14 @@ for (const btn of document.querySelectorAll("nav.tabs button")) {
     $(`pane-${btn.dataset.tab}`)?.classList.add("active");
     if (btn.dataset.tab === "watchers") refreshWatchers();
     if (btn.dataset.tab === "playbook") refreshPlaybook();
+  });
+}
+
+// 1-click starter prompt chips
+for (const chip of document.querySelectorAll(".quick-chip")) {
+  chip.addEventListener("click", () => {
+    $("prompt").value = chip.dataset.prompt || "";
+    sendPrompt();
   });
 }
 
@@ -50,6 +68,18 @@ function appendMsg(kind, meta, text) {
   return body;
 }
 
+function recordStepPill({ tool, ms, ok }) {
+  const strip = $("stepsStrip");
+  if (!strip) return;
+  strip.hidden = false;
+  const pill = document.createElement("span");
+  pill.className = `step-pill ${ok ? "ok" : "fail"}`;
+  pill.textContent = `${ok ? "OK" : "ERR"} ${tool}${ms != null ? ` ${ms}ms` : ""}`;
+  strip.appendChild(pill);
+  while (strip.children.length > 14) strip.firstElementChild.remove();
+  strip.scrollTop = strip.scrollHeight;
+}
+
 function setRunning(runId) {
   activeRunId = runId;
   $("sendBtn").hidden = !!runId;
@@ -59,21 +89,92 @@ function setRunning(runId) {
 
 function setPicked(el) {
   pickedElement = el || null;
+  const thumb = $("pickedThumb");
   if (!pickedElement) {
     $("pickedChip").hidden = true;
     $("pickedLabel").textContent = "";
+    thumb.hidden = true;
+    thumb.removeAttribute("src");
     return;
   }
   $("pickedChip").hidden = false;
   const label = pickedElement.name ? `${pickedElement.role} "${pickedElement.name}"` : `${pickedElement.tag} ${pickedElement.selector}`;
-  $("pickedLabel").textContent = `Picked [${pickedElement.ref}]: ${label.slice(0, 64)}`;
+  $("pickedLabel").textContent = `[${pickedElement.ref}] ${label.slice(0, 56)}`;
+  if (pickedElement.thumbnailDataUrl) {
+    thumb.src = pickedElement.thumbnailDataUrl;
+    thumb.hidden = false;
+  } else {
+    thumb.hidden = true;
+    thumb.removeAttribute("src");
+  }
 }
+
+function showShieldCard(req) {
+  activeShieldToken = req?.token || null;
+  if (!activeShieldToken) {
+    $("shieldBox").hidden = true;
+    return;
+  }
+  $("shieldBadge").textContent = req.badge || "Shield";
+  $("shieldTitle").textContent = req.title || "Needs your approval";
+  $("shieldMsg").textContent = req.message || "";
+  $("shieldOk").textContent = req.primaryLabel || "Allow once";
+  $("shieldNo").textContent = req.secondaryLabel || "Cancel";
+  $("shieldBox").hidden = false;
+}
+
+async function resolveShield(choice) {
+  if (!activeShieldToken) return;
+  const tok = activeShieldToken;
+  activeShieldToken = null;
+  $("shieldBox").hidden = true;
+  await sendBg({ type: "sp_shield_reply", token: tok, choice });
+}
+
+$("shieldOk").addEventListener("click", () => resolveShield("ok"));
+$("shieldNo").addEventListener("click", () => resolveShield("cancel"));
+
+// Voice Mic input (browser SpeechRecognition API — zero API keys)
+const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SpeechRecCtor) {
+  $("micBtn").title = "Speech recognition unavailable in this browser";
+}
+$("micBtn").addEventListener("click", () => {
+  if (!SpeechRecCtor) {
+    appendMsg("err", "Voice Mic", "Speech recognition is not enabled in this browser build.");
+    return;
+  }
+  if (speechRec) {
+    try { speechRec.stop(); } catch {}
+    return;
+  }
+  const rec = new SpeechRecCtor();
+  rec.lang = navigator.language || "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  const baseText = $("prompt").value.trim();
+  speechRec = rec;
+  $("micBtn").classList.add("recording");
+  $("micBtn").textContent = "Listening...";
+  rec.onresult = (ev) => {
+    const transcript = [...ev.results].map((r) => r[0]?.transcript || "").join(" ").trim();
+    $("prompt").value = baseText ? `${baseText} ${transcript}` : transcript;
+  };
+  const resetMic = () => {
+    speechRec = null;
+    $("micBtn").classList.remove("recording");
+    $("micBtn").textContent = "Mic";
+  };
+  rec.onerror = resetMic;
+  rec.onend = resetMic;
+  try { rec.start(); } catch { resetMic(); }
+});
 
 async function refreshState() {
   const st = await sendBg({ type: "get_state" });
   const dot = $("dot");
   dot.className = "dot" + (st?.paused ? " paused" : st?.status === "connected" ? " on" : "");
-  $("brandStatus").textContent = st?.paused ? "Remora (Paused)" : st?.status === "connected" ? `Remora v${st.version || "3.0"}` : "Remora (Offline)";
+  $("brandStatus").textContent = st?.paused ? "Remora (Paused)" : st?.status === "connected" ? `Remora v${st.version || "3.1"}` : "Remora (Offline)";
   $("pauseBtn").textContent = st?.paused ? "Resume" : "Pause";
 
   const ag = await sendBg({ type: "sp_rpc", method: "__sp_agents", params: {} });
@@ -124,6 +225,7 @@ async function sendPrompt() {
   $("prompt").value = "";
   const picked = pickedElement;
   setPicked(null);
+  const pickedPayload = picked ? (({ thumbnailDataUrl: _drop, ...rest }) => rest)(picked) : null;
   appendMsg("user", picked ? `You (on [${picked.ref}] ${picked.role})` : "You", text);
   const agent = $("agentSelect").value || "auto";
   const runId = `sp-${Date.now().toString(36)}`;
@@ -135,7 +237,7 @@ async function sendPrompt() {
     runId,
     agent,
     prompt: text,
-    pickedElement: picked,
+    pickedElement: pickedPayload,
   });
   if (!res?.ok) {
     if (activeAiBubble) activeAiBubble.textContent = res?.error || "Failed to start local agent.";
@@ -238,11 +340,14 @@ $("pbSave").addEventListener("click", async () => {
   $("pbStatus").textContent = res?.ok ? `Saved (${res.result?.bytes || 0} bytes)` : (res?.error || "Save failed");
 });
 
-// Live streaming events from background -> side panel
+// Live streaming & step timeline events from background -> side panel
 api.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
   if (msg.type === "state") refreshState();
   if (msg.type === "lens_picked" && msg.picked) setPicked(msg.picked);
+  if (msg.type === "sp_step") recordStepPill(msg);
+  if (msg.type === "sp_shield") showShieldCard(msg);
+  if (msg.type === "sp_shield_done" && msg.token === activeShieldToken) showShieldCard(null);
   if (msg.type === "sp_event" && msg.event) {
     const ev = msg.event;
     if (activeRunId && ev.runId && ev.runId !== activeRunId) return;

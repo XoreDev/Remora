@@ -434,6 +434,36 @@ function sendBridgeSp(type, payload, timeoutMs = 15_000) {
   });
 }
 
+async function captureElementThumb(tabId, rect) {
+  if (!rect || rect.width <= 0 || rect.height <= 0 || typeof OffscreenCanvas === "undefined") return null;
+  try {
+    const tab = await api.tabs.get(tabId);
+    if (!tab?.active) return null;
+    const vp = await inject(tabId, viewportInfo, [], undefined, 1000).catch(() => null);
+    if (!vp?.w) return null;
+    const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 72 });
+    const bin = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+    const k = bmp.width / vp.w;
+    const pad = 10;
+    const sx = Math.max(0, Math.round((rect.x - pad) * k));
+    const sy = Math.max(0, Math.round((rect.y - pad) * k));
+    const sw = Math.min(bmp.width - sx, Math.max(24, Math.round((rect.width + pad * 2) * k)));
+    const sh = Math.min(bmp.height - sy, Math.max(24, Math.round((rect.height + pad * 2) * k)));
+    const scale = Math.min(1, 160 / sw, 100 / sh);
+    const cw = Math.max(24, Math.round(sw * scale));
+    const ch = Math.max(20, Math.round(sh * scale));
+    const canvas = new OffscreenCanvas(cw, ch);
+    canvas.getContext("2d").drawImage(bmp, sx, sy, sw, sh, 0, 0, cw, ch);
+    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
+    return `data:image/jpeg;base64,${toBase64(await blob.arrayBuffer())}`;
+  } catch {
+    return null;
+  }
+}
+
 async function pickElementInTab(tabId, message = "Click any element to pick it (Up = parent, Down = child, Esc = cancel)", timeoutMs = 120_000) {
   await ensureOverlay(tabId);
   const token = `lens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -443,11 +473,17 @@ async function pickElementInTab(tabId, message = "Click any element to pick it (
     await sleep(180);
     const st = await inject(tabId, (t) => window[Symbol.for("remora.overlay")]?.pollLens(t), [token], undefined, 1500).catch(() => ({ status: "gone" }));
     if (!st || st.status === "waiting") continue;
+    if (st.status === "done" && st.picked?.rect) {
+      const thumb = await captureElementThumb(tabId, st.picked.rect);
+      if (thumb) st.picked.thumbnailDataUrl = thumb;
+    }
     return st;
   }
   await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
   return { status: "timeout" };
 }
+
+const spShieldAnswers = new Map();
 
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getState" || msg?.type === "get_state") {
@@ -473,6 +509,11 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return sendResponse({ ok: false, status: res.status });
     }).catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
+  }
+  if (msg?.type === "sp_shield_reply") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false });
+    if (msg.token) spShieldAnswers.set(msg.token, { status: "done", choice: msg.choice === "ok" ? "ok" : "cancel" });
+    return sendResponse({ ok: true });
   }
   if (msg?.type === "sp_rpc") {
     if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
@@ -1640,10 +1681,13 @@ async function promptInTab(tabId, { badge = "Remora", title = "Needs your approv
   }
   await ensureOverlay(tabId);
   await inject(tabId, (o) => window[Symbol.for("remora.overlay")]?.showCard(o), [{ token, badge, title, message, primaryLabel, secondaryLabel }], undefined, 2500);
+  api.runtime.sendMessage({ type: "sp_shield", token, badge, title, message, primaryLabel, secondaryLabel }).catch(() => {});
   const deadline = Date.now() + Math.min(Math.max(timeoutMs, 5000), 600_000);
   try {
     while (Date.now() < deadline) {
       if (pause.paused) return { status: "paused" };
+      const spAns = spShieldAnswers.get(token);
+      if (spAns) { spShieldAnswers.delete(token); return spAns; }
       const st = await inject(tabId, (tok) => window[Symbol.for("remora.overlay")]?.pollCard(tok), [token], undefined, 2000).catch(() => ({ status: "gone" }));
       if (st?.status === "done") return st;
       if (st?.status === "gone") return { status: "gone" };
@@ -1651,6 +1695,8 @@ async function promptInTab(tabId, { badge = "Remora", title = "Needs your approv
     }
     return { status: "timeout" };
   } finally {
+    spShieldAnswers.delete(token);
+    api.runtime.sendMessage({ type: "sp_shield_done", token }).catch(() => {});
     inject(tabId, (tok) => window[Symbol.for("remora.overlay")]?.dismissCard(tok), [token], undefined, 1500).catch(() => {});
   }
 }
@@ -3185,7 +3231,9 @@ async function handle(method, params0) {
       return result;
     } finally {
       if (!method.startsWith("__") && method !== "readiness") {
-        activity.record({ tool: method, tabId: targetTabId, url: resolvedTab?.url || "", ms: Date.now() - tCall, ok: callOk });
+        const ms = Date.now() - tCall;
+        activity.record({ tool: method, tabId: targetTabId, url: resolvedTab?.url || "", ms, ok: callOk });
+        api.runtime.sendMessage({ type: "sp_step", tool: method, ms, ok: callOk, tabId: targetTabId }).catch(() => {});
       }
     }
   } finally {

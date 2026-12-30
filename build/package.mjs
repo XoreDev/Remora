@@ -11,6 +11,7 @@
 //                                            (manifest.json at the top: docs/releasing.md)
 //        node build/package.mjs cws       -> dist/remora-cws-<version>.zip, for Chrome Web Store
 //                                            (manifest.json at the top, without unpacked "key")
+//        node build/package.mjs edge      -> dist/remora-edge-<version>.zip, for Microsoft Edge Add-ons
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -38,11 +39,13 @@ const INCLUDE = [
 const SKIP = (rel) => /(^|\/)remora\.svg$/.test(rel); // the icons' source; browsers use the PNGs
 const mode = process.argv[2] || "";
 const FIREFOX = mode === "firefox";
+const EDGE = mode === "edge";
 const CWS = mode === "cws" || mode === "chrome";
+const STORE_CHROMIUM = CWS || EDGE;
 // Release: paths from the repo root, under remora/. Store uploads: extension files at the top.
-const base = FIREFOX ? path.join(root, "dist", "firefox") : CWS ? path.join(root, "dist", "chromium") : root;
-const prefix = FIREFOX || CWS ? "" : "remora/";
-const entries = (FIREFOX || CWS ? [base] : INCLUDE.map((rel) => path.join(root, rel))).flatMap((abs) =>
+const base = FIREFOX ? path.join(root, "dist", "firefox") : STORE_CHROMIUM ? path.join(root, "dist", "chromium") : root;
+const prefix = FIREFOX || STORE_CHROMIUM ? "" : "remora/";
+const entries = (FIREFOX || STORE_CHROMIUM ? [base] : INCLUDE.map((rel) => path.join(root, rel))).flatMap((abs) =>
   fs.statSync(abs).isDirectory() ? walk(abs) : [abs],
 ).map((abs) => path.relative(base, abs).split(path.sep).join("/")).filter((rel) => !SKIP(rel)).sort();
 
@@ -55,8 +58,8 @@ let offset = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 for (const rel of entries) {
   let data = fs.readFileSync(path.join(base, rel));
-  if (CWS && rel === "manifest.json") {
-    // Chrome Web Store rejects manifests containing an unpacked "key" field.
+  if (STORE_CHROMIUM && rel === "manifest.json") {
+    // Chrome Web Store and Edge Add-ons reject manifests containing an unpacked "key" field.
     const { key: _drop, ...m } = JSON.parse(data.toString("utf8"));
     data = Buffer.from(JSON.stringify(m, null, 2) + "\n", "utf8");
   }
@@ -80,6 +83,6 @@ const cd = Buffer.concat(central);
 const end = Buffer.alloc(22);
 end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
 end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
-const out = path.join(root, "dist", FIREFOX ? `remora-firefox-${version}.zip` : CWS ? `remora-cws-${version}.zip` : `remora-${version}.zip`);
+const out = path.join(root, "dist", FIREFOX ? `remora-firefox-${version}.zip` : EDGE ? `remora-edge-${version}.zip` : CWS ? `remora-cws-${version}.zip` : `remora-${version}.zip`);
 fs.writeFileSync(out, Buffer.concat([...local, cd, end]));
 console.log(`dist/${path.basename(out)}: ${(fs.statSync(out).size / 1024).toFixed(0)} kB, ${entries.length} files`);

@@ -4,95 +4,128 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Remora Side Panel</title>
+<link rel="stylesheet" href="themes.css">
+<script src="theme.js"></script>
 <style>
   :root {
-    --bg: #0c0c0f;
-    --surface: #141419;
-    --surface2: #1c1c24;
-    --line: #272733;
-    --fg: #f4f4f6;
-    --muted: #9a9aa8;
-    --accent: #e11d48;
-    --accent-soft: rgba(225, 29, 72, 0.16);
-    --green: #22c55e;
-    --blue: #38bdf8;
-    --radius: 10px;
+    --sp-bg: var(--bg, #0c0c0f);
+    --sp-surface: var(--surface, #141419);
+    --sp-surface2: var(--secondary, #1c1c24);
+    --sp-line: var(--line, #272733);
+    --sp-fg: var(--fg, #f4f4f6);
+    --sp-muted: var(--muted, #9a9aa8);
+    --sp-accent: var(--accent, #e11d48);
+    --sp-on-accent: var(--on-accent, #ffffff);
+    --sp-ok: var(--ok, #22c55e);
+    --sp-warn: var(--warn, #f59e0b);
+    --sp-bad: var(--bad, #ef4444);
+    --sp-radius: var(--radius, 10px);
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  html, body { height: 100%; margin: 0; background: var(--sp-bg); color: var(--sp-fg); font: 13px/1.45 var(--font, system-ui, -apple-system, Segoe UI, sans-serif); }
+  [hidden] { display: none !important; }
   .app { display: flex; flex-direction: column; height: 100vh; }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface);
+    padding: 10px 12px; border-bottom: 1px solid var(--sp-line); background: var(--sp-surface);
   }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot.on { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
-  .dot.paused { background: #f59e0b; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sp-muted); }
+  .dot.on { background: var(--sp-ok); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+  .dot.paused { background: var(--sp-warn); }
   .head-actions { display: flex; align-items: center; gap: 6px; }
   select, input, textarea, button {
-    font: inherit; color: var(--fg); background: var(--surface2);
-    border: 1px solid var(--line); border-radius: 8px;
+    font: inherit; color: var(--sp-fg); background: var(--sp-surface2);
+    border: 1px solid var(--sp-line); border-radius: 8px;
   }
   select, input { padding: 6px 8px; }
-  button { padding: 6px 10px; cursor: pointer; font-weight: 600; transition: filter 120ms ease; }
+  button { padding: 6px 10px; cursor: pointer; font-weight: 600; transition: filter 120ms ease, border-color 120ms ease; }
   button:hover:not(:disabled) { filter: brightness(1.12); }
   button:disabled { opacity: 0.45; cursor: default; }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn-ghost { background: var(--surface2); color: var(--fg); }
-  .btn-lens { border-color: rgba(56, 189, 248, 0.5); color: #bae6fd; }
+  .btn-primary { background: var(--sp-accent); border-color: var(--sp-accent); color: var(--sp-on-accent); }
+  .btn-ghost { background: var(--sp-surface2); color: var(--sp-fg); }
+  .btn-lens { border-color: rgba(56, 189, 248, 0.55); color: #bae6fd; }
+  .btn-mic.recording { background: rgba(225, 29, 72, 0.25); border-color: var(--sp-accent); color: #fda4af; }
   nav.tabs {
     display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
-    padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--surface);
+    padding: 6px 10px; border-bottom: 1px solid var(--sp-line); background: var(--sp-surface);
   }
   nav.tabs button {
-    background: transparent; border-color: transparent; color: var(--muted);
+    background: transparent; border-color: transparent; color: var(--sp-muted);
     padding: 6px 4px; font-size: 12px;
   }
-  nav.tabs button.active { background: var(--surface2); border-color: var(--line); color: var(--fg); }
+  nav.tabs button.active { background: var(--sp-surface2); border-color: var(--sp-line); color: var(--sp-fg); }
+  .shield-banner {
+    margin: 8px 12px 0; padding: 10px 12px; border-radius: var(--sp-radius);
+    background: rgba(225, 29, 72, 0.14); border: 1px solid var(--sp-accent);
+    display: grid; gap: 7px;
+  }
+  .shield-head { font-weight: 700; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .shield-badge { font-size: 10px; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; background: var(--sp-accent); color: var(--sp-on-accent); }
   .pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
   .pane.active { display: flex; }
   .feed { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
   .empty {
-    margin: auto; text-align: center; max-width: 280px; color: var(--muted);
-    display: grid; gap: 8px; font-size: 12px;
+    margin: auto; text-align: center; max-width: 310px; color: var(--sp-muted);
+    display: grid; gap: 10px; font-size: 12px;
   }
-  .empty strong { color: var(--fg); font-size: 14px; }
+  .empty strong { color: var(--sp-fg); font-size: 14px; }
+  .quick-grid { display: grid; gap: 6px; margin-top: 4px; }
+  .quick-chip {
+    text-align: left; padding: 8px 10px; font-size: 12px; font-weight: 500;
+    background: var(--sp-surface); border: 1px solid var(--sp-line); color: var(--sp-fg); border-radius: 8px;
+  }
+  .quick-chip:hover { border-color: var(--sp-accent); }
+  .steps-strip {
+    display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 12px;
+    border-top: 1px solid var(--sp-line); background: var(--sp-surface);
+    max-height: 62px; overflow-y: auto;
+  }
+  .step-pill {
+    font: 600 10.5px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+    padding: 3px 7px; border-radius: 999px; background: var(--sp-surface2);
+    border: 1px solid var(--sp-line); color: var(--sp-muted);
+  }
+  .step-pill.ok { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
+  .step-pill.fail { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
   .msg {
-    padding: 9px 11px; border-radius: var(--radius); white-space: pre-wrap; word-break: break-word;
-    font-size: 12.5px; line-height: 1.5; border: 1px solid var(--line);
+    padding: 9px 11px; border-radius: var(--sp-radius); white-space: pre-wrap; word-break: break-word;
+    font-size: 12.5px; line-height: 1.5; border: 1px solid var(--sp-line);
   }
-  .msg.user { background: var(--accent-soft); border-color: rgba(225, 29, 72, 0.35); align-self: flex-end; max-width: 92%; }
-  .msg.ai { background: var(--surface); align-self: stretch; }
+  .msg.user { background: rgba(225, 29, 72, 0.14); border-color: rgba(225, 29, 72, 0.35); align-self: flex-end; max-width: 92%; }
+  .msg.ai { background: var(--sp-surface); align-self: stretch; }
   .msg.err { background: rgba(180, 35, 24, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
-  .msg-meta { font-size: 10.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .msg-meta { font-size: 10.5px; color: var(--sp-muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
   .composer {
-    border-top: 1px solid var(--line); padding: 10px 12px; background: var(--surface);
+    border-top: 1px solid var(--sp-line); padding: 10px 12px; background: var(--sp-surface);
     display: grid; gap: 8px;
   }
   .chip {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 5px 9px; border-radius: 8px; font-size: 11.5px;
+    padding: 6px 9px; border-radius: 8px; font-size: 11.5px;
     background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
   }
+  .chip-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .chip-thumb { width: 48px; height: 32px; object-fit: cover; border-radius: 5px; border: 1px solid rgba(56, 189, 248, 0.5); flex: none; }
   .chip button { padding: 2px 6px; font-size: 11px; background: transparent; border: 0; color: #bae6fd; }
   textarea#prompt { width: 100%; min-height: 54px; max-height: 140px; resize: vertical; padding: 8px 10px; }
-  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .comp-tools { display: flex; align-items: center; gap: 6px; }
   .section { padding: 12px; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
   .card {
-    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--sp-surface); border: 1px solid var(--sp-line); border-radius: var(--sp-radius);
     padding: 10px 12px; display: grid; gap: 8px;
   }
   .card h3 { margin: 0; font-size: 12.5px; }
-  .muted { color: var(--muted); font-size: 11.5px; margin: 0; }
+  .muted { color: var(--sp-muted); font-size: 11.5px; margin: 0; }
   .row { display: flex; gap: 6px; align-items: center; }
   .row > * { flex: 1; }
   .w-item {
-    background: var(--surface2); border: 1px solid var(--line); border-radius: 8px;
+    background: var(--sp-surface2); border: 1px solid var(--sp-line); border-radius: 8px;
     padding: 8px 10px; display: grid; gap: 5px;
   }
   .w-title { font-weight: 600; font-size: 12px; display: flex; justify-content: space-between; gap: 6px; }
-  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--sp-surface); border: 1px solid var(--sp-line); color: var(--sp-muted); }
   textarea#pbEditor { width: 100%; min-height: 240px; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; padding: 10px; }
 </style>
 </head>
@@ -115,23 +148,44 @@
     <button data-tab="playbook">Playbook</button>
   </nav>
 
+  <div id="shieldBox" class="shield-banner" hidden>
+    <div class="shield-head"><span id="shieldBadge" class="shield-badge">Shield</span><span id="shieldTitle">Needs your approval</span></div>
+    <p id="shieldMsg" class="muted" style="color:var(--sp-fg);"></p>
+    <div class="row">
+      <button id="shieldOk" class="btn-primary" type="button">Allow once</button>
+      <button id="shieldNo" class="btn-ghost" type="button">Cancel</button>
+    </div>
+  </div>
+
   <section id="pane-chat" class="pane active">
     <div id="feed" class="feed">
       <div class="empty">
         <strong>Your AI inside your real browser</strong>
         <span>Runs on the local CLI or Ollama you already have. No cloud, no API key, no extra plan.</span>
-        <span>Press <b>Lens</b> (or Alt+Shift+E) to point at any element on the page.</span>
+        <div class="quick-grid">
+          <button class="quick-chip" data-prompt="Summarize this page in 5 concise bullets and highlight key numbers or actions.">Summarize this page</button>
+          <button class="quick-chip" data-prompt="Audit this page for UI bugs, broken layout, console errors, and WCAG accessibility issues.">Audit bugs &amp; accessibility</button>
+          <button class="quick-chip" data-prompt="Extract the main structured table or product list from this page into a clean comparison.">Extract table / products</button>
+          <button class="quick-chip" data-prompt="List any W3C WebMCP tools or forms available on this page and explain what they can automate.">Inspect page forms &amp; WebMCP</button>
+        </div>
       </div>
     </div>
+    <div id="stepsStrip" class="steps-strip" hidden></div>
     <div class="composer">
       <div id="pickedChip" class="chip" hidden>
-        <span id="pickedLabel"></span>
+        <div class="chip-left">
+          <img id="pickedThumb" class="chip-thumb" alt="Picked element preview" hidden>
+          <span id="pickedLabel"></span>
+        </div>
         <button id="pickedClear" type="button" title="Clear selection">x</button>
       </div>
-      <textarea id="prompt" placeholder="Ask Remora to read, click, fill, compare tabs, or automate this page..."></textarea>
+      <textarea id="prompt" placeholder="Ask Remora to read, click, fill, compare tabs, or speak with Mic..."></textarea>
       <div class="comp-row">
-        <button id="lensBtn" class="btn-lens" type="button" title="Point at an element on this page (Alt+Shift+E)">Target Lens</button>
-        <div class="row" style="flex:0 0 auto;">
+        <div class="comp-tools">
+          <button id="lensBtn" class="btn-lens" type="button" title="Point at an element on this page (Alt+Shift+E)">Target Lens</button>
+          <button id="micBtn" class="btn-ghost btn-mic" type="button" title="Dictate prompt with your microphone">Mic</button>
+        </div>
+        <div class="comp-tools">
           <button id="stopBtn" class="btn-ghost" type="button" hidden>Stop</button>
           <button id="sendBtn" class="btn-primary" type="button">Send</button>
         </div>

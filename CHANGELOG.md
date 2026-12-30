@@ -2,6 +2,25 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
+## [3.1.0] - 2026-12-30
+
+### Added
+- **Side Panel v2 Polish (0 New Permissions):**
+  - **Voice Mic Dictation:** Built-in microphone button in the Side Panel composer using browser `SpeechRecognition` (zero API keys, pulsing indicator while listening).
+  - **Target Lens Visual Thumbnail Chip:** Picking any element with Target Lens (`Alt+Shift+E`) now crops a crisp element thumbnail preview right above the composer alongside `[ref] role "name"`.
+  - **Live Step Timeline & Inline Shield Approvals:** Tool calls stream live latency/status pills (`OK read_page 24ms`) into the Side Panel, and Action Shield / Injection Guard prompts mirror inline with **Allow once** / **Cancel** buttons.
+  - **9-Browser Automatic Theme Sync & Quick Starter Prompts:** Side Panel loads `themes.css` + `theme.js` to match Opera GX, Chrome, Edge, Brave, Vivaldi, Firefox, or Safari before first paint, plus 4 one-click starter prompt chips.
+- **Real 7-Task Multi-Origin Hard-DOM Browser E2E Benchmark (`bench/hard-dom-e2e.mjs`):**
+  - Verified **7/7 PASS** in live Opera GX (`6.9 s` total) across 3-level nested Shadow DOM, true two-origin cross-origin iframes, Rust 12 ms canvas grid + RGB pixel probe, drag-and-drop reorder + modal isolation, 500-row truly virtualized list (`scroll({ until })` in 1 call, raised to 200-step stride cap), same-name row disambiguation + in-page grep + ad folding, and W3C WebMCP + passive Turnstile human-check detection.
+- **Animated Demo GIFs & GitHub Pages Docs Site:**
+  - Added 3 deterministic animated demos (`docs/demos/demo-overlay-lens.gif`, `demo-sidepanel.gif`, `demo-benchmarks.gif`) rendered via `scripts/render_demos.py` and embedded in `README.md`.
+  - Added live documentation site (`docs/index.html` + `.github/workflows/pages.yml`) for `https://xoredev.github.io/Remora/`.
+- **Auto-Node Installers, Edge Store Target & CI Hygiene:**
+  - Upgraded `install.ps1` and `install.sh` with automatic Node.js 20+ bootstrapping (`winget`/`brew`) and browser store launch.
+  - Added `edge` target to `build/package.mjs` (`dist/remora-edge-3.1.0.zip`), `build/store-kit.mjs` multi-store submission guide, and `concurrency` cancel-in-progress to GitHub Actions workflows.
+
+---
+
 ## [3.0.0] - 2026-12-30
 
 ### Added

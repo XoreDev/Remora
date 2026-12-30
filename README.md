@@ -2,7 +2,7 @@
 
 *Your AI rides along in your real browser.*
 
-[Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [MIT License](LICENSE)
+[Docs & Demos](https://xoredev.github.io/Remora/) · [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [MIT License](LICENSE)
 
 Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use, with your existing tabs, logins, bookmarks, extensions, and local files, over a private, paired `127.0.0.1` connection.
 
@@ -10,15 +10,30 @@ Like a remora riding with a shark, Remora lets your AI assistant work inside the
 Side Panel / MCP client ──▶ npx remora-mcp (Node + Rust napi-rs) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-> **Latest: v3.0.0 (Side Panel, Target Lens, `nano` 234-Token MCP, Hard-DOM v3 & 0-Token Watchers):** In-browser **Remora Side Panel** running any local agent CLI you already have (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or local Ollama with zero API keys), **Target Lens (`Alt+Shift+E`)** point-and-pick for both Side Panel and MCP, **`REMORA_TOOLSET=nano`** (2 tools, **234 schema tokens/turn**, -93% vs full), **Live Visual Overlay** with screenshot auto-masking, **Hard-DOM v3** (same-name button row disambiguation, virtualized `scroll({ until })`, in-page `get_page_text({ grep })`, drag reorder diff, clean-DOM ad folding, Rust `12 ms` canvas grid & RGB pixel probe), auto-surfaced **W3C WebMCP** tools, **Zero-Token Scheduled Watchers**, and **Per-Domain Playbooks**. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest: v3.1.0 (Side Panel v2, Voice Mic, Target Lens Thumbnails, 7/7 Hard-DOM E2E & Live Docs Site):** Side Panel now includes browser-matched theming (9 themes), voice mic dictation, visual element thumbnail chips on Target Lens (`Alt+Shift+E`), live step timeline pills, inline Action Shield approvals, and 1-click starter prompts. Verified **7/7** on a real multi-origin Hard-DOM browser benchmark (`6.9 s` total) alongside **234-token `nano` MCP** (`-93%`), Rust `-95%` diff-crop vision, W3C WebMCP auto-discovery, and 0-token Rust watchers. See [CHANGELOG.md](CHANGELOG.md).
+
+## See It in Action
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/demos/demo-overlay-lens.gif" alt="Remora Live Visual Overlay and Target Lens">
+      <p><b>Live Visual Overlay + Target Lens (Alt+Shift+E):</b> Crimson focus frame &amp; gliding cursor (auto-masked from screenshots) plus hover-to-pick element lens with parent widening and thumbnail chip.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/demos/demo-sidepanel.gif" alt="Remora Side Panel v2 local CLI chat">
+      <p><b>In-Browser Side Panel v2 (Zero API Keys):</b> Runs on Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or local Ollama with voice mic, live step pills, and 0-token Watchers.</p>
+    </td>
+  </tr>
+</table>
 
 ## Measured Benchmarks (Reproducible)
 
 <p align="center">
-  <img src="docs/benchmarks/remora-v3-bench.svg" alt="Remora v3.0 Measured Token and Rust Native Benchmarks" width="790">
+  <img src="docs/benchmarks/remora-v3-bench.svg" alt="Remora v3.1 Measured Token, Rust Native and 7/7 Hard-DOM E2E Benchmarks" width="790">
 </p>
 
-Run `node bench/hard-suite.mjs` on your own machine to reproduce every number (`bench/results.json`).
+Run `node bench/hard-dom-e2e.mjs` (live 7-task multi-origin browser suite: nested Shadow DOM, true cross-origin iframe, Rust canvas grid + RGB probe, drag reorder + modal isolation, 500-row virtualized list in 1 call, row disambiguation + grep + ad folding, and W3C WebMCP + passive human-check detection) and `node bench/hard-suite.mjs` on your own machine to reproduce every number.
 
 ## What You Can Use Remora For
 

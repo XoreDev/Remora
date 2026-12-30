@@ -1982,12 +1982,12 @@ export async function scrollUntil({ until, direction = "down", ref = null, maxSt
   const stride = Math.max(180, Math.round((scroller.clientHeight || innerHeight) * 0.8));
   let steps = 0;
   let stuck = 0;
-  for (let i = 0; i < Math.min(Math.max(1, maxSteps), 60); i++) {
+  for (let i = 0; i < Math.min(Math.max(1, maxSteps), 200); i++) {
     const prev = scroller.scrollTop;
     scroller.scrollTop = prev + dir * stride;
     steps++;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    await new Promise((r) => setTimeout(r, 45));
+    await new Promise((r) => setTimeout(r, 18));
     if (hasMatch()) return { found: true, steps, y: Math.round(scroller.scrollTop), h: Math.round(scroller.scrollHeight) };
     if (Math.abs(scroller.scrollTop - prev) < 2) {
       stuck++;

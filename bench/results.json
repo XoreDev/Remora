@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T19:36:44.710Z",
+  "generatedAt": "2026-12-30T19:55:20.588Z",
   "toolsets": {
     "nano": {
       "profile": "nano",
@@ -31,8 +31,66 @@
     "fullTokens": 714,
     "cropTokens": 33,
     "diffCropSavingsPct": 95,
-    "gridMs": 12,
+    "gridMs": 13,
     "gridSize": "896x597",
     "pixelHex": "#e11d48"
+  },
+  "hardDomE2e": {
+    "generatedAt": "2026-12-30T19:55:10.366Z",
+    "browser": "opera.exe",
+    "passed": 7,
+    "total": 7,
+    "totalMs": 6968,
+    "tasks": [
+      {
+        "id": "shadow",
+        "name": "3-level nested Shadow DOM form",
+        "ok": true,
+        "ms": 844,
+        "detail": "SHADOW_OK:V3_SHADOW"
+      },
+      {
+        "id": "xorigin",
+        "name": "True cross-origin iframe (two origins)",
+        "ok": true,
+        "ms": 753,
+        "detail": "refs=[1.1,1.2] XORIGIN_OK:CROSS_OK"
+      },
+      {
+        "id": "canvas",
+        "name": "Canvas Rust 12ms grid + RGB pixel probe",
+        "ok": true,
+        "ms": 339,
+        "detail": "grid=100px rgb=#e31e49 CANVAS_HIT:239,143"
+      },
+      {
+        "id": "drag",
+        "name": "Drag-and-drop reorder + dialog-first isolation",
+        "ok": true,
+        "ms": 1820,
+        "detail": "reordered=[Beta,Gamma,Alpha] + modal isolated"
+      },
+      {
+        "id": "virtual",
+        "name": "500-row virtualized list scroll({ until }) in 1 call",
+        "ok": true,
+        "ms": 2574,
+        "detail": "scrolled down 63 step(s) until \"Row #420\" found → 13104/16000"
+      },
+      {
+        "id": "rows",
+        "name": "Row disambiguation + in-page grep + ad folding",
+        "ok": true,
+        "ms": 253,
+        "detail": "ad folded + (@ \"Row Alpha\") + grep=$499.00"
+      },
+      {
+        "id": "webmcp",
+        "name": "W3C WebMCP auto-surface + call + passive human-check",
+        "ok": true,
+        "ms": 385,
+        "detail": "WM_OK:SHIPPED + Turnstile passive handoff flagged"
+      }
+    ]
   }
 }

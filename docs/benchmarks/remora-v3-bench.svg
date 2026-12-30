@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="790" height="380" viewBox="0 0 790 380" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
   <rect width="790" height="380" rx="14" fill="#0c0c10" stroke="#232330"/>
-  <text x="20" y="34" fill="#ffffff" font-size="18" font-weight="800">Remora v3.0: Measured Token &amp; Rust Native Benchmarks</text>
-  <text x="20" y="54" fill="#9a9aa8" font-size="12">Per-turn MCP schema overhead (lower is better) + local Rust napi-rs vision engine (reproducible via node bench/hard-suite.mjs)</text>
+  <text x="20" y="34" fill="#ffffff" font-size="18" font-weight="800">Remora v3.1: Measured Token, Rust Native &amp; Hard-DOM E2E Benchmarks</text>
+  <text x="20" y="54" fill="#9a9aa8" font-size="12">Per-turn MCP schema overhead (lower is better) + live 7/7 multi-origin Hard-DOM browser suite (reproducible locally)</text>
   
       <text x="20" y="93" fill="#e4e4ec" font-size="12.5" font-weight="700">Remora v3 nano (2 tools)</text>
       <rect x="240" y="78" width="390" height="22" rx="6" fill="#1e1e28"/>
@@ -31,22 +31,22 @@
   
       <rect x="20" y="286" width="178" height="74" rx="10" fill="#14141c" stroke="#272736"/>
       <text x="32" y="308" fill="#9a9aa8" font-size="11">Schema Reduction (nano)</text>
-      <text x="32" y="334" fill="#e11d48" font-size="20" font-weight="800">-93%</text>
+      <text x="32" y="334" fill="#e11d48" font-size="19" font-weight="800">-93%</text>
       <text x="32" y="351" fill="#d4d4dc" font-size="10.5">234 vs 3578 tok/turn</text>
     
       <rect x="210" y="286" width="178" height="74" rx="10" fill="#14141c" stroke="#272736"/>
       <text x="222" y="308" fill="#9a9aa8" font-size="11">Rust Diff-Crop Vision</text>
-      <text x="222" y="334" fill="#e11d48" font-size="20" font-weight="800">-95%</text>
+      <text x="222" y="334" fill="#e11d48" font-size="19" font-weight="800">-95%</text>
       <text x="222" y="351" fill="#d4d4dc" font-size="10.5">33 vs 714 vision tok</text>
     
       <rect x="400" y="286" width="178" height="74" rx="10" fill="#14141c" stroke="#272736"/>
-      <text x="412" y="308" fill="#9a9aa8" font-size="11">Rust Canvas Grid</text>
-      <text x="412" y="334" fill="#e11d48" font-size="20" font-weight="800">12 ms</text>
-      <text x="412" y="351" fill="#d4d4dc" font-size="10.5">896x597 px labelled</text>
+      <text x="412" y="308" fill="#9a9aa8" font-size="11">Hard-DOM Live E2E</text>
+      <text x="412" y="334" fill="#e11d48" font-size="19" font-weight="800">7/7 PASS</text>
+      <text x="412" y="351" fill="#d4d4dc" font-size="10.5">6968 ms total (opera.exe)</text>
     
       <rect x="590" y="286" width="178" height="74" rx="10" fill="#14141c" stroke="#272736"/>
-      <text x="602" y="308" fill="#9a9aa8" font-size="11">0-Token Watchers</text>
-      <text x="602" y="334" fill="#e11d48" font-size="20" font-weight="800">0 tok</text>
-      <text x="602" y="351" fill="#d4d4dc" font-size="10.5">Rust dHash / text diff</text>
+      <text x="602" y="308" fill="#9a9aa8" font-size="11">Rust Grid + 0-Tok Watch</text>
+      <text x="602" y="334" fill="#e11d48" font-size="19" font-weight="800">13 ms / 0 tok</text>
+      <text x="602" y="351" fill="#d4d4dc" font-size="10.5">896x597 px + Rust dHash</text>
     
 </svg>
