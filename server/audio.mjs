@@ -11,7 +11,7 @@ import { getNative } from "./native.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.join(HERE, "stt_worker.py");
 const INSTALL_SCRIPT = path.resolve(HERE, "..", "setup", "install-audio.mjs");
-const IDLE_UNLOAD_MS = 5 * 60_000;
+const IDLE_UNLOAD_MS = 15 * 60_000;
 const MAX_SAVED_CLIPS = 20;
 const MAX_SAVED_AGE_MS = 60 * 60_000;
 
@@ -77,6 +77,18 @@ function runFfmpeg(args, timeoutMs = 20_000) {
   });
 }
 
+// Fast check for already-normalized 16 kHz mono 16-bit PCM WAV (e.g. Side Panel live mic dictation).
+function isPcm16kMonoWav(buf) {
+  if (!buf || buf.length < 44) return false;
+  if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return false;
+  if (buf.toString("ascii", 12, 16) !== "fmt ") return false;
+  const audioFmt = buf.readUInt16LE(20);
+  const channels = buf.readUInt16LE(22);
+  const sampleRate = buf.readUInt32LE(24);
+  const bitsPerSample = buf.readUInt16LE(34);
+  return audioFmt === 1 && channels === 1 && sampleRate === 16000 && bitsPerSample === 16;
+}
+
 // Compute duration and peak dB directly from a 16-bit PCM mono 16kHz WAV file.
 function inspectWav(wavPath) {
   const buf = fs.readFileSync(wavPath);
@@ -126,6 +138,8 @@ export function createAudioEngine({ dir, log = () => {} }) {
   let worker = null;
   let workerBuf = "";
   let workerReady = null;
+  let modelLoaded = false;
+  let warming = false;
   let idleTimer = null;
   let nextReqId = 1;
   const inflight = new Map();
@@ -145,6 +159,8 @@ export function createAudioEngine({ dir, log = () => {} }) {
       setTimeout(() => { try { w.kill(); } catch {} }, 400).unref?.();
       worker = null;
       workerReady = null;
+      modelLoaded = false;
+      warming = false;
     }
     for (const [id, p] of inflight) {
       clearTimeout(p.timer);
@@ -194,7 +210,7 @@ export function createAudioEngine({ dir, log = () => {} }) {
     });
     child.on("close", () => {
       clearTimeout(readyTimer);
-      if (worker === child) { worker = null; workerReady = null; }
+      if (worker === child) { worker = null; workerReady = null; modelLoaded = false; warming = false; }
       for (const [id, p] of inflight) {
         clearTimeout(p.timer);
         p.reject(new Error("STT worker exited unexpectedly"));
@@ -205,18 +221,24 @@ export function createAudioEngine({ dir, log = () => {} }) {
     return workerReady;
   }
 
-  async function transcribeLocal(pyPath, wavPath, { language = null, model = null } = {}) {
-    await ensureWorker(pyPath, model);
-    touchIdle();
+  function sendWorkerCmd(payload, timeoutMs = 45_000) {
     const id = nextReqId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         inflight.delete(id);
-        reject(new Error("Local transcription timed out after 45s"));
-      }, 45_000);
+        reject(new Error(`Local STT timed out after ${Math.round(timeoutMs / 1000)}s`));
+      }, timeoutMs);
       inflight.set(id, { resolve, reject, timer });
-      worker.stdin.write(JSON.stringify({ id, wav: wavPath, language }) + "\n");
+      worker.stdin.write(JSON.stringify({ id, ...payload }) + "\n");
     });
+  }
+
+  async function transcribeLocal(pyPath, wavPath, { language = null, model = null, fast = false } = {}) {
+    await ensureWorker(pyPath, model);
+    touchIdle();
+    const res = await sendWorkerCmd({ wav: wavPath, language, fast: !!fast }, 45_000);
+    modelLoaded = true;
+    return res;
   }
 
   async function transcribeCloud(wavPath, cfg, { language = null } = {}) {
@@ -261,22 +283,28 @@ export function createAudioEngine({ dir, log = () => {} }) {
     try {
       let stats = null;
       let decodeEngine = "ffmpeg";
-      // Try pure-Rust symphonia + rubato decoder first (zero ffmpeg required for WAV/MP3/OGG/AAC/M4A/MKV!).
-      const nat = getNative();
-      const decodeFn = nat.binding?.decodeAudioToWav16K || nat.binding?.decodeAudioToWav16k;
-      if (nat.available && nat.capabilities?.audioDecode && decodeFn) {
-        try {
-          const dec = decodeFn(rawBuf, extForMime(capture.mime));
-          if (dec?.ok && dec.wavBytes?.length > 44) {
-            fs.writeFileSync(wavFile, dec.wavBytes);
-            stats = { durationSec: dec.durationSec, peakDb: dec.peakDb, rmsDb: dec.rmsDb };
-            decodeEngine = dec.engine || "rust-symphonia";
-          }
-        } catch {}
-      }
-      if (!stats) {
-        await runFfmpeg(["-y", "-loglevel", "error", "-i", inFile, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavFile]);
+      if (isPcm16kMonoWav(rawBuf)) {
+        fs.writeFileSync(wavFile, rawBuf);
         stats = inspectWav(wavFile);
+        decodeEngine = "pcm16k-direct";
+      } else {
+        // Try pure-Rust symphonia + rubato decoder first (zero ffmpeg required for WAV/MP3/OGG/AAC/M4A/MKV!).
+        const nat = getNative();
+        const decodeFn = nat.binding?.decodeAudioToWav16K || nat.binding?.decodeAudioToWav16k;
+        if (nat.available && nat.capabilities?.audioDecode && decodeFn) {
+          try {
+            const dec = decodeFn(rawBuf, extForMime(capture.mime));
+            if (dec?.ok && dec.wavBytes?.length > 44) {
+              fs.writeFileSync(wavFile, dec.wavBytes);
+              stats = { durationSec: dec.durationSec, peakDb: dec.peakDb, rmsDb: dec.rmsDb };
+              decodeEngine = dec.engine || "rust-symphonia";
+            }
+          } catch {}
+        }
+        if (!stats) {
+          await runFfmpeg(["-y", "-loglevel", "error", "-i", inFile, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavFile]);
+          stats = inspectWav(wavFile);
+        }
       }
       const durationSec = stats.durationSec || capture.durationSec || capture.duration || 0;
       const peakDb = capture.peakDb ?? stats.peakDb;
@@ -287,11 +315,11 @@ export function createAudioEngine({ dir, log = () => {} }) {
         const cfg = readConfig(dir).stt || {};
         const pyPath = findSttPython(dir);
         if (cfg.backend !== "cloud" && cfg.backend !== "openai" && cfg.backend !== "groq" && pyPath) {
-          transcript = await transcribeLocal(pyPath, wavFile, { language: opts.language, model: cfg.model });
+          transcript = await transcribeLocal(pyPath, wavFile, { language: opts.language, model: cfg.model, fast: !!opts.fast });
         } else {
           transcript = await transcribeCloud(wavFile, cfg, { language: opts.language });
           if (!transcript && pyPath) {
-            transcript = await transcribeLocal(pyPath, wavFile, { language: opts.language, model: cfg.model });
+            transcript = await transcribeLocal(pyPath, wavFile, { language: opts.language, model: cfg.model, fast: !!opts.fast });
           }
         }
         if (!transcript) {
@@ -345,15 +373,33 @@ export function createAudioEngine({ dir, log = () => {} }) {
 
   function status() {
     const pyPath = findSttPython(dir);
-    return { installed: !!pyPath, workerWarm: !!worker, python: pyPath, ffmpeg: resolveFfmpeg() };
+    const cfg = readConfig(dir).stt || {};
+    return {
+      installed: !!pyPath,
+      cloudConfigured: !!cfg.apiKey,
+      workerWarm: !!worker,
+      modelLoaded,
+      warming,
+      python: pyPath,
+      ffmpeg: resolveFfmpeg(),
+    };
   }
 
-  // Non-blocking background warmup so the very first voice note transcribes in ~250ms instead of paying cold load.
+  // Non-blocking background preload: actually loads weights into VRAM and warms cuBLAS/Metal kernels
+  // so the very first spoken clip transcribes in ~150ms instead of paying an 8-10s cold load!
   function warmup() {
     const pyPath = findSttPython(dir);
-    if (!pyPath || worker) return false;
+    if (!pyPath || modelLoaded || warming) return false;
+    warming = true;
     const cfg = readConfig(dir).stt || {};
-    ensureWorker(pyPath, cfg.model).catch(() => {});
+    ensureWorker(pyPath, cfg.model)
+      .then(() => sendWorkerCmd({ cmd: "warmup" }, 90_000))
+      .then((res) => {
+        modelLoaded = true;
+        warming = false;
+        log(`stt warm (${res.device || "local"} ${res.model || ""}, ${res.loadMs || 0}ms)`);
+      })
+      .catch(() => { warming = false; });
     return true;
   }
 

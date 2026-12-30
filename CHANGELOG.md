@@ -5,10 +5,13 @@ All notable changes to Remora are documented here. Every release keeps the Chrom
 ## [3.1.0] - 2026-12-30
 
 ### Added
-- **Side Panel v2 Polish (0 New Permissions):**
-  - **Voice Mic Dictation:** Built-in microphone button in the Side Panel composer using browser `SpeechRecognition` (zero API keys, pulsing indicator while listening).
-  - **Target Lens Visual Thumbnail Chip:** Picking any element with Target Lens (`Alt+Shift+E`) now crops a crisp element thumbnail preview right above the composer alongside `[ref] role "name"`.
-  - **Live Step Timeline & Inline Shield Approvals:** Tool calls stream live latency/status pills (`OK read_page 24ms`) into the Side Panel, and Action Shield / Injection Guard prompts mirror inline with **Allow once** / **Cancel** buttons.
+- **Side Panel v2 & Turbo Speed (0 New Permissions):**
+  - **Persistent Warm `stream-json` Worker Pool & Speed Tiers (`server/agent-runner.mjs`):** Keeps local Antigravity CLI (`agy`) and Claude Code (`claude`) workers warm across turns with zero-PII background cache pre-warming, cutting repeat turns from 21s cold down to ~2.0-2.5s (**8x-10x faster**), plus **Fast / Balanced / Deep** speed controls, a live Ready indicator, and **+ New** chat reset.
+  - **Zero-LLM Reflex Router & Speculative Pre-Action (`extension/reflex.js`):** Executes pure browser commands (`open youtube`, `refresh`, `go back`, `scroll down`, `mute tab`, `search youtube for ...`) in `<80 ms` with 0 tokens, and starts navigating immediately on composite tasks while the warm agent loads.
+  - **Live Local Whisper Voice Dictation & Mic/Language Picker:** Split SVG microphone button (`[mic | caret]`) with input device selector, language lock (auto-defaults to browser language), live audio level meter, real VRAM background warmup (`267 ms` warm CUDA inference), and 1-click `mic-perm.html` permission helper.
+  - **Target Lens Visual Thumbnail Chip & Multi-Exit Cancel:** Picking any element with Target Lens (`Alt+Shift+E`) crops a crisp element thumbnail preview above the composer, with clean toggleable `Cancel Pick` button, `Esc` cancel from both Side Panel and page, right-click cancel, and clickable page banner `Cancel`.
+  - **Smooth 60fps Bezier SVG Cursor (`extension/overlay.js` v5):** Curved quadratic Bezier glide (`translate3d`), subtle velocity bank tilt, motion trail, click press squish + concentric ripple ring, and smooth fade-out (auto-hidden during screenshots).
+  - **Live Inline Step Feed & Shield Approvals:** AI message bubbles display a live elapsed stopwatch and inline action chips (`instant`, `active`, `ok`) alongside mirrored Action Shield / Injection Guard approval cards.
   - **9-Browser Automatic Theme Sync & Quick Starter Prompts:** Side Panel loads `themes.css` + `theme.js` to match Opera GX, Chrome, Edge, Brave, Vivaldi, Firefox, or Safari before first paint, plus 4 one-click starter prompt chips.
 - **Real 7-Task Multi-Origin Hard-DOM Browser E2E Benchmark (`bench/hard-dom-e2e.mjs`):**
   - Verified **7/7 PASS** in live Opera GX (`6.9 s` total) across 3-level nested Shadow DOM, true two-origin cross-origin iframes, Rust 12 ms canvas grid + RGB pixel probe, drag-and-drop reorder + modal isolation, 500-row truly virtualized list (`scroll({ until })` in 1 call, raised to 200-step stride cap), same-name row disambiguation + in-page grep + ad folding, and W3C WebMCP + passive Turnstile human-check detection.

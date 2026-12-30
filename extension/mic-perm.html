@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remora - Microphone Access</title>
+<link rel="stylesheet" href="themes.css">
+<script src="theme.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: var(--bg, #0c0c0f); color: var(--fg, #f4f4f6);
+    font: 14px/1.5 var(--font, system-ui, -apple-system, Segoe UI, sans-serif);
+    padding: 20px;
+  }
+  .card {
+    width: 100%; max-width: 420px; padding: 22px; border-radius: 14px;
+    background: var(--surface, #141419); border: 1px solid var(--line, #272733);
+    display: grid; gap: 12px; text-align: center;
+  }
+  .icon {
+    width: 44px; height: 44px; margin: 0 auto; border-radius: 12px;
+    display: grid; place-items: center;
+    background: rgba(225, 29, 72, 0.16); color: var(--accent, #e11d48);
+  }
+  h1 { margin: 0; font-size: 16px; }
+  p { margin: 0; color: var(--muted, #9a9aa8); font-size: 13px; }
+  button {
+    border: 0; border-radius: 9px; padding: 10px 14px; cursor: pointer;
+    font: 600 13px/1.2 inherit;
+    background: var(--accent, #e11d48); color: var(--on-accent, #fff);
+  }
+  button:hover { filter: brightness(1.1); }
+  .ok { color: #86efac; }
+  .err { color: #fca5a5; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+        <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"/>
+        <line x1="12" y1="17" x2="12" y2="21"/>
+        <line x1="8.5" y1="21" x2="15.5" y2="21"/>
+      </svg>
+    </div>
+    <h1>Allow Microphone for Remora</h1>
+    <p id="status">Requesting microphone permission so Remora can list your microphones and transcribe your voice locally...</p>
+    <button id="grantBtn" type="button">Allow Microphone</button>
+  </div>
+  <script src="mic-perm.js"></script>
+</body>
+</html>

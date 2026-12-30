@@ -7,9 +7,12 @@
 // Injected strictly on demand and cleans itself up cleanly when idle.
 (() => {
   const KEY = Symbol.for("remora.overlay");
-  if (window[KEY]?.v === 3) return;
+  if (window[KEY]?.v === 5) return;
+  try { window[KEY]?.stopLens?.(); } catch {}
 
   let lastCursor = null;
+  let cursorAnim = null;
+  let cursorFadeTimer = null;
   let pillTimer = null;
   let hiddenForShot = false;
 
@@ -23,25 +26,62 @@
     const style = document.createElement("style");
     style.textContent = `
       @keyframes remoraHalo {
-        0% { opacity: 0.96; transform: scale(0.96); box-shadow: 0 0 0 2px #e11d48, 0 0 18px rgba(225,29,72,0.55); }
-        65% { opacity: 0.78; transform: scale(1.01); box-shadow: 0 0 0 3px #e11d48, 0 0 22px rgba(225,29,72,0.35); }
+        0% { opacity: 0.92; transform: scale(0.97); box-shadow: 0 0 0 2px #e11d48, 0 0 18px rgba(225,29,72,0.5); }
+        65% { opacity: 0.72; transform: scale(1.01); box-shadow: 0 0 0 2.5px #e11d48, 0 0 22px rgba(225,29,72,0.3); }
         100% { opacity: 0; transform: scale(1.03); box-shadow: 0 0 0 1px rgba(225,29,72,0); }
+      }
+      @keyframes remoraRipple {
+        0% { opacity: 0.85; transform: translate(-50%, -50%) scale(0.28); }
+        100% { opacity: 0; transform: translate(-50%, -50%) scale(2.4); }
+      }
+      @keyframes remoraTrail {
+        0% { opacity: 0.48; transform: translate(-50%, -50%) scale(1); }
+        100% { opacity: 0; transform: translate(-50%, -50%) scale(0.25); }
       }
       @keyframes remoraPillIn {
         from { opacity: 0; transform: translateY(6px); }
         to { opacity: 1; transform: translateY(0); }
       }
       .halo {
-        position: fixed; border-radius: 7px; pointer-events: none;
-        background: rgba(225, 29, 72, 0.09);
+        position: fixed; border-radius: 8px; pointer-events: none;
+        background: rgba(225, 29, 72, 0.08);
         animation: remoraHalo 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
       }
-      .cursor {
-        position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px;
-        border-radius: 50%; pointer-events: none;
-        background: #e11d48; border: 2px solid #fff;
-        box-shadow: 0 2px 10px rgba(225, 29, 72, 0.65);
-        transition: left 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+      .cursor-wrap {
+        position: fixed; left: 0; top: 0; pointer-events: none;
+        will-change: transform, opacity;
+        transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .cursor-wrap.out { opacity: 0; }
+      .cursor-inner {
+        position: relative;
+        transform-origin: 2px 2px;
+        transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+        filter: drop-shadow(0 4px 10px rgba(225, 29, 72, 0.5)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+      }
+      .cursor-inner.pressing { transform: scale(0.82); }
+      .cursor-svg { display: block; width: 22px; height: 22px; }
+      .cursor-tag {
+        position: absolute; left: 16px; top: 17px; white-space: nowrap;
+        font: 600 10.5px/1.2 system-ui, -apple-system, Segoe UI, sans-serif;
+        letter-spacing: 0.01em; color: #fff;
+        background: linear-gradient(135deg, #e11d48, #be123c);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        border-radius: 999px; padding: 2.5px 8px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+      }
+      .cursor-ripple {
+        position: fixed; width: 24px; height: 24px; border-radius: 50%;
+        pointer-events: none; border: 2px solid #fb7185;
+        background: rgba(225, 29, 72, 0.16);
+        box-shadow: 0 0 14px rgba(225, 29, 72, 0.5);
+        animation: remoraRipple 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+      .cursor-trail {
+        position: fixed; width: 8px; height: 8px; border-radius: 50%;
+        pointer-events: none; background: rgba(225, 29, 72, 0.55);
+        box-shadow: 0 0 10px rgba(225, 29, 72, 0.5);
+        animation: remoraTrail 260ms ease-out forwards;
       }
       .pill {
         position: fixed; bottom: 16px; right: 16px; pointer-events: none;
@@ -51,7 +91,9 @@
         border: 1px solid rgba(225, 29, 72, 0.55); border-radius: 999px;
         padding: 7px 13px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
         animation: remoraPillIn 160ms ease forwards;
+        transition: opacity 260ms ease, transform 260ms ease;
       }
+      .pill.out { opacity: 0; transform: translateY(6px); }
       .pill-dot {
         width: 7px; height: 7px; border-radius: 50%; background: #e11d48;
         box-shadow: 0 0 8px #e11d48;
@@ -73,11 +115,18 @@
       }
       .lens-bar {
         position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-        pointer-events: none; font: 600 12px/1.3 system-ui, -apple-system, Segoe UI, sans-serif;
+        pointer-events: auto; display: flex; align-items: center; gap: 10px;
+        font: 600 12px/1.3 system-ui, -apple-system, Segoe UI, sans-serif;
         background: rgba(15, 23, 42, 0.94); color: #f8fafc;
-        border: 1px solid #38bdf8; border-radius: 999px; padding: 7px 14px;
+        border: 1px solid #38bdf8; border-radius: 999px; padding: 6px 10px 6px 14px;
         box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
       }
+      .lens-cancel {
+        flex: none; border: 0; border-radius: 999px; padding: 3px 9px;
+        font: 600 11px/1.2 system-ui, -apple-system, Segoe UI, sans-serif;
+        background: rgba(225, 29, 72, 0.9); color: #fff; cursor: pointer;
+      }
+      .lens-cancel:hover { filter: brightness(1.12); }
       .card {
         position: fixed; top: 16px; right: 16px; width: 340px; max-width: calc(100vw - 32px);
         pointer-events: auto; font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
@@ -110,7 +159,7 @@
   function cleanupIfIdle() {
     const host = document.getElementById("__remora_overlay_host");
     if (!host?.shadowRoot) return;
-    if (!host.shadowRoot.querySelector(".halo, .card, .pill, .cursor, .lens-box, .lens-bar")) {
+    if (!host.shadowRoot.querySelector(".halo, .card, .pill, .cursor-wrap, .cursor-ripple, .cursor-trail, .lens-box, .lens-bar")) {
       host.remove();
     }
   }
@@ -138,15 +187,130 @@
       pill.append(dot, text, hint);
       host.shadowRoot.appendChild(pill);
     }
+    pill.classList.remove("out");
     pill.querySelector(".pill-text").textContent = String(label || "Remora active").slice(0, 60);
     clearTimeout(pillTimer);
+    clearTimeout(cursorFadeTimer);
     pillTimer = setTimeout(() => {
-      const p = document.getElementById("__remora_overlay_host")?.shadowRoot?.querySelector(".pill");
-      if (p) p.remove();
-      const c = document.getElementById("__remora_overlay_host")?.shadowRoot?.querySelector(".cursor");
-      if (c) c.remove();
-      cleanupIfIdle();
-    }, 1800);
+      const root = document.getElementById("__remora_overlay_host")?.shadowRoot;
+      const p = root?.querySelector(".pill");
+      const c = root?.querySelector(".cursor-wrap");
+      if (p) p.classList.add("out");
+      if (c) c.classList.add("out");
+      cursorFadeTimer = setTimeout(() => {
+        if (p?.classList.contains("out")) p.remove();
+        if (c?.classList.contains("out")) c.remove();
+        cleanupIfIdle();
+      }, 300);
+    }, 2600);
+  }
+
+  function spawnRipple(host, x, y) {
+    const r = document.createElement("div");
+    r.className = "cursor-ripple";
+    r.style.left = `${x}px`;
+    r.style.top = `${y}px`;
+    host.shadowRoot.appendChild(r);
+    setTimeout(() => { r.remove(); cleanupIfIdle(); }, 460);
+  }
+
+  function spawnTrail(host, x, y) {
+    const t = document.createElement("div");
+    t.className = "cursor-trail";
+    t.style.left = `${x}px`;
+    t.style.top = `${y}px`;
+    host.shadowRoot.appendChild(t);
+    setTimeout(() => { t.remove(); cleanupIfIdle(); }, 280);
+  }
+
+  function ensureCursor(host, startX, startY) {
+    let wrap = host.shadowRoot.querySelector(".cursor-wrap");
+    if (wrap) {
+      wrap.classList.remove("out");
+      return wrap;
+    }
+    wrap = document.createElement("div");
+    wrap.className = "cursor-wrap out";
+    wrap.style.transform = `translate3d(${startX}px, ${startY}px, 0)`;
+    const inner = document.createElement("div");
+    inner.className = "cursor-inner";
+    inner.innerHTML = `<svg class="cursor-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.2 2.8L19.6 11.1C20.6 11.6 20.4 13.1 19.3 13.4L13.1 15.0L10.2 20.6C9.7 21.6 8.2 21.4 8.0 20.3L3.1 4.1C2.8 3.2 3.4 2.4 4.2 2.8Z" fill="#e11d48" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg><span class="cursor-tag">Remora</span>`;
+    wrap.appendChild(inner);
+    host.shadowRoot.appendChild(wrap);
+    requestAnimationFrame(() => wrap.classList.remove("out"));
+    return wrap;
+  }
+
+  function glideCursor(host, tx, ty, kind, verb) {
+    if (cursorAnim?.raf) cancelAnimationFrame(cursorAnim.raf);
+    const sx = cursorAnim ? cursorAnim.x : (lastCursor ? lastCursor.x : Math.min(innerWidth - 24, tx + 110));
+    const sy = cursorAnim ? cursorAnim.y : (lastCursor ? lastCursor.y : Math.min(innerHeight - 24, ty + 85));
+    const wrap = ensureCursor(host, sx, sy);
+    const inner = wrap.querySelector(".cursor-inner");
+    const tag = wrap.querySelector(".cursor-tag");
+    if (tag) tag.textContent = verb ? `Remora · ${verb}` : "Remora";
+
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const dist = Math.hypot(dx, dy);
+
+    // Quadratic Bezier control point gives a natural hand-curved sweep instead of robotic linear motion.
+    const nx = dist > 1 ? -dy / dist : 0;
+    const ny = dist > 1 ? dx / dist : 0;
+    const bend = Math.min(46, Math.max(8, dist * 0.14)) * (dx >= 0 ? -1 : 1);
+    const cx = (sx + tx) / 2 + nx * bend;
+    const cy = (sy + ty) / 2 + ny * bend;
+
+    const dur = Math.min(440, Math.max(200, Math.round(180 + dist * 0.28)));
+    const t0 = performance.now();
+    let lastTrailAt = 0;
+
+    const state = { x: sx, y: sy, raf: 0 };
+    cursorAnim = state;
+
+    const onArrive = () => {
+      state.x = tx;
+      state.y = ty;
+      lastCursor = { x: tx, y: ty };
+      wrap.style.transform = `translate3d(${tx}px, ${ty}px, 0) rotate(0deg)`;
+      if (kind === "click" || kind === "drag") {
+        inner.classList.add("pressing");
+        spawnRipple(host, tx, ty);
+        setTimeout(() => inner.classList.remove("pressing"), 115);
+      }
+      if (cursorAnim === state) cursorAnim = null;
+    };
+
+    if (dist < 4) {
+      onArrive();
+      return;
+    }
+
+    const step = (now) => {
+      const u = Math.min(1, (now - t0) / dur);
+      // Smooth quintic ease-out: quick launch, silky damped landing.
+      const ease = 1 - Math.pow(1 - u, 3.6);
+      const inv = 1 - ease;
+      const x = inv * inv * sx + 2 * inv * ease * cx + ease * ease * tx;
+      const y = inv * inv * sy + 2 * inv * ease * cy + ease * ease * ty;
+      // Subtle velocity-coupled bank/tilt while sweeping, smoothly settling back to 0 deg on arrival.
+      const vx = x - state.x;
+      const tilt = Math.max(-11, Math.min(11, vx * 0.55)) * (1 - ease);
+      state.x = x;
+      state.y = y;
+      wrap.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+
+      if (dist > 60 && u > 0.08 && u < 0.85 && now - lastTrailAt > 42) {
+        lastTrailAt = now;
+        spawnTrail(host, x + 2, y + 2);
+      }
+      if (u < 1) {
+        state.raf = requestAnimationFrame(step);
+      } else {
+        onArrive();
+      }
+    };
+    state.raf = requestAnimationFrame(step);
   }
 
   function flashHalo(rect, kind = "click", label = "") {
@@ -162,24 +326,10 @@
     host.shadowRoot.appendChild(el);
     setTimeout(() => { el.remove(); cleanupIfIdle(); }, 540);
 
-    // Gliding cursor dot
     const tx = Math.round(rect.x + rect.width / 2);
     const ty = Math.round(rect.y + rect.height / 2);
-    let cur = host.shadowRoot.querySelector(".cursor");
-    if (!cur) {
-      cur = document.createElement("div");
-      cur.className = "cursor";
-      cur.style.left = `${lastCursor ? lastCursor.x : tx}px`;
-      cur.style.top = `${lastCursor ? lastCursor.y : ty}px`;
-      host.shadowRoot.appendChild(cur);
-    }
-    requestAnimationFrame(() => {
-      cur.style.left = `${tx}px`;
-      cur.style.top = `${ty}px`;
-    });
-    lastCursor = { x: tx, y: ty };
-
     const verb = kind === "type" ? "Typing" : kind === "drag" ? "Dragging" : kind === "hover" ? "Hovering" : "Clicking";
+    glideCursor(host, tx, ty, kind, verb);
     showPill(label ? `Remora · ${verb} ${label}` : `Remora · ${verb}`);
     return true;
   }
@@ -287,12 +437,18 @@
   function stopLens() {
     if (!lensState) return false;
     const s = lensState;
+    if (s.token) {
+      const cur = lensPending.get(s.token);
+      if (cur && cur.status === "waiting") lensPending.set(s.token, { status: "cancelled" });
+    }
     window.removeEventListener("mousemove", s.onMove, true);
     window.removeEventListener("pointerdown", s.blockEvent, true);
     window.removeEventListener("mousedown", s.blockEvent, true);
     window.removeEventListener("mouseup", s.blockEvent, true);
     window.removeEventListener("click", s.onClick, true);
+    window.removeEventListener("contextmenu", s.onContextMenu, true);
     window.removeEventListener("keydown", s.onKey, true);
+    document.removeEventListener("keydown", s.onKey, true);
     s.box?.remove();
     s.tag?.remove();
     s.bar?.remove();
@@ -303,7 +459,7 @@
 
   const lensPending = new Map();
 
-  function startLens({ token, message = "Click any element to pick it (Up = parent, Down = child, Esc = cancel)" } = {}) {
+  function startLens({ token, message = "Click any element to pick (Up/Down resize, Esc or right-click to cancel)" } = {}) {
     stopLens();
     const tok = token || `lens-${Date.now().toString(36)}`;
     const host = ensureHost();
@@ -315,11 +471,25 @@
     tag.style.display = "none";
     const bar = document.createElement("div");
     bar.className = "lens-bar";
-    bar.textContent = message;
+    const barMsg = document.createElement("span");
+    barMsg.textContent = message;
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "lens-cancel";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      lensPending.set(tok, { status: "cancelled" });
+      stopLens();
+    });
+    bar.append(barMsg, cancelBtn);
     host.shadowRoot.append(box, tag, bar);
 
     let current = null;
     const history = [];
+
+    const isOverlayTarget = (ev) => ev.target?.id === "__remora_overlay_host" || ev.composedPath?.().includes(bar);
 
     const paint = (el) => {
       if (!el || !el.isConnected) return;
@@ -339,6 +509,7 @@
     };
 
     const onMove = (ev) => {
+      if (isOverlayTarget(ev)) return;
       const el = deepElementAt(ev.clientX, ev.clientY);
       if (!el || el.id === "__remora_overlay_host") return;
       history.length = 0;
@@ -346,12 +517,21 @@
     };
 
     const blockEvent = (ev) => {
+      if (isOverlayTarget(ev)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       ev.stopPropagation();
     };
 
+    const onContextMenu = (ev) => {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      lensPending.set(tok, { status: "cancelled" });
+      stopLens();
+    };
+
     const onClick = (ev) => {
+      if (isOverlayTarget(ev)) return;
       blockEvent(ev);
       const el = current || deepElementAt(ev.clientX, ev.clientY);
       if (!el || el.id === "__remora_overlay_host") return;
@@ -402,13 +582,15 @@
     };
 
     lensPending.set(tok, { status: "waiting" });
-    lensState = { token: tok, box, tag, bar, onMove, blockEvent, onClick, onKey };
+    lensState = { token: tok, box, tag, bar, onMove, blockEvent, onClick, onContextMenu, onKey };
     window.addEventListener("mousemove", onMove, true);
     window.addEventListener("pointerdown", blockEvent, true);
     window.addEventListener("mousedown", blockEvent, true);
     window.addEventListener("mouseup", blockEvent, true);
     window.addEventListener("click", onClick, true);
+    window.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onKey, true);
     return { started: true, token: tok };
   }
 
@@ -420,7 +602,7 @@
   }
 
   Object.defineProperty(window, KEY, {
-    value: { v: 3, flashHalo, showPill, setHidden, showCard, pollCard, dismissCard, startLens, pollLens, stopLens },
+    value: { v: 5, flashHalo, showPill, setHidden, showCard, pollCard, dismissCard, startLens, pollLens, stopLens },
     configurable: true,
   });
 })();

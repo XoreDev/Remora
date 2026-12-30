@@ -122,6 +122,10 @@ def main():
                 req_id = req.get("id")
                 if req.get("cmd") == "ping":
                     resp = {"id": req_id, "ok": True, "device": active_device, "model": mlx_repo, "loaded": warmed}
+                elif req.get("cmd") == "warmup":
+                    t0 = time.perf_counter()
+                    warm_mlx()
+                    resp = {"id": req_id, "ok": True, "device": active_device, "model": mlx_repo, "loaded": True, "loadMs": int((time.perf_counter() - t0) * 1000)}
                 elif req.get("cmd") == "quit":
                     sys.stdout.write(json.dumps({"id": req_id, "ok": True}) + "\n")
                     sys.stdout.flush()
@@ -175,8 +179,10 @@ def main():
     active_device = device
     active_compute = compute_type
 
+    warmed = False
+
     def load_model():
-        nonlocal model, active_device, active_compute
+        nonlocal model, active_device, active_compute, warmed
         if model is not None:
             return model
         try:
@@ -190,8 +196,22 @@ def main():
                 raise
         return model
 
+    def warm_model():
+        nonlocal warmed
+        m = load_model()
+        if not warmed:
+            # Tiny 0.2s silent forward pass initializes cuBLAS / CTranslate2 kernels so first real clip is ~150ms.
+            try:
+                segs, _ = m.transcribe(np.zeros(3200, dtype=np.float32), beam_size=1, vad_filter=False, without_timestamps=True)
+                for _ in segs:
+                    pass
+            except Exception:
+                pass
+            warmed = True
+        return m
+
     if "--preload" in sys.argv:
-        load_model()
+        warm_model()
 
     sys.stdout.write(json.dumps({"ready": True, "device": active_device, "model": model_name}) + "\n")
     sys.stdout.flush()
@@ -205,7 +225,11 @@ def main():
             req = json.loads(line)
             req_id = req.get("id")
             if req.get("cmd") == "ping":
-                resp = {"id": req_id, "ok": True, "device": active_device, "model": model_name, "loaded": model is not None}
+                resp = {"id": req_id, "ok": True, "device": active_device, "model": model_name, "loaded": model is not None and warmed}
+            elif req.get("cmd") == "warmup":
+                t0 = time.perf_counter()
+                warm_model()
+                resp = {"id": req_id, "ok": True, "device": active_device, "model": model_name, "loaded": True, "loadMs": int((time.perf_counter() - t0) * 1000)}
             elif req.get("cmd") == "quit":
                 sys.stdout.write(json.dumps({"id": req_id, "ok": True}) + "\n")
                 sys.stdout.flush()
@@ -217,14 +241,22 @@ def main():
                 t0 = time.perf_counter()
                 m = load_model()
                 lang = req.get("language") or None
+                fast = bool(req.get("fast"))
                 audio_in = load_pcm_wav_16k(wav)
-                seg_iter, info = m.transcribe(
-                    audio_in,
-                    language=lang,
-                    beam_size=int(req.get("beamSize") or 1),
-                    vad_filter=True,
-                    vad_parameters={"min_silence_duration_ms": 350},
-                )
+                dur_sec = (len(audio_in) / 16000.0) if isinstance(audio_in, np.ndarray) else 999.0
+                use_vad = not (fast and dur_sec < 15.0)
+                t_kwargs = {
+                    "language": lang,
+                    "beam_size": int(req.get("beamSize") or 1),
+                    "vad_filter": use_vad,
+                }
+                if use_vad:
+                    t_kwargs["vad_parameters"] = {"min_silence_duration_ms": 350}
+                if fast:
+                    t_kwargs["condition_on_previous_text"] = False
+                    t_kwargs["without_timestamps"] = True
+                seg_iter, info = m.transcribe(audio_in, **t_kwargs)
+                warmed = True
                 segments = []
                 parts = []
                 for s in seg_iter:

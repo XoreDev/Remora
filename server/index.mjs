@@ -506,7 +506,45 @@ class Bridge {
           try {
             const p = msg.params || {};
             if (msg.method === "__sp_agents") return reply({ result: await agentRunner.detectAgents(!!p.force) });
+            if (msg.method === "__sp_agent_warm") {
+              const res = await agentRunner.warmupAgent({
+                agent: p.agent || "auto",
+                speed: p.speed || "fast",
+                model: p.model || "",
+                primeCache: p.primeCache !== false,
+              });
+              return reply({ result: res });
+            }
+            if (msg.method === "__sp_agent_status") return reply({ result: agentRunner.getWarmStatus() });
+            if (msg.method === "__sp_reset") {
+              agentRunner.resetSessions(p.agent || null);
+              if (p.rewarm !== false) {
+                agentRunner.warmupAgent({ agent: p.agent || "auto", speed: p.speed || "fast", primeCache: true }).catch(() => {});
+              }
+              return reply({ result: { reset: true, ...agentRunner.getWarmStatus() } });
+            }
             if (msg.method === "__sp_stop") return reply({ result: { stopped: p.runId ? agentRunner.stop(p.runId) : agentRunner.stopAll("Stopped by user.") } });
+            if (msg.method === "__sp_stt_status") {
+              if (p.warmup) audioEngine.warmup();
+              return reply({ result: audioEngine.status() });
+            }
+            if (msg.method === "__sp_transcribe") {
+              const res = await audioEngine.processAudio(
+                { ok: true, engine: "mic", mime: p.mime || "audio/wav", base64: p.base64 || "" },
+                { transcribe: true, saveAudio: false, language: p.language || null, fast: p.fast !== false }
+              );
+              return reply({
+                result: {
+                  ok: !!res.ok,
+                  text: res.text ?? "",
+                  language: res.language || null,
+                  inferMs: res.inferMs ?? null,
+                  peakDb: res.peakDb ?? null,
+                  sttNote: res.sttNote || null,
+                  error: res.error || null,
+                },
+              });
+            }
             if (msg.method === "__sp_watchers") {
               if (p.action === "add") return reply({ result: watcherEngine.add(p) });
               if (p.action === "remove") return reply({ result: watcherEngine.remove(p.id) });
@@ -532,7 +570,12 @@ class Bridge {
         agentRunner.run({
           runId: msg.runId,
           agent: msg.agent || "auto",
+          speed: msg.speed || "fast",
           prompt: msg.prompt || "",
+          preActionNote: msg.preActionNote || "",
+          tabId: msg.tabId ?? null,
+          tabUrl: msg.tabUrl || "",
+          tabTitle: msg.tabTitle || "",
           pageContext: msg.pageContext || "",
           pickedElement: msg.pickedElement || null,
           onEvent: (event) => {
@@ -695,6 +738,14 @@ class Bridge {
   broadcastAutopilot(summary) {
     if (this.mode !== "hub") return;
     const msg = JSON.stringify({ type: "autopilot", summary });
+    for (const slot of this.browsers.values()) {
+      if (slot.sock?.readyState === WebSocket.OPEN) slot.sock.send(msg);
+    }
+  }
+
+  broadcastSpWarm(status) {
+    if (this.mode !== "hub") return;
+    const msg = JSON.stringify({ type: "sp_warm", status });
     for (const slot of this.browsers.values()) {
       if (slot.sock?.readyState === WebSocket.OPEN) slot.sock.send(msg);
     }
@@ -943,7 +994,10 @@ const workflowEngine = createWorkflowEngine({
     return r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
   },
 });
-const agentRunner = createAgentRunner({ log });
+const agentRunner = createAgentRunner({
+  log,
+  onWarmStatus: (st) => bridge.broadcastSpWarm(st),
+});
 const watcherEngine = createWatcherEngine({ dir: DIR, getNative, log });
 const playbookEngine = createPlaybookEngine({ dir: DIR });
 

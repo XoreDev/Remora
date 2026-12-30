@@ -15,6 +15,7 @@ import { domInput, runUserCode, viewportInfo, putFiles, dragPoints, dragDom } fr
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 import { createActivityLog } from "./bg/activity.js";
 import { classifyRisk, scanPromptInjection, normalizeBlockedDomains, isDomainBlocked } from "./bg/shield.js";
+import { parseReflex } from "./reflex.js";
 
 const activity = createActivityLog(api);
 let uxPrefs = { ghostHalo: true, actionShield: false, nativeFallback: false };
@@ -310,6 +311,10 @@ async function connect({ manual = false } = {}) {
       api.runtime.sendMessage({ type: "sp_event", event: msg.event }).catch(() => {});
       return;
     }
+    if (msg.type === "sp_warm") {
+      api.runtime.sendMessage({ type: "sp_warm", status: msg.status }).catch(() => {});
+      return;
+    }
     if (msg.type === "config") {
       if ("nativeFallback" in msg) {
         uxPrefs.nativeFallback = !!msg.nativeFallback;
@@ -464,23 +469,59 @@ async function captureElementThumb(tabId, rect) {
   }
 }
 
-async function pickElementInTab(tabId, message = "Click any element to pick it (Up = parent, Down = child, Esc = cancel)", timeoutMs = 120_000) {
-  await ensureOverlay(tabId);
-  const token = `lens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  await inject(tabId, (p) => window[Symbol.for("remora.overlay")]?.startLens(p), [{ token, message }], undefined, 2500);
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await sleep(180);
-    const st = await inject(tabId, (t) => window[Symbol.for("remora.overlay")]?.pollLens(t), [token], undefined, 1500).catch(() => ({ status: "gone" }));
-    if (!st || st.status === "waiting") continue;
-    if (st.status === "done" && st.picked?.rect) {
-      const thumb = await captureElementThumb(tabId, st.picked.rect);
-      if (thumb) st.picked.thumbnailDataUrl = thumb;
-    }
-    return st;
+let activeLens = null;
+
+async function cancelActiveLens() {
+  const cur = activeLens;
+  if (!cur) return false;
+  cur.cancelled = true;
+  activeLens = null;
+  await inject(cur.tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
+  api.runtime.sendMessage({ type: "lens_state", active: false }).catch(() => {});
+  return true;
+}
+
+async function pickElementInTab(tabId, message = "Click any element to pick (Up/Down resize, Esc or right-click to cancel)", timeoutMs = 120_000) {
+  if (activeLens) await cancelActiveLens();
+  try {
+    await ensureOverlay(tabId);
+  } catch {
+    return { status: "restricted", error: "Target Lens cannot run on browser or Web Store internal pages. Switch to a regular website tab." };
   }
-  await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
-  return { status: "timeout" };
+  const token = `lens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const started = await inject(tabId, (p) => window[Symbol.for("remora.overlay")]?.startLens(p), [{ token, message }], undefined, 2500).catch(() => null);
+  if (!started?.started) {
+    return { status: "restricted", error: "Target Lens could not attach to this page." };
+  }
+  const session = { tabId, token, cancelled: false };
+  activeLens = session;
+  api.runtime.sendMessage({ type: "lens_state", active: true }).catch(() => {});
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (Date.now() < deadline) {
+      if (session.cancelled) {
+        await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
+        return { status: "cancelled" };
+      }
+      await sleep(160);
+      if (session.cancelled) {
+        await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
+        return { status: "cancelled" };
+      }
+      const st = await inject(tabId, (t) => window[Symbol.for("remora.overlay")]?.pollLens(t), [token], undefined, 1500).catch(() => ({ status: "gone" }));
+      if (!st || st.status === "waiting") continue;
+      if (st.status === "done" && st.picked?.rect) {
+        const thumb = await captureElementThumb(tabId, st.picked.rect);
+        if (thumb) st.picked.thumbnailDataUrl = thumb;
+      }
+      return st;
+    }
+    await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
+    return { status: "timeout" };
+  } finally {
+    if (activeLens === session) activeLens = null;
+    api.runtime.sendMessage({ type: "lens_state", active: false }).catch(() => {});
+  }
 }
 
 const spShieldAnswers = new Map();
@@ -506,8 +547,12 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!t?.id) return sendResponse({ ok: false, error: "No active tab." });
       const res = await pickElementInTab(t.id, msg.message);
       if (res.status === "done" && res.picked) return sendResponse({ ok: true, picked: res.picked });
-      return sendResponse({ ok: false, status: res.status });
+      return sendResponse({ ok: false, status: res.status, error: res.error });
     }).catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === "stop_lens") {
+    cancelActiveLens().then((stopped) => sendResponse({ ok: true, stopped })).catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
   }
   if (msg?.type === "sp_shield_reply") {
@@ -517,21 +562,120 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg?.type === "sp_rpc") {
     if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
-    sendBridgeSp("sp_rpc", { method: msg.method, params: msg.params || {} }).then(sendResponse);
+    const rpcTimeout = msg.method === "__sp_transcribe" ? 30_000 : 15_000;
+    sendBridgeSp("sp_rpc", { method: msg.method, params: msg.params || {} }, rpcTimeout).then(sendResponse);
     return true;
   }
   if (msg?.type === "sp_run") {
     if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
+    const runId = msg.runId || `sp-${Date.now().toString(36)}`;
+    const emitSp = (event) => api.runtime.sendMessage({ type: "sp_event", event: { runId, ...event } }).catch(() => {});
+
+    const executeReflexOpen = async (reflex, activeTab) => {
+      if (isDomainBlocked(reflex.url, blockedDomains)) {
+        throw new Error(`Blocked by your Remora Domain Blocklist: ${reflex.url}`);
+      }
+      const needNewTab = reflex.newTab || !activeTab?.id || !/^https?:/i.test(activeTab.url || "");
+      let targetTab;
+      if (needNewTab) {
+        targetTab = await api.tabs.create({ url: reflex.url, active: true });
+      } else {
+        targetTab = await api.tabs.update(activeTab.id, { url: reflex.url, active: true });
+      }
+      return targetTab;
+    };
+
+    const waitTabReady = async (tabId, maxMs = 2400) => {
+      const deadline = Date.now() + maxMs;
+      while (Date.now() < deadline) {
+        const cur = await api.tabs.get(tabId).catch(() => null);
+        if (!cur) return null;
+        if (cur.status === "complete") {
+          await sleep(180);
+          return cur;
+        }
+        await sleep(120);
+      }
+      return api.tabs.get(tabId).catch(() => null);
+    };
+
     api.tabs.query({ active: true, currentWindow: true }).then(async ([t]) => {
+      const reflex = msg.pickedElement ? null : parseReflex(msg.prompt || "");
+
+      // Tier 1: Zero-LLM Instant Reflex (<80ms, 0 tokens!)
+      if (reflex?.tier === "instant") {
+        if (pause.paused) return sendResponse({ ok: false, error: "Remora is paused. Click Resume first." });
+        const t0 = Date.now();
+        emitSp({ type: "start", agent: "reflex", label: "Remora Instant" });
+        try {
+          if (reflex.action === "open_url") {
+            await executeReflexOpen(reflex, t);
+          } else if (reflex.action === "reload" && t?.id) {
+            await api.tabs.reload(t.id);
+          } else if (reflex.action === "back" && t?.id) {
+            await api.tabs.goBack(t.id);
+          } else if (reflex.action === "forward" && t?.id) {
+            await api.tabs.goForward(t.id);
+          } else if (reflex.action === "new_tab") {
+            await api.tabs.create({ active: true });
+          } else if (reflex.action === "close_tab" && t?.id) {
+            await api.tabs.remove(t.id);
+          } else if (reflex.action === "mute_tab" && t?.id) {
+            await api.tabs.update(t.id, { muted: !!reflex.muted });
+          } else if (reflex.action === "scroll" && t?.id) {
+            await handlers.scroll({ tabId: t.id, direction: reflex.direction, amount: 650 });
+          } else {
+            throw new Error("No active tab for that command.");
+          }
+          const ms = Date.now() - t0;
+          emitSp({ type: "tool_done", tool: `instant:${reflex.action}`, label: reflex.label, ms, ok: true, instant: true });
+          emitSp({ type: "done", text: `${reflex.label} (${ms} ms).` });
+          return sendResponse({ ok: true, instant: true });
+        } catch (e) {
+          emitSp({ type: "error", error: e.message || String(e) });
+          return sendResponse({ ok: false, error: e.message || String(e) });
+        }
+      }
+
+      // Tier 2: Speculative Pre-Action (<100ms visible browser motion, then warm LLM finishes in 1 click!)
+      let targetTab = t;
+      let preActionNote = "";
+      let effectivePrompt = msg.prompt || "";
+      if (reflex?.tier === "pre_action" && !pause.paused) {
+        const t0 = Date.now();
+        emitSp({ type: "tool_start", tool: "instant:open", label: `${reflex.label}...`, instant: true });
+        try {
+          const opened = await executeReflexOpen(reflex, t);
+          const openMs = Date.now() - t0;
+          emitSp({ type: "tool_done", tool: "instant:open", label: reflex.label, ms: openMs, ok: true, instant: true });
+          emitSp({ type: "tool_start", tool: "read_page", label: "Waiting for page elements...", instant: true });
+          const readyTab = opened?.id ? await waitTabReady(opened.id, 2400) : opened;
+          targetTab = readyTab || opened || t;
+          preActionNote = `Remora ALREADY ${reflex.label} in tab ${targetTab?.id} (${targetTab?.url || reflex.url}). Do NOT open another tab or navigate again. Fulfill only the remaining task using the DOM snapshot below.`;
+          effectivePrompt = reflex.remainingPrompt || msg.prompt || "";
+        } catch {
+          // If pre-action fails (e.g. blocked domain), fall back cleanly to normal prompt.
+        }
+      }
+
       let pageContext = "";
-      if (t?.id && /^https?:/i.test(t.url || "")) {
-        const snap = await handlers.read_page({ tabId: t.id, maxChars: 4000 }).catch(() => "");
-        pageContext = String(snap || "").slice(0, 4000);
+      if (targetTab?.id && /^https?:/i.test(targetTab.url || "") && !isDomainBlocked(targetTab.url || "", blockedDomains)) {
+        const tSnap = Date.now();
+        const snap = await handlers.read_page({ tabId: targetTab.id, maxChars: 2400 }).catch(() => "");
+        pageContext = String(snap || "").slice(0, 2400);
+        if (preActionNote) {
+          emitSp({ type: "tool_done", tool: "read_page", label: "Captured page elements", ms: Date.now() - tSnap, ok: !!pageContext, instant: true });
+        }
       }
       const res = await sendBridgeSp("sp_run", {
-        runId: msg.runId,
+        runId,
         agent: msg.agent || "auto",
-        prompt: msg.prompt || "",
+        speed: msg.speed || "fast",
+        prompt: effectivePrompt,
+        preActionNote,
+        tabId: targetTab?.id ?? null,
+        tabUrl: targetTab?.url || "",
+        tabTitle: targetTab?.title || "",
         pageContext,
         pickedElement: msg.pickedElement || null,
       }, 10_000);
@@ -1643,7 +1787,11 @@ async function grabVoiceNote(tab, { ref = null, silent = true, waitMs = 3500 } =
 api.tabs.onRemoved.addListener((id) => {
   stopTypingPulse(id);
   watchBindings.delete(id);
+  if (activeLens?.tabId === id) cancelActiveLens().catch(() => {});
   if (listenGrants.has(id)) stopTabListen(id, "the tab was closed").catch(() => {});
+});
+api.tabs.onActivated?.addListener(({ tabId }) => {
+  if (activeLens && activeLens.tabId !== tabId) cancelActiveLens().catch(() => {});
 });
 api.tabs.onUpdated.addListener((id, info) => {
   if (info.url) stopTypingPulse(id);
@@ -2455,9 +2603,11 @@ const handlers = {
     return withChanges(tab, changes, async () => {
       if (d === "dom") {
         const r = await dom(tab, "hover", { ref: ref != null ? normRef(ref) : null, x: p0?.x, y: p0?.y });
+        if (r?.x != null && r?.y != null) fireGhostHalo(tab, { x: r.x - 18, y: r.y - 14, width: 36, height: 28 }, "hover");
         return `hovering over ${r.target} via dom${noteText(r)}${fallbackNote}`;
       }
       const p = ref != null ? await point(tab, { ref }) : p0;
+      fireGhostHalo(tab, { x: p.x - 18, y: p.y - 14, width: 36, height: 28 }, "hover");
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
       return `hovering at (${Math.round(p.x)}, ${Math.round(p.y)}) via cdp`;
     }, null, { d });
@@ -3107,6 +3257,7 @@ self.remoraTriggerCommand = (cmd) => (cmd === "pause-remora" ? setPaused(true, "
 api.commands?.onCommand?.addListener((cmd) => {
   if (cmd === "pause-remora") setPaused(true, "Paused via keyboard shortcut.").catch(() => {});
   if (cmd === "pick-element") {
+    if (activeLens) { cancelActiveLens().catch(() => {}); return; }
     api.tabs.query({ active: true, currentWindow: true }).then(async ([t]) => {
       if (!t?.id) return;
       const res = await pickElementInTab(t.id);
