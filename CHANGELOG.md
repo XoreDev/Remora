@@ -2,6 +2,15 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
+## [2.0.1] - 2026-12-30
+
+### Improved
+- **Automatic Connector Updates for `npx` Users:** `setup/init.mjs` and README now configure `npx -y remora-mcp@latest` so restarting your AI app automatically pulls the latest connector instead of reusing a stale `_npx` cache.
+- **Toolbar Update Badge (`↑`):** The Remora browser toolbar icon now displays an accented `↑` badge whenever a Chrome Web Store update is staged or the local connector is behind the extension, clearing back to `ON` as soon as versions sync.
+- **Unmissable First-Time AI Update Prompt:** The first `[Remora Update]` notice in a session is prepended with an explicit `ACTION REQUIRED` prompt instructing the AI to notify you (with clickable Yes/No buttons where supported) instead of burying it at the end of a tool response; subsequent calls stay compact.
+
+---
+
 ## [2.0.0] - 2026-12-30
 
 ### Added

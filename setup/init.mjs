@@ -47,7 +47,7 @@ const CANDIDATES = process.platform === "win32"
       ];
 
 const serverEntry = USE_NPX
-  ? { command: "npx", args: ["-y", "remora-mcp"] }
+  ? { command: "npx", args: ["-y", "remora-mcp@latest"] }
   : { command: "node", args: [ENTRY] };
 const report = [];
 
@@ -80,10 +80,10 @@ console.log(JSON.stringify({
   entry: serverEntry,
   clients: report,
   claudeCodeCmd: USE_NPX
-    ? "claude mcp add remora --scope user -- npx -y remora-mcp"
+    ? "claude mcp add remora --scope user -- npx -y remora-mcp@latest"
     : `claude mcp add remora --scope user -- node "${ENTRY}"`,
   ...(process.platform === "darwin" ? {
     safariAppCmd: `node "${path.join(REPO, "build", "safari-xcode.mjs")}" --build`,
-    launchAgentCmd: USE_NPX ? "npx -y remora-mcp daemon install-startup" : `node "${path.join(REPO, "setup", "daemon.mjs")}" install-startup`,
+    launchAgentCmd: USE_NPX ? "npx -y remora-mcp@latest daemon install-startup" : `node "${path.join(REPO, "setup", "daemon.mjs")}" install-startup`,
   } : {}),
 }, null, 2));

@@ -49,19 +49,19 @@ Because Remora runs inside your real browser with native file uploads, compact D
 2. **Add the Remora MCP server (one command, no `git clone` needed):**
    - **Auto-configure Claude Desktop, Cursor, Antigravity & Windsurf:**
      ```bash
-     npx -y remora-mcp init
+     npx -y remora-mcp@latest init
      ```
    - **Claude Code:**
      ```bash
-     claude mcp add remora --scope user -- npx -y remora-mcp
+     claude mcp add remora --scope user -- npx -y remora-mcp@latest
      ```
    - **Manual `mcpServers` JSON (any MCP client):**
      ```json
-     "remora": { "command": "npx", "args": ["-y", "remora-mcp"] }
+     "remora": { "command": "npx", "args": ["-y", "remora-mcp@latest"] }
      ```
 3. **Pair in one click:** click the Remora icon in your toolbar → press **Get token** → approve the 6-digit code:
    ```bash
-   npx -y remora-mcp pair approve <code>
+   npx -y remora-mcp@latest pair approve <code>
    ```
    *(Or just read the 6-digit code to your AI assistant and it approves it for you.)*
 

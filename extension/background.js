@@ -94,6 +94,7 @@ const updateLoaded = Promise.all([
   if (s?.pendingUpdate && cmpVer(s.pendingUpdate, EXT_VERSION) > 0) pendingUpdate = s.pendingUpdate;
   if (l?.justUpdated && l.justUpdated.to === EXT_VERSION) justUpdated = l.justUpdated;
   else if (l?.justUpdated) api.storage.local.remove("justUpdated").catch(() => {});
+  renderBadge();
 });
 const updatePayload = () => ({ version: EXT_VERSION, storeInstall: IS_STORE_INSTALL, bridgeVersion, pendingUpdate, justUpdated });
 const pushPopupState = () => api.runtime.sendMessage({
@@ -213,8 +214,14 @@ function setState(status, detail = "") {
   renderBadge();
   pushPopupState();
 }
+function hasUpdateNotice() {
+  if (pendingUpdate && cmpVer(pendingUpdate, EXT_VERSION) > 0) return true;
+  if (state.status === "connected" && bridgeVersion && cmpVer(EXT_VERSION, bridgeVersion) > 0) return true;
+  return false;
+}
+
 function renderBadge() {
-  const badge = pause?.paused ? ["II", "#9a6700"] : share ? ["TAB", "#0b6bcb"] : {
+  const badge = pause?.paused ? ["II", "#9a6700"] : share ? ["TAB", "#0b6bcb"] : hasUpdateNotice() ? ["↑", "#e11d48"] : {
     connected: ["ON", "#1a7f37"], waiting: ["…", "#9a6700"],
     "bad-token": ["KEY", "#b42318"], "no-token": ["KEY", "#b42318"], approval: ["?", "#9a6700"],
   }[state.status];
@@ -363,6 +370,7 @@ api.runtime.onUpdateAvailable?.addListener((details) => {
   if (next && cmpVer(next, EXT_VERSION) > 0) {
     pendingUpdate = next;
     api.storage.session?.set({ pendingUpdate }).catch(() => {});
+    renderBadge();
     sendPauseState();
     pushPopupState();
   }

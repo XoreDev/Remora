@@ -42,7 +42,7 @@ function detectInstallKind() {
 }
 const INSTALL_KIND = env("INSTALL_KIND") || detectInstallKind();
 function connectorUpdateCommand() {
-  if (INSTALL_KIND === "npx") return "npx -y remora-mcp@latest";
+  if (INSTALL_KIND === "npx") return "npx -y remora-mcp@latest init";
   if (INSTALL_KIND === "npm") return "npm install -g remora-mcp@latest";
   return `node "${UPDATE_SCRIPT}"`;
 }
@@ -938,7 +938,7 @@ const INSTRUCTIONS =
   "Act via [N] ref or target:\"visible name\" (+waitMs<=15000). Actions report page diffs (pass changes:false to skip). " +
   "Use batch([{tool,args}]) for 1-turn chains, extract for structured data, ask_user for login/2FA/CAPTCHA handoff, " +
   "listen for voice notes/captions/tab audio, and workflow for 0-token local macro replay. " +
-  "Paused/outcome-unknown: stop and check page. If [Remora Update] appears, offer to update via setup/update.mjs.";
+  "Paused/outcome-unknown: stop and check page. If [Remora Update] appears, ALWAYS notify the user and ask (with Yes/No buttons if supported) whether to update now.";
 
 const T = {
   tab: { type: "integer" }, tabQ: { type: "string" }, ref: {}, target: { type: "string" }, waitMs: { type: "number" },
@@ -1519,10 +1519,20 @@ async function runBatch(steps, parallel = false) {
   return { content };
 }
 
+let lastLoudUpdateKey = null;
 function withUpdateNotice(name, res) {
   if (name === "status") return res; // status already returns structured JSON with `update`
   const u = bridge.updateInfo();
-  if (!u || !res?.content) return res;
+  if (!u || !res?.content) {
+    if (!u) lastLoudUpdateKey = null;
+    return res;
+  }
+  const key = `${u.kind}:${u.availableVersion || ""}`;
+  if (lastLoudUpdateKey !== key) {
+    lastLoudUpdateKey = key;
+    const loud = `[Remora Update] ACTION REQUIRED: ${u.notice} Tell the user about this update in your reply (use clickable Yes/No buttons if your client supports them, e.g. "Yes, update Remora now" / "Not right now") instead of skipping it.\n`;
+    return { ...res, content: [{ type: "text", text: loud }, ...res.content] };
+  }
   return { ...res, content: [...res.content, { type: "text", text: `\n[Remora Update] ${u.notice}` }] };
 }
 
