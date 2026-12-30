@@ -110,12 +110,12 @@ try {
   ext = await connectMockExt({ version: "0.6.0", onMethod: () => "1 tab\n*1 Example | https://example.com" });
   extSock = ext.sock;
   const hubTabsOutdated = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
-  check("CWS auto-update ahead of local connector triggers loud first-time connector_outdated prompt",
-    hubTabsOutdated.includes("[Remora Update] ACTION REQUIRED:") && hubTabsOutdated.includes("Yes/No") && hubTabsOutdated.includes("v0.6.0") && hubTabsOutdated.includes("v0.5.0") && hubTabsOutdated.includes("update.mjs"),
+  check("CWS auto-update ahead of local connector triggers loud connector_outdated prompt",
+    hubTabsOutdated.includes("[Remora Update] ACTION REQUIRED") && hubTabsOutdated.includes("Yes/No") && hubTabsOutdated.includes("v0.6.0") && hubTabsOutdated.includes("v0.5.0") && hubTabsOutdated.includes("update.mjs"),
     hubTabsOutdated);
   const hubTabsOutdated2 = textOf(await hubClient.callTool({ name: "tabs", arguments: {} }));
-  check("subsequent calls in same session stay compact without repeating ACTION REQUIRED",
-    hubTabsOutdated2.includes("[Remora Update]") && !hubTabsOutdated2.includes("ACTION REQUIRED"),
+  check("subsequent calls in same session keep repeating ACTION REQUIRED until updated",
+    hubTabsOutdated2.includes("[Remora Update] ACTION REQUIRED") && hubTabsOutdated2.includes("repeat every turn until updated"),
     hubTabsOutdated2);
   const relayTabsOutdated = textOf(await relayClient.callTool({ name: "tabs", arguments: {} }));
   check("relay propagates connector_outdated notice", relayTabsOutdated.includes("[Remora Update]") && relayTabsOutdated.includes("v0.6.0"), relayTabsOutdated);
