@@ -19,6 +19,7 @@ All notable changes to Remora are documented here. Every release keeps the Chrom
   - **In-Page `get_page_text({ grep })`:** Regex/substring filtering with line context before sending bytes over WebSocket.
   - **Drag Handle Refs & Reorder Diff:** Includes `[draggable="true"]` and `cursor: grab` handles and appends the reordered sibling list after `drag()`.
   - **Clean-DOM Ad Folding:** Automatically skips ad containers (`ins.adsbygoogle`, `[data-ad-slot]`, known ad iframes) in `read_page`.
+  - **Passive Human-Check Detection:** Read-only detection of Cloudflare Turnstile, reCAPTCHA, hCaptcha, Arkose, and AWS WAF gates inside `read_page`, immediately prompting the AI to hand off to the human via `ask_user({ reason: "captcha" })` without touching or bypassing the challenge.
   - **Auto-Surfaced W3C WebMCP Tools:** `read_page` automatically announces declarative `form[toolname]` / `[data-webmcp-tool]` tools so AIs discover deterministic page tools in 0 extra turns.
   - **Rust Canvas Grid & RGB Pixel Probe (`native/src/vision.rs`):** `screenshot({ grid: true })` renders labelled pixel axes in `~12 ms`, plus `probePixel` and `imageDhash` exports.
 - **Live On-Page Visual Presence Overlay (`extension/overlay.js` v3):**

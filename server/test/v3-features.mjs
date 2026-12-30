@@ -140,10 +140,11 @@ try {
     fullNames.has("watch") && fullNames.has("playbook") && askSchema.includes("pick_element"),
     `tools=${fullTools.length} ask_reasons=${askSchema.join(",")}`);
 
-  // 8. Verify Hard-DOM v3 code exports in extension/page.js cleanly parse & export scrollUntil + listOrderOf
+  // 8. Verify Hard-DOM v3 code exports in extension/page.js cleanly parse & export scrollUntil + listOrderOf + passive human-check detection
+  const pageSrc = fs.readFileSync(path.join(ROOT, "extension", "page.js"), "utf8");
   const pageMod = await import(`file:///${path.join(ROOT, "extension", "page.js").replace(/\\/g, "/")}`);
-  check("extension/page.js exports Hard-DOM v3 functions (snapshotPage, pageText, scrollUntil, listOrderOf, webMcpBridge)",
-    typeof pageMod.snapshotPage === "function" && typeof pageMod.pageText === "function" && typeof pageMod.scrollUntil === "function" && typeof pageMod.listOrderOf === "function" && typeof pageMod.webMcpBridge === "function");
+  check("extension/page.js exports Hard-DOM v3 functions and passive human-check detection",
+    typeof pageMod.snapshotPage === "function" && typeof pageMod.pageText === "function" && typeof pageMod.scrollUntil === "function" && typeof pageMod.listOrderOf === "function" && typeof pageMod.webMcpBridge === "function" && pageSrc.includes("[human-check detected:"));
 } catch (e) {
   failures++;
   console.log("FAIL  exception:", e.stack || e.message);

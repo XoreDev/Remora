@@ -473,7 +473,37 @@ export function snapshotPage(opts) {
     }
     if (wm.length) webmcpSummary = `[webmcp] ${wm.length} page tool(s): ${wm.join(" | ")} -> call page_tool(action:"call", name:"...")`;
   }
+  // Passive human-verification gate detection (read-only; never clicks or bypasses):
+  // spots Turnstile, reCAPTCHA, hCaptcha, Arkose, AWS WAF, or Cloudflare interstitials
+  // so the AI immediately hands off to the user via ask_user(reason:"captcha").
+  let captchaNotice = "";
+  if (mode === "text" && !q) {
+    let vendor = "";
+    for (const ifr of document.querySelectorAll("iframe[src], iframe[title]")) {
+      const s = ((ifr.getAttribute("src") || "") + " " + (ifr.getAttribute("title") || "")).toLowerCase();
+      if (/challenges\.cloudflare\.com|turnstile/.test(s)) { vendor = "Cloudflare Turnstile"; break; }
+      if (/google\.com\/recaptcha|recaptcha\/api2\/(anchor|bframe)/.test(s)) { vendor = "reCAPTCHA"; break; }
+      if (/hcaptcha\.com/.test(s)) { vendor = "hCaptcha"; break; }
+      if (/arkoselabs|funcaptcha/.test(s)) { vendor = "Arkose FunCaptcha"; break; }
+      if (/awswaf|captcha\.awswaf/.test(s)) { vendor = "AWS WAF Captcha"; break; }
+    }
+    if (!vendor) {
+      if (document.querySelector(".cf-turnstile, [data-sitekey][class*='turnstile' i], #challenge-stage, #cf-challenge-running")) {
+        vendor = "Cloudflare Turnstile";
+      } else if (document.querySelector(".g-recaptcha, [data-sitekey][class*='recaptcha' i]")) {
+        vendor = "reCAPTCHA";
+      } else if (document.querySelector(".h-captcha, [data-hcaptcha-widget-id]")) {
+        vendor = "hCaptcha";
+      } else if (/just a moment/i.test(document.title || "") && /verify you are human|checking your browser/i.test((document.body?.innerText || "").slice(0, 600))) {
+        vendor = "Cloudflare verification";
+      }
+    }
+    if (vendor) {
+      captchaNotice = `[human-check detected: ${vendor} -> STOP and call ask_user(reason:"captcha", message:"Please complete the ${vendor} verification in the browser.") so the user can complete it]`;
+    }
+  }
   const tail = [
+    captchaNotice,
     webmcpSummary,
     activeDialog && dialogBgCount ? `[background: ${dialogBgCount} elements behind open dialog hidden; scope:"page" to show all]` : "",
     truncated ? "…truncated; narrow it with find" : "",
