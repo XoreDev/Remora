@@ -10,7 +10,7 @@
 import { api, BROWSER, HAS_DEBUGGER, IS_MAC, assertScriptable } from "./platform.js";
 let isMac = IS_MAC;
 api.runtime.getPlatformInfo?.().then((p) => { if (p?.os) isMac = p.os === "mac"; }).catch(() => {});
-import { snapshotPage, collectBoxes, extractPageData, grabInstantCaptions, webMcpBridge, collectPerfMetrics, runA11yAudit, findTarget, checkFastInput, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, markTmpRef, clearTmpRef, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck } from "./page.js";
+import { snapshotPage, collectBoxes, extractPageData, grabInstantCaptions, webMcpBridge, collectPerfMetrics, runA11yAudit, findTarget, checkFastInput, focusedSensitive, dialogArm, dialogDisarm, dialogDisarmAll, restoreDialogs, frameProbe, markTmpRef, clearTmpRef, refCenter, refRect, pageText, setValue, scrollRefIntoView, settle, waitForCondition, resolveRef, watchStart, watchCollect, watchStop, rememberSigs, hitCheck, scrollUntil, listOrderOf } from "./page.js";
 import { domInput, runUserCode, viewportInfo, putFiles, dragPoints, dragDom } from "./dom.js";
 import { clip, shortUrl, tabLine, describeChanges } from "./report.js";
 import { createActivityLog } from "./bg/activity.js";
@@ -297,6 +297,19 @@ async function connect({ manual = false } = {}) {
       pushPopupState();
       return;
     }
+    if (msg.type === "sp_reply") {
+      const waiter = spRpcWaiters.get(msg.id);
+      if (waiter) {
+        spRpcWaiters.delete(msg.id);
+        clearTimeout(waiter.timer);
+        waiter.resolve(msg.error ? { ok: false, error: msg.error } : { ok: true, result: msg.result });
+      }
+      return;
+    }
+    if (msg.type === "sp_event") {
+      api.runtime.sendMessage({ type: "sp_event", event: msg.event }).catch(() => {});
+      return;
+    }
     if (msg.type === "config") {
       if ("nativeFallback" in msg) {
         uxPrefs.nativeFallback = !!msg.nativeFallback;
@@ -404,11 +417,85 @@ api.storage.onChanged.addListener((changes) => {
   if (changes.enabled && changes.enabled.newValue === false) { endAgentSession("Disconnect pressed"); detachAll(); }
   if (CONFIG_KEYS.some((k) => k in changes)) reconnect();
 });
+const spRpcWaiters = new Map();
+let spRpcSeq = 1;
+function sendBridgeSp(type, payload, timeoutMs = 15_000) {
+  return new Promise((resolve) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return resolve({ ok: false, error: "Remora bridge is not connected. Start your AI app or Remora daemon." });
+    }
+    const id = `sp-${spRpcSeq++}`;
+    const timer = setTimeout(() => {
+      spRpcWaiters.delete(id);
+      resolve({ ok: false, error: "Side Panel bridge request timed out." });
+    }, timeoutMs);
+    spRpcWaiters.set(id, { resolve, timer });
+    ws.send(JSON.stringify({ type, id, ...payload }));
+  });
+}
+
+async function pickElementInTab(tabId, message = "Click any element to pick it (Up = parent, Down = child, Esc = cancel)", timeoutMs = 120_000) {
+  await ensureOverlay(tabId);
+  const token = `lens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  await inject(tabId, (p) => window[Symbol.for("remora.overlay")]?.startLens(p), [{ token, message }], undefined, 2500);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(180);
+    const st = await inject(tabId, (t) => window[Symbol.for("remora.overlay")]?.pollLens(t), [token], undefined, 1500).catch(() => ({ status: "gone" }));
+    if (!st || st.status === "waiting") continue;
+    return st;
+  }
+  await inject(tabId, () => window[Symbol.for("remora.overlay")]?.stopLens(), [], undefined, 1000).catch(() => {});
+  return { status: "timeout" };
+}
+
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "getState") {
+  if (msg?.type === "getState" || msg?.type === "get_state") {
     Promise.all([pauseLoaded, shareLoaded, updateLoaded]).then(() => sendResponse({
       ...state, browser: BROWSER, hasDebugger: HAS_DEBUGGER, paused: pause.paused, pausedSince: pause.since, pausedReason: pause.reason, share: shareInfo(), ...updatePayload(),
     }));
+    return true;
+  }
+  if (msg?.type === "set_pause") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
+    setPaused(!!msg.paused, msg.paused ? "Paused from Side Panel." : "").then(() => sendResponse({ ok: true, paused: pause.paused }), (e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === "active_tab") {
+    api.tabs.query({ active: true, currentWindow: true }).then(([t]) => sendResponse(t ? { id: t.id, title: t.title, url: t.url } : null)).catch(() => sendResponse(null));
+    return true;
+  }
+  if (msg?.type === "start_lens") {
+    api.tabs.query({ active: true, currentWindow: true }).then(async ([t]) => {
+      if (!t?.id) return sendResponse({ ok: false, error: "No active tab." });
+      const res = await pickElementInTab(t.id, msg.message);
+      if (res.status === "done" && res.picked) return sendResponse({ ok: true, picked: res.picked });
+      return sendResponse({ ok: false, status: res.status });
+    }).catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === "sp_rpc") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
+    sendBridgeSp("sp_rpc", { method: msg.method, params: msg.params || {} }).then(sendResponse);
+    return true;
+  }
+  if (msg?.type === "sp_run") {
+    if (!String(_sender?.url || "").startsWith(api.runtime.getURL(""))) return sendResponse({ ok: false, error: "unauthorized" });
+    api.tabs.query({ active: true, currentWindow: true }).then(async ([t]) => {
+      let pageContext = "";
+      if (t?.id && /^https?:/i.test(t.url || "")) {
+        const snap = await handlers.read_page({ tabId: t.id, maxChars: 4000 }).catch(() => "");
+        pageContext = String(snap || "").slice(0, 4000);
+      }
+      const res = await sendBridgeSp("sp_run", {
+        runId: msg.runId,
+        agent: msg.agent || "auto",
+        prompt: msg.prompt || "",
+        pageContext,
+        pickedElement: msg.pickedElement || null,
+      }, 10_000);
+      sendResponse(res);
+    }).catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
   }
   if (msg?.type === "share") {
@@ -1530,11 +1617,18 @@ async function ensureOverlay(tabId) {
   await timeout(api.scripting.executeScript({ target: { tabId }, files: ["overlay.js"] }), 2500);
 }
 
-function fireGhostHalo(tab, rect, kind = "click") {
+function fireGhostHalo(tab, rect, kind = "click", label = "") {
   if (!uxPrefs.ghostHalo || !rect || tab?.frameId) return;
   ensureOverlay(tab.id)
-    .then(() => inject(tab.id, (r, k) => window[Symbol.for("remora.overlay")]?.flashHalo(r, k), [rect, kind], undefined, 1500))
+    .then(() => inject(tab.id, (r, k, l) => window[Symbol.for("remora.overlay")]?.flashHalo(r, k, l), [rect, kind, label], undefined, 1500))
     .catch(() => {});
+}
+
+async function setOverlayHidden(tabId, hidden) {
+  await inject(tabId, (h) => {
+    window[Symbol.for("remora.overlay")]?.setHidden?.(h);
+    return true;
+  }, [!!hidden], undefined, 800).catch(() => {});
 }
 
 async function promptInTab(tabId, { badge = "Remora", title = "Needs your approval", message = "", primaryLabel = "Allow once", secondaryLabel = "Cancel", timeoutMs = 120_000, detachCdp = false } = {}) {
@@ -1921,9 +2015,9 @@ const handlers = {
     return tabLine(await waitForLoad(tab.id));
   },
 
-  async get_page_text({ tabId, maxChars = 6000, offset = 0, from = "start" }) {
+  async get_page_text({ tabId, maxChars = 6000, offset = 0, from = "start", grep = null }) {
     const tab = await scriptableTab(tabId);
-    const out = await inject(at(tab), pageText, [maxChars, offset, from === "end"]);
+    const out = await inject(at(tab), pageText, [maxChars, offset, from === "end", grep]);
     return checkInjectionOutput(tab, out);
   },
 
@@ -1990,6 +2084,8 @@ const handlers = {
         else throw e;
       }
     }
+    await setOverlayHidden(tab.id, true);
+    try {
     if (usedDriver === "cdp") {
       const metrics = await cdp(tab.id, "Page.getLayoutMetrics");
       const vv = metrics.cssVisualViewport;
@@ -2076,6 +2172,9 @@ const handlers = {
           data = dataUrl.slice(dataUrl.indexOf(",") + 1);
         }
       } else data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    }
+    } finally {
+      await setOverlayHidden(tab.id, false);
     }
     if (!(await shown(tab))) throw new Error(`Tab ${tab.id} stopped being the visible tab while it was captured (the user switched tabs), so the image was discarded. Try again.`);
     const s = maxWidth > 0 ? Math.min(1, maxWidth / cssW) : 1;
@@ -2514,9 +2613,15 @@ const handlers = {
     }, null, { d, dialog });
   },
 
-  async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, target, waitMs = 0, driver }) {
+  async scroll({ tabId, direction = "down", amount = 3, x, y, coords, ref, target, until = null, maxSteps = 25, waitMs = 0, driver }) {
     const tab0 = await scriptableTab(tabId);
     if (ref == null && target) ref = await resolveTarget(tab0, target, { waitMs });
+    if (until) {
+      const r = await inject(at(tab0), scrollUntil, [{ until: String(until), direction, ref: ref != null ? normRef(ref) : null, maxSteps }], undefined, 15_000);
+      return r?.found
+        ? `scrolled ${direction} ${r.steps} step(s) until "${until}" found → ${r.y}/${r.h}`
+        : `scrolled ${direction} ${r?.steps || 0} step(s); "${until}" not found → ${r?.y || 0}/${r?.h || 0}`;
+    }
     const where = async (pos) => {
       if (pos) return ` → ${pos.y}/${pos.h}`;
       const v = await inject(at(tab0), viewportInfo);
@@ -2587,14 +2692,21 @@ const handlers = {
     if (toRef != null) toRef = (await checkRef(tab, toRef)).ref;
     const where = toRef != null ? `[${lbl(tab, toRef)}]` : `(${Math.round(p.x)}, ${Math.round(p.y)})`;
     return withChanges(tab, changes, async () => {
+      const beforeOrder = await inject(at(tab), listOrderOf, [normRef(ref)]).catch(() => null);
       const pts = await inject(at(tab), dragPoints, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null]);
       if (!pts?.ok) throw new Error(pts?.error || "drag failed");
+      const orderNote = async () => {
+        if (!beforeOrder) return "";
+        const afterOrder = await inject(at(tab), listOrderOf, [normRef(ref)]).catch(() => null);
+        if (!afterOrder || JSON.stringify(beforeOrder) === JSON.stringify(afterOrder)) return "";
+        return ` | order: [${afterOrder.slice(0, 8).join(", ")}]`;
+      };
       // Native HTML drag sources: synthesized drag events (real mouse input would start a browser drag).
       if (d === "dom" || pts.html5) {
         const r = await withTmpRefs(tab, [ref, toRef], ([tmpFrom, tmpTo]) =>
           inject(at(tab), dragDom, [normRef(ref), toRef, p ? p.x : null, p ? p.y : null, tmpFrom, tmpTo], "MAIN", 15_000));
         if (!r?.ok) throw new Error(r?.error || "drag failed");
-        return `dragged [${lbl(tab, ref)}] to ${where} via dom (${r.how}${r.accepted === false ? "; the target didn't accept the drop" : ""})${dt.fallbackNote || ""}`;
+        return `dragged [${lbl(tab, ref)}] to ${where} via dom (${r.how}${r.accepted === false ? "; the target didn't accept the drop" : ""})${await orderNote()}${dt.fallbackNote || ""}`;
       }
       const { from: a, to: b } = pts;
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
@@ -2604,7 +2716,7 @@ const handlers = {
         await sleep(16);
       }
       await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", buttons: 0, clickCount: 1 });
-      return `dragged [${lbl(tab, ref)}] to ${where} via cdp`;
+      return `dragged [${lbl(tab, ref)}] to ${where} via cdp${await orderNote()}`;
     }, null, { d });
   },
 
@@ -2617,6 +2729,15 @@ const handlers = {
   async ask_user({ message, reason = "input", timeoutSec = 300, tabId }) {
     const tab = await scriptableTab(tabId);
     stopTypingPulse(tab.id);
+    if (String(reason).toLowerCase() === "pick_element") {
+      const res = await pickElementInTab(
+        tab.id,
+        String(message || "Click the element you want Remora to target (Up = parent, Down = child, Esc = cancel)"),
+        Math.min(Math.max(Number(timeoutSec) || 120, 10), 300) * 1000,
+      );
+      if (res.status === "done" && res.picked) return JSON.stringify({ ok: true, picked: res.picked });
+      return JSON.stringify({ ok: false, status: res.status || "cancelled" });
+    }
     const labelMap = { login: "Login", "2fa": "2FA", captcha: "Verify", review: "Review", input: "Handoff" };
     const badge = labelMap[String(reason).toLowerCase()] || "Handoff";
     const ans = await promptInTab(tab.id, {
@@ -2936,9 +3057,18 @@ function announce() {
 }
 self.remoraPause = setPaused; // debug hook for the e2e test (the popup is the only real caller)
 self.remoraTriggerCommand = (cmd) => (cmd === "pause-remora" ? setPaused(true, "Paused via keyboard shortcut.") : Promise.resolve(null));
-// Global hotkeys: Alt+Shift+P strictly pauses; Alt+Shift+L toggles audio listening on the active tab.
+// Global hotkeys: Alt+Shift+P strictly pauses; Alt+Shift+L toggles audio listening; Alt+Shift+E starts Target Lens.
 api.commands?.onCommand?.addListener((cmd) => {
   if (cmd === "pause-remora") setPaused(true, "Paused via keyboard shortcut.").catch(() => {});
+  if (cmd === "pick-element") {
+    api.tabs.query({ active: true, currentWindow: true }).then(async ([t]) => {
+      if (!t?.id) return;
+      const res = await pickElementInTab(t.id);
+      if (res.status === "done" && res.picked) {
+        api.runtime.sendMessage({ type: "lens_picked", picked: res.picked }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
   if (cmd === "listen-tab" && api.tabCapture?.getMediaStreamId) {
     api.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
       if (!t?.id) return;

@@ -2,6 +2,36 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
+## [3.0.0] - 2026-12-30
+
+### Added
+- **In-Browser Remora Side Panel (`sidepanel.html` + `sidepanel.js`, Firefox `sidebar_action` + Chromium `sidePanel`):**
+  - Chat directly inside Chrome, Opera GX, Brave, Edge, Vivaldi, or Firefox using any local coding agent CLI you already have (`claude`, `codex`, `agy`, `cursor`, `gemini`, `opencode`) or local **Ollama** (`server/agent-runner.mjs`) with zero API keys and zero cloud relay.
+  - Built-in **Watchers** and **Playbook** tabs, live Pause (`Alt+Shift+P`) that hard-aborts active runs immediately, and 1-click **Open Side Panel** button in the popup.
+- **Target Lens ("Point & Pick", `Alt+Shift+E`):**
+  - Hover reticle piercing Shadow DOM (`ArrowUp` widens to parent, `ArrowDown` narrows to child, `Esc` cancels) with capture-phase click blocking so clicking a page button while picking never triggers the site.
+  - Works in **both** the Side Panel composer AND externally from any MCP client via `ask_user({ reason: "pick_element" })`.
+- **`REMORA_TOOLSET=nano` (2-Tool Ultra-Compact MCP Mode):**
+  - Exposes just `browser` + `batch` at **234 schema tokens/turn** (**-93%** vs `full` 3,578 tokens/turn; `core` is 1,526 tokens/turn, -57%). Supported in `remora init --profile nano`.
+- **Hard-DOM Engine v3 & Rust Canvas Vision:**
+  - **Same-Name Row Disambiguation:** Repeated buttons/links/checkboxes (`"Reply"`, `"Delete"`, `"Add to cart"`) automatically include their parent row/card context (`(@ "...")`).
+  - **In-Page Virtualized List Scrolling (`scroll({ until })`):** Strides scrollable lists or pages in-page until target text renders without burning extra LLM turns.
+  - **In-Page `get_page_text({ grep })`:** Regex/substring filtering with line context before sending bytes over WebSocket.
+  - **Drag Handle Refs & Reorder Diff:** Includes `[draggable="true"]` and `cursor: grab` handles and appends the reordered sibling list after `drag()`.
+  - **Clean-DOM Ad Folding:** Automatically skips ad containers (`ins.adsbygoogle`, `[data-ad-slot]`, known ad iframes) in `read_page`.
+  - **Auto-Surfaced W3C WebMCP Tools:** `read_page` automatically announces declarative `form[toolname]` / `[data-webmcp-tool]` tools so AIs discover deterministic page tools in 0 extra turns.
+  - **Rust Canvas Grid & RGB Pixel Probe (`native/src/vision.rs`):** `screenshot({ grid: true })` renders labelled pixel axes in `~12 ms`, plus `probePixel` and `imageDhash` exports.
+- **Live On-Page Visual Presence Overlay (`extension/overlay.js` v3):**
+  - Smooth crimson focus frame, gliding action cursor dot, and auto-fading bottom-right status pill (`"Remora · Clicking ... · Alt+Shift+P pause"`), automatically hidden during `screenshot()` captures so screenshots remain pixel-clean.
+- **Zero-Token Scheduled Page Watchers (`watch` tool + `server/watchers.mjs`):**
+  - Daemon-driven background watchers using Rust perceptual `dHash` or text SHA-256 diffing: burns **0 LLM tokens** while unchanged and reports concise added/removed diffs only when a page actually changes.
+- **Per-Domain Playbooks (`playbook` tool + `server/playbooks.mjs`):**
+  - Value-free human-editable Markdown playbooks (`~/.remora/playbooks/<domain>.md`) automatically surfaced as a 1-line `[playbook <domain>]` hint in `read_page`.
+- **Reproducible Benchmark Harness & Trust Artifacts:**
+  - Added `bench/hard-suite.mjs`, `docs/benchmarks/remora-v3-bench.svg`, root `LICENSE` (MIT), `SECURITY.md`, and 1-line `install.ps1` / `install.sh` installers.
+
+---
+
 ## [2.0.1] - 2026-12-30
 
 ### Improved

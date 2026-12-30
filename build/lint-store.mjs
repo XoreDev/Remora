@@ -44,7 +44,7 @@ for (const perm of manifest.permissions || []) {
 }
 
 // 3. Required extension files exist
-for (const f of ["background.js", "page.js", "dom.js", "report.js", "overlay.js", "recorder.js", "audio-hook.js", "offscreen.html", "offscreen.js", "popup.html", "popup.js", "bg/activity.js", "bg/shield.js"]) {
+for (const f of ["background.js", "page.js", "dom.js", "report.js", "overlay.js", "recorder.js", "audio-hook.js", "offscreen.html", "offscreen.js", "popup.html", "popup.js", "sidepanel.html", "sidepanel.js", "bg/activity.js", "bg/shield.js"]) {
   assert(`extension/${f} exists`, fs.existsSync(path.join(EXT, f)));
 }
 
@@ -66,7 +66,7 @@ const brandSpam = /\((?:[^)]*,\s*){3,}[^)]*\)/.test(desc);
 assert("manifest description free of keyword-stuffing brand lists", !brandSpam, desc);
 
 // 6. Safari & Firefox target hygiene (zero Chromium-only permissions or offscreen files)
-const CHROMIUM_ONLY = ["debugger", "tabGroups", "tabCapture", "offscreen"];
+const CHROMIUM_ONLY = ["debugger", "tabGroups", "tabCapture", "offscreen", "sidePanel"];
 for (const target of ["safari", "firefox"]) {
   const dir = path.join(REPO, "dist", target);
   const m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));

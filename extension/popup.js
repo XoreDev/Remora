@@ -214,6 +214,17 @@ $("grant").onclick = async () => {
   renderGrant();
 };
 
+if ($("openSidePanel") && api.sidePanel?.open) {
+  $("openSidePanel").hidden = false;
+  $("openSidePanel").onclick = async () => {
+    const [t] = await api.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    if (t?.windowId) {
+      await api.sidePanel.open({ windowId: t.windowId }).catch(() => {});
+      window.close();
+    }
+  };
+}
+
 // Theme picker (THEMES, applyTheme and detectBrowserTheme come from theme.js). Applies and saves right away.
 {
   const sel = $("theme");

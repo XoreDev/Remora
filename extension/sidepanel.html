@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remora Side Panel</title>
+<style>
+  :root {
+    --bg: #0c0c0f;
+    --surface: #141419;
+    --surface2: #1c1c24;
+    --line: #272733;
+    --fg: #f4f4f6;
+    --muted: #9a9aa8;
+    --accent: #e11d48;
+    --accent-soft: rgba(225, 29, 72, 0.16);
+    --green: #22c55e;
+    --blue: #38bdf8;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+  .dot.paused { background: #f59e0b; }
+  .head-actions { display: flex; align-items: center; gap: 6px; }
+  select, input, textarea, button {
+    font: inherit; color: var(--fg); background: var(--surface2);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  select, input { padding: 6px 8px; }
+  button { padding: 6px 10px; cursor: pointer; font-weight: 600; transition: filter 120ms ease; }
+  button:hover:not(:disabled) { filter: brightness(1.12); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-ghost { background: var(--surface2); color: var(--fg); }
+  .btn-lens { border-color: rgba(56, 189, 248, 0.5); color: #bae6fd; }
+  nav.tabs {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--surface);
+  }
+  nav.tabs button {
+    background: transparent; border-color: transparent; color: var(--muted);
+    padding: 6px 4px; font-size: 12px;
+  }
+  nav.tabs button.active { background: var(--surface2); border-color: var(--line); color: var(--fg); }
+  .pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
+  .pane.active { display: flex; }
+  .feed { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .empty {
+    margin: auto; text-align: center; max-width: 280px; color: var(--muted);
+    display: grid; gap: 8px; font-size: 12px;
+  }
+  .empty strong { color: var(--fg); font-size: 14px; }
+  .msg {
+    padding: 9px 11px; border-radius: var(--radius); white-space: pre-wrap; word-break: break-word;
+    font-size: 12.5px; line-height: 1.5; border: 1px solid var(--line);
+  }
+  .msg.user { background: var(--accent-soft); border-color: rgba(225, 29, 72, 0.35); align-self: flex-end; max-width: 92%; }
+  .msg.ai { background: var(--surface); align-self: stretch; }
+  .msg.err { background: rgba(180, 35, 24, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
+  .msg-meta { font-size: 10.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .composer {
+    border-top: 1px solid var(--line); padding: 10px 12px; background: var(--surface);
+    display: grid; gap: 8px;
+  }
+  .chip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 9px; border-radius: 8px; font-size: 11.5px;
+    background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
+  }
+  .chip button { padding: 2px 6px; font-size: 11px; background: transparent; border: 0; color: #bae6fd; }
+  textarea#prompt { width: 100%; min-height: 54px; max-height: 140px; resize: vertical; padding: 8px 10px; }
+  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .section { padding: 12px; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 10px 12px; display: grid; gap: 8px;
+  }
+  .card h3 { margin: 0; font-size: 12.5px; }
+  .muted { color: var(--muted); font-size: 11.5px; margin: 0; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row > * { flex: 1; }
+  .w-item {
+    background: var(--surface2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; display: grid; gap: 5px;
+  }
+  .w-title { font-weight: 600; font-size: 12px; display: flex; justify-content: space-between; gap: 6px; }
+  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+  textarea#pbEditor { width: 100%; min-height: 240px; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; padding: 10px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span id="dot" class="dot"></span>
+      <span id="brandStatus">Remora</span>
+    </div>
+    <div class="head-actions">
+      <select id="agentSelect" title="Local AI backend (zero API key)"></select>
+      <button id="pauseBtn" class="btn-ghost" title="Pause Remora immediately (Alt+Shift+P)">Pause</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="active" data-tab="chat">Chat</button>
+    <button data-tab="watchers">Watchers</button>
+    <button data-tab="playbook">Playbook</button>
+  </nav>
+
+  <section id="pane-chat" class="pane active">
+    <div id="feed" class="feed">
+      <div class="empty">
+        <strong>Your AI inside your real browser</strong>
+        <span>Runs on the local CLI or Ollama you already have. No cloud, no API key, no extra plan.</span>
+        <span>Press <b>Lens</b> (or Alt+Shift+E) to point at any element on the page.</span>
+      </div>
+    </div>
+    <div class="composer">
+      <div id="pickedChip" class="chip" hidden>
+        <span id="pickedLabel"></span>
+        <button id="pickedClear" type="button" title="Clear selection">x</button>
+      </div>
+      <textarea id="prompt" placeholder="Ask Remora to read, click, fill, compare tabs, or automate this page..."></textarea>
+      <div class="comp-row">
+        <button id="lensBtn" class="btn-lens" type="button" title="Point at an element on this page (Alt+Shift+E)">Target Lens</button>
+        <div class="row" style="flex:0 0 auto;">
+          <button id="stopBtn" class="btn-ghost" type="button" hidden>Stop</button>
+          <button id="sendBtn" class="btn-primary" type="button">Send</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pane-watchers" class="pane">
+    <div class="section">
+      <div class="card">
+        <h3>Zero-Token Page Watcher</h3>
+        <p class="muted">Checks on a schedule using local Rust dHash or text diff. Burns 0 AI tokens until something actually changes.</p>
+        <input id="wName" type="text" placeholder="Watcher name (e.g. deploy-status)">
+        <input id="wUrl" type="text" placeholder="https://...">
+        <div class="row">
+          <select id="wInterval">
+            <option value="60">Every 1 min</option>
+            <option value="300" selected>Every 5 min</option>
+            <option value="900">Every 15 min</option>
+            <option value="3600">Every 1 hour</option>
+          </select>
+          <select id="wMode">
+            <option value="text" selected>Text diff (0-token)</option>
+            <option value="visual">Visual dHash (Rust)</option>
+          </select>
+        </div>
+        <button id="wAddBtn" class="btn-primary" type="button">Add Watcher</button>
+      </div>
+      <div id="wList" class="card">
+        <h3>Active Watchers</h3>
+        <p class="muted" id="wEmpty">No watchers configured yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="pane-playbook" class="pane">
+    <div class="section">
+      <div class="card">
+        <h3 id="pbDomain">Domain Playbook</h3>
+        <p class="muted">Value-free structural tips, WebMCP tools, and workflow names for this site. Stored locally in ~/.remora/playbooks/.</p>
+        <textarea id="pbEditor" placeholder="# Playbook&#10;&#10;## Notes&#10;- Add domain tips or quirks here..."></textarea>
+        <div class="row">
+          <button id="pbReload" class="btn-ghost" type="button">Reload</button>
+          <button id="pbSave" class="btn-primary" type="button">Save Playbook</button>
+        </div>
+        <p id="pbStatus" class="muted"></p>
+      </div>
+    </div>
+  </section>
+</div>
+<script src="sidepanel.js"></script>
+</body>
+</html>

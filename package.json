@@ -1,6 +1,6 @@
 {
   "name": "remora-mcp",
-  "version": "2.0.1",
+  "version": "3.0.0",
   "type": "module",
   "description": "Private localhost MCP server and CLI that lets your AI assistant work inside your real browser (Chrome, Opera GX, Brave, Edge, Firefox, Safari).",
   "main": "server/index.mjs",
@@ -17,6 +17,9 @@
     "server/workflows.mjs",
     "server/pdf.mjs",
     "server/native.mjs",
+    "server/agent-runner.mjs",
+    "server/watchers.mjs",
+    "server/playbooks.mjs",
     "server/stt_worker.py",
     "server/package.json",
     "setup/init.mjs",
@@ -28,7 +31,9 @@
     "setup/browsers.mjs",
     "README.md",
     "CHANGELOG.md",
-    "PRIVACY.md"
+    "PRIVACY.md",
+    "LICENSE",
+    "SECURITY.md"
   ],
   "keywords": [
     "mcp",

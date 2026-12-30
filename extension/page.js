@@ -43,7 +43,8 @@ export function snapshotPage(opts) {
   const INTERACTIVE =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
     '[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],' +
-    '[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+    '[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],' +
+    '[draggable="true"],[aria-grabbed],[onclick],[tabindex]:not([tabindex="-1"])';
   const CONTENT = "h1,h2,h3,h4,h5,h6,p,li,td,th,label,img[alt],figcaption,blockquote,pre";
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const vw = innerWidth, vh = innerHeight;
@@ -192,10 +193,22 @@ export function snapshotPage(opts) {
     }
   }
 
+  const isAdNoise = (el) => {
+    if (el.id === "__remora_overlay_host") return true;
+    const tag = el.tagName;
+    if (tag === "INS" && (el.classList.contains("adsbygoogle") || el.hasAttribute("data-ad-slot"))) return true;
+    if (tag === "IFRAME") {
+      const src = (el.getAttribute("src") || "").toLowerCase();
+      if (/googlesyndication|doubleclick|adnxs|taboola|outbrain|amazon-adsystem/.test(src)) return true;
+    }
+    if (el.hasAttribute("data-google-query-id") || el.hasAttribute("data-ad-slot")) return true;
+    return false;
+  };
   const visit = (root) => {
     if (!root) return;
     if (root.nodeType === 1) {
-      const isInter = root.matches(INTERACTIVE);
+      if (isAdNoise(root)) return;
+      const isInter = root.matches(INTERACTIVE) || (root.hasAttribute("data-drag-handle") || (root.childElementCount <= 2 && getComputedStyle(root).cursor === "grab"));
       if (isInter) {
         if (activeDialog && !activeDialog.contains(root)) { dialogBgCount++; }
         else { inter.add(root); nodes.push(root); }
@@ -236,12 +249,19 @@ export function snapshotPage(opts) {
     for (let p = el.parentElement; p; p = p.parentElement) if (foldedLandmarks.has(p)) return p;
     return null;
   };
-  const cardHeadingOf = (el) => {
+  const rowContextOf = (el) => {
     for (let p = el.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) {
       const h = p.querySelector("h1,h2,h3,h4,[data-testid*='title' i],[class*='title' i]");
       if (h && h !== el && !h.contains(el)) {
         const t = clean(h.innerText || h.textContent);
-        if (t && t.length >= 3 && t.length <= 80) return t.slice(0, 48);
+        if (t && t.length >= 2 && t.length <= 80) return t.slice(0, 44);
+      }
+      if (p.matches("tr, li, article, [role=row], [role=listitem], [class*='comment' i], [class*='item' i], [class*='card' i]")) {
+        const own = clean(p.innerText || p.textContent);
+        if (own && own.length >= 3) {
+          const stripped = clean(own.replace(nameOf(el), ""));
+          if (stripped && stripped.length >= 2) return stripped.slice(0, 44);
+        }
       }
     }
     return "";
@@ -312,8 +332,8 @@ export function snapshotPage(opts) {
       }
       if (value) bare = line + rest;
       line += value + rest;
-      if (mode === "text" && role === "button" && name) {
-        dupNameCounts.set(name, (dupNameCounts.get(name) || 0) + 1);
+      if (mode === "text" && (role === "button" || role === "link" || role === "checkbox") && name) {
+        dupNameCounts.set(`${role}|${name}`, (dupNameCounts.get(`${role}|${name}`) || 0) + 1);
       }
     } else {
       const text = el.tagName === "IMG" ? el.alt : clean(el.innerText);
@@ -360,9 +380,9 @@ export function snapshotPage(opts) {
       }
     }
     flushAnon();
-    // Duplicate-label spatial disambiguation (e.g. 5 identical "Add to cart" buttons in a product grid).
-    if (mode === "text" && item.el && item.role === "button" && item.name && (dupNameCounts.get(item.name) || 0) >= 2) {
-      const ctx = cardHeadingOf(item.el);
+    // Duplicate-label spatial & row disambiguation (e.g. repeated "Reply"/"Delete"/"Add to cart" buttons).
+    if (mode === "text" && item.el && (item.role === "button" || item.role === "link" || item.role === "checkbox") && item.name && (dupNameCounts.get(`${item.role}|${item.name}`) || 0) >= 2) {
+      const ctx = rowContextOf(item.el);
       if (ctx && !line.includes(ctx)) {
         line += ` (@ "${ctx}")`;
         if (bare) bare += ` (@ "${ctx}")`;
@@ -438,7 +458,23 @@ export function snapshotPage(opts) {
     return `${head}\nsince the last read_page:\n` + [...added.map((l) => "+ " + l), ...removed.map((l) => "- " + l)].join("\n");
   }
   window.__remoraLastSnap = { lines, bares };
+  // Auto-surface declarative W3C WebMCP tools (form[toolname], [data-webmcp-tool]) right in read_page
+  // so AIs discover deterministic page tools in 0 extra turns.
+  let webmcpSummary = "";
+  if (mode === "text" && !q) {
+    const wm = [];
+    for (const f of document.querySelectorAll("form[toolname], [data-webmcp-tool]")) {
+      const tn = f.getAttribute("toolname") || f.getAttribute("data-webmcp-tool");
+      if (!tn) continue;
+      const params = [...f.querySelectorAll("input[name], select[name], textarea[name]")].map((i) => i.name).slice(0, 8);
+      const desc = clean(f.getAttribute("tooldescription") || f.getAttribute("aria-label") || "").slice(0, 60);
+      wm.push(`${tn}(${params.join(", ")})${desc ? ` "${desc}"` : ""}`);
+      if (wm.length >= 6) break;
+    }
+    if (wm.length) webmcpSummary = `[webmcp] ${wm.length} page tool(s): ${wm.join(" | ")} -> call page_tool(action:"call", name:"...")`;
+  }
   const tail = [
+    webmcpSummary,
     activeDialog && dialogBgCount ? `[background: ${dialogBgCount} elements behind open dialog hidden; scope:"page" to show all]` : "",
     truncated ? "…truncated; narrow it with find" : "",
     moreMatches ? `+${moreMatches} more matches; use a more specific query` : "",
@@ -710,8 +746,8 @@ export function refRect(ref) {
 }
 
 // Main content as text, in pages of maxChars. Without <main>/<article>, page chrome (nav, header,
-// footer, aside) is left out. Open Shadow DOM text is included too.
-export function pageText(maxChars, offset, fromEnd) {
+// footer, aside) is left out. Open Shadow DOM text is included too. Optional `grep` filters lines in-page.
+export function pageText(maxChars, offset, fromEnd, grep) {
   const skip = "nav,header,footer,aside,[role=navigation],[role=banner],[role=contentinfo],script,style,noscript";
   const root = document.querySelector("article") || document.querySelector("main") || document.querySelector("[role=main]");
   const hasShadow = (el) => {
@@ -769,6 +805,24 @@ export function pageText(maxChars, offset, fromEnd) {
     text = [...(document.body?.children || [])].filter((c) => !c.matches(skip)).map((c) => c.innerText || "").join("\n");
   }
   text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (grep) {
+    const rawLines = text.split("\n");
+    let re = null;
+    try { re = new RegExp(String(grep), "i"); } catch { re = null; }
+    const needle = String(grep).toLowerCase();
+    const keep = new Set();
+    for (let i = 0; i < rawLines.length; i++) {
+      const hit = re ? re.test(rawLines[i]) : rawLines[i].toLowerCase().includes(needle);
+      if (hit) {
+        if (i > 0) keep.add(i - 1);
+        keep.add(i);
+        if (i + 1 < rawLines.length) keep.add(i + 1);
+      }
+    }
+    const matched = [...keep].sort((a, b) => a - b).map((i) => rawLines[i]);
+    const joined = matched.join("\n").slice(0, maxChars);
+    return `${document.title} | ${location.href}\n[grep "${grep}": ${matched.length} line(s) matched]\n\n${joined || "(no matching lines)"}`;
+  }
   // The newest part of chats and feeds is at the end.
   if (fromEnd) {
     const part = text.slice(-maxChars);
@@ -1853,4 +1907,79 @@ export function runA11yAudit() {
     bySeverity,
     issues,
   };
+}
+
+// In-page virtualized/container scroller (v3.0): strides through a scrollable container or document
+// until `until` text appears or the bottom/top is reached, without burning extra LLM turns.
+export async function scrollUntil({ until, direction = "down", ref = null, maxSteps = 25 } = {}) {
+  const reg = window[Symbol.for("remora.refs")];
+  let scroller = null;
+  if (ref != null) {
+    const el = reg?.byId.get(String(ref))?.deref?.();
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      const st = getComputedStyle(cur);
+      if (/(auto|scroll|overlay)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 8) {
+        scroller = cur;
+        break;
+      }
+    }
+  }
+  if (!scroller) {
+    const docScroll = (document.scrollingElement || document.documentElement);
+    if (docScroll.scrollHeight > innerHeight + 20) scroller = docScroll;
+    else {
+      let best = null, bestArea = 0;
+      for (const el of document.querySelectorAll("div, main, section, ul, ol, [role=list], [role=listbox], [role=grid]")) {
+        const st = getComputedStyle(el);
+        if (!/(auto|scroll|overlay)/.test(st.overflowY)) continue;
+        if (el.scrollHeight <= el.clientHeight + 20) continue;
+        const r = el.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area > bestArea) { bestArea = area; best = el; }
+      }
+      scroller = best || docScroll;
+    }
+  }
+  let re = null;
+  try { re = new RegExp(String(until), "i"); } catch { re = null; }
+  const needle = String(until || "").toLowerCase();
+  const hasMatch = () => {
+    const txt = (scroller.innerText || document.body?.innerText || "");
+    return re ? re.test(txt) : txt.toLowerCase().includes(needle);
+  };
+  if (hasMatch()) return { found: true, steps: 0, y: Math.round(scroller.scrollTop), h: Math.round(scroller.scrollHeight) };
+  const dir = direction === "up" ? -1 : 1;
+  const stride = Math.max(180, Math.round((scroller.clientHeight || innerHeight) * 0.8));
+  let steps = 0;
+  let stuck = 0;
+  for (let i = 0; i < Math.min(Math.max(1, maxSteps), 60); i++) {
+    const prev = scroller.scrollTop;
+    scroller.scrollTop = prev + dir * stride;
+    steps++;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise((r) => setTimeout(r, 45));
+    if (hasMatch()) return { found: true, steps, y: Math.round(scroller.scrollTop), h: Math.round(scroller.scrollHeight) };
+    if (Math.abs(scroller.scrollTop - prev) < 2) {
+      stuck++;
+      if (stuck >= 2) break;
+    } else stuck = 0;
+  }
+  return { found: false, steps, y: Math.round(scroller.scrollTop), h: Math.round(scroller.scrollHeight) };
+}
+
+// Captures sibling text order around a dragged ref so drag() can report the new reordered list.
+export function listOrderOf(ref) {
+  const reg = window[Symbol.for("remora.refs")];
+  const el = reg?.byId.get(String(ref))?.deref?.();
+  if (!el || !el.isConnected) return null;
+  let item = el;
+  for (let p = el, i = 0; p && i < 4; p = p.parentElement, i++) {
+    if (p.parentElement && p.parentElement.children.length >= 2 && p.parentElement.children.length <= 30) {
+      const sameTag = [...p.parentElement.children].filter((c) => c.tagName === p.tagName).length;
+      if (sameTag >= 2) { item = p; break; }
+    }
+  }
+  const parent = item.parentElement;
+  if (!parent || parent.children.length < 2 || parent.children.length > 30) return null;
+  return [...parent.children].map((c) => (c.innerText || c.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40)).filter(Boolean);
 }

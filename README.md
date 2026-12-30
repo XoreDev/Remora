@@ -2,15 +2,23 @@
 
 *Your AI rides along in your real browser.*
 
-[Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Privacy](PRIVACY.md)
+[Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) · [npm (`remora-mcp`)](https://www.npmjs.com/package/remora-mcp) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/XoreDev/Remora/releases) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [MIT License](LICENSE)
 
 Like a remora riding with a shark, Remora lets your AI assistant work inside the browser you already use, with your existing tabs, logins, bookmarks, extensions, and local files, over a private, paired `127.0.0.1` connection.
 
 ```
-MCP client ──stdio──▶ npx remora-mcp (MCP) ──ws://127.0.0.1:17345──▶ extension (your browser)
+Side Panel / MCP client ──▶ npx remora-mcp (Node + Rust napi-rs) ──ws://127.0.0.1:17345──▶ extension (your browser)
 ```
 
-> **Latest: v2.0.0 (JS + Rust Hybrid):** Optional `napi-rs` Rust native engine (zero-model `15 ms` local OS OCR, SIMD WebP + `diff:"crop"` up to -95% vision tokens, opt-in Native OS fallback for `chrome://` & Chrome Web Store with Yes/No AI button prompts, zero-`ffmpeg` audio decoding, Rust PDF with `pageRange`, 0-CPU download watcher) + Token Engine v2 (`core` profile -48% session tokens, dialog-first focus isolation, anonymous icon collapsing, auto-diff, spill-to-disk) + faster adaptive action settle. Zero new Chrome Web Store permissions. See the full [CHANGELOG.md](CHANGELOG.md).
+> **Latest: v3.0.0 (Side Panel, Target Lens, `nano` 234-Token MCP, Hard-DOM v3 & 0-Token Watchers):** In-browser **Remora Side Panel** running any local agent CLI you already have (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or local Ollama with zero API keys), **Target Lens (`Alt+Shift+E`)** point-and-pick for both Side Panel and MCP, **`REMORA_TOOLSET=nano`** (2 tools, **234 schema tokens/turn**, -93% vs full), **Live Visual Overlay** with screenshot auto-masking, **Hard-DOM v3** (same-name button row disambiguation, virtualized `scroll({ until })`, in-page `get_page_text({ grep })`, drag reorder diff, clean-DOM ad folding, Rust `12 ms` canvas grid & RGB pixel probe), auto-surfaced **W3C WebMCP** tools, **Zero-Token Scheduled Watchers**, and **Per-Domain Playbooks**. See [CHANGELOG.md](CHANGELOG.md).
+
+## Measured Benchmarks (Reproducible)
+
+<p align="center">
+  <img src="docs/benchmarks/remora-v3-bench.svg" alt="Remora v3.0 Measured Token and Rust Native Benchmarks" width="790">
+</p>
+
+Run `node bench/hard-suite.mjs` on your own machine to reproduce every number (`bench/results.json`).
 
 ## What You Can Use Remora For
 
@@ -47,7 +55,15 @@ Because Remora runs inside your real browser with native file uploads, compact D
 
 1. **Install the extension** from the [Chrome Web Store](https://chromewebstore.google.com/detail/remora/hbhofgellmolddhpibhohbhggljnjodg) and pin **Remora** to your toolbar.
 2. **Add the Remora MCP server (one command, no `git clone` needed):**
-   - **Auto-configure Claude Desktop, Cursor, Antigravity & Windsurf:**
+   - **Windows PowerShell 1-line installer:**
+     ```powershell
+     irm https://raw.githubusercontent.com/XoreDev/Remora/master/install.ps1 | iex
+     ```
+   - **macOS / Linux 1-line installer:**
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/XoreDev/Remora/master/install.sh | sh
+     ```
+   - **Or directly via `npx` (auto-updates on restart):**
      ```bash
      npx -y remora-mcp@latest init
      ```

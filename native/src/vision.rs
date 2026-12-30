@@ -309,6 +309,166 @@ pub fn process_screenshot_bytes(raw_bytes: &[u8], opts: VisionOptions) -> std::r
     })
 }
 
+#[napi(object)]
+pub struct PixelProbeResult {
+    pub x: u32,
+    pub y: u32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+    pub hex: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[napi(object)]
+pub struct GridResult {
+    pub data_base64: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub step_px: u32,
+}
+
+// Crisp 3x5 bitmap font for pixel coordinate labels (0-9) without external font dependencies.
+fn draw_digit(img: &mut RgbaImage, ox: i32, oy: i32, d: u8, fg: image::Rgba<u8>) {
+    const GLYPHS: [[u8; 5]; 10] = [
+        [0b111, 0b101, 0b101, 0b101, 0b111], // 0
+        [0b010, 0b110, 0b010, 0b010, 0b111], // 1
+        [0b111, 0b001, 0b111, 0b100, 0b111], // 2
+        [0b111, 0b001, 0b111, 0b001, 0b111], // 3
+        [0b101, 0b101, 0b111, 0b001, 0b001], // 4
+        [0b111, 0b100, 0b111, 0b001, 0b111], // 5
+        [0b111, 0b100, 0b111, 0b101, 0b111], // 6
+        [0b111, 0b001, 0b001, 0b010, 0b010], // 7
+        [0b111, 0b101, 0b111, 0b101, 0b111], // 8
+        [0b111, 0b101, 0b111, 0b001, 0b111], // 9
+    ];
+    let g = GLYPHS[(d as usize) % 10];
+    let (w, h) = img.dimensions();
+    for (ry, row) in g.iter().enumerate() {
+        for rx in 0..3 {
+            if (row >> (2 - rx)) & 1 == 1 {
+                let px = ox + rx;
+                let py = oy + ry as i32;
+                if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                    img.put_pixel(px as u32, py as u32, fg);
+                }
+            }
+        }
+    }
+}
+
+fn draw_number_badge(img: &mut RgbaImage, ox: i32, oy: i32, val: u32) {
+    let s = val.to_string();
+    let bw = (s.len() as i32) * 4 + 3;
+    let bh = 9;
+    let (w, h) = img.dimensions();
+    for dy in 0..bh {
+        for dx in 0..bw {
+            let px = ox + dx;
+            let py = oy + dy;
+            if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                img.put_pixel(px as u32, py as u32, image::Rgba([15, 23, 42, 225]));
+            }
+        }
+    }
+    for (i, ch) in s.bytes().enumerate() {
+        if ch.is_ascii_digit() {
+            draw_digit(img, ox + 2 + (i as i32) * 4, oy + 2, ch - b'0', image::Rgba([248, 250, 252, 255]));
+        }
+    }
+}
+
+pub fn overlay_grid_bytes(raw: &[u8], step_px: u32) -> std::result::Result<GridResult, String> {
+    let img = image::load_from_memory(raw).map_err(|e| format!("decode error: {e}"))?;
+    let mut rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let step = step_px.clamp(25, 400);
+    let blend = |p: image::Rgba<u8>| -> image::Rgba<u8> {
+        image::Rgba([
+            ((p[0] as u16 * 55 + 225 * 45) / 100) as u8,
+            ((p[1] as u16 * 55 + 29 * 45) / 100) as u8,
+            ((p[2] as u16 * 55 + 72 * 45) / 100) as u8,
+            255,
+        ])
+    };
+    let mut x = step;
+    while x < w {
+        for y in 0..h {
+            let p = *rgba.get_pixel(x, y);
+            rgba.put_pixel(x, y, blend(p));
+        }
+        draw_number_badge(&mut rgba, (x as i32) + 2, 2, x);
+        x += step;
+    }
+    let mut y = step;
+    while y < h {
+        for x in 0..w {
+            let p = *rgba.get_pixel(x, y);
+            rgba.put_pixel(x, y, blend(p));
+        }
+        draw_number_badge(&mut rgba, 2, (y as i32) + 2, y);
+        y += step;
+    }
+    let (encoded, mime) = encode_image(&rgba, "auto", 82)?;
+    Ok(GridResult {
+        data_base64: B64.encode(&encoded),
+        mime_type: mime.to_string(),
+        width: w,
+        height: h,
+        step_px: step,
+    })
+}
+
+#[napi]
+pub fn overlay_grid(base64_input: String, step_px: Option<u32>) -> Result<GridResult> {
+    let raw = B64
+        .decode(base64_input.as_bytes())
+        .map_err(|e| Error::from_reason(format!("invalid base64 image: {e}")))?;
+    overlay_grid_bytes(&raw, step_px.unwrap_or(100)).map_err(Error::from_reason)
+}
+
+#[napi]
+pub fn probe_pixel(base64_input: String, x: u32, y: u32) -> Result<PixelProbeResult> {
+    let raw = B64
+        .decode(base64_input.as_bytes())
+        .map_err(|e| Error::from_reason(format!("invalid base64 image: {e}")))?;
+    let img = image::load_from_memory(&raw)
+        .map_err(|e| Error::from_reason(format!("decode error: {e}")))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return Err(Error::from_reason("empty image"));
+    }
+    let cx = x.min(w - 1);
+    let cy = y.min(h - 1);
+    let p = rgba.get_pixel(cx, cy);
+    Ok(PixelProbeResult {
+        x: cx,
+        y: cy,
+        r: p[0],
+        g: p[1],
+        b: p[2],
+        a: p[3],
+        hex: format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]),
+        width: w,
+        height: h,
+    })
+}
+
+#[napi]
+pub fn image_dhash(base64_input: String) -> Result<String> {
+    let raw = B64
+        .decode(base64_input.as_bytes())
+        .map_err(|e| Error::from_reason(format!("invalid base64 image: {e}")))?;
+    let img = image::load_from_memory(&raw)
+        .map_err(|e| Error::from_reason(format!("decode error: {e}")))?;
+    let dhash = compute_dhash(&img);
+    Ok(format!("{dhash:016x}"))
+}
+
 #[napi]
 pub fn process_screenshot(base64_input: String, opts: Option<VisionOptions>) -> Result<VisionResult> {
     let raw = B64
@@ -371,5 +531,20 @@ mod tests {
         assert!(r2.cropped, "small button update must produce a diff crop");
         assert!(r2.width < 300 && r2.height < 200, "cropped patch should be tiny: {}x{}", r2.width, r2.height);
         assert!(r2.changed_pct.unwrap_or(0.0) > 0.5 && r2.changed_pct.unwrap_or(100.0) < 5.0);
+    }
+
+    #[test]
+    fn test_overlay_grid_and_probe_pixel() {
+        let png = make_png(400, 300, Some((100, 80, 50, 50)));
+        let b64 = B64.encode(&png);
+        let px = probe_pixel(b64.clone(), 120, 100).unwrap();
+        assert_eq!(px.hex, "#e0112b");
+        assert_eq!(px.width, 400);
+        let grid = overlay_grid(b64.clone(), Some(100)).unwrap();
+        assert_eq!(grid.width, 400);
+        assert_eq!(grid.height, 300);
+        assert_eq!(grid.step_px, 100);
+        let h = image_dhash(b64).unwrap();
+        assert_eq!(h.len(), 16);
     }
 }

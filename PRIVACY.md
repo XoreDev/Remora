@@ -76,6 +76,7 @@ All used only for requests from your connected AI app:
 | `tabGroups` (Chromium) | Put the AI's tabs in a "Remora" group. |
 | `tabCapture` (Chromium) | Capture audio from a single tab only when you explicitly press "Listen to this tab" (or Alt+Shift+L) for local transcription. |
 | `offscreen` (Chromium) | Process user-approved tab audio in a hidden MV3 offscreen document while keeping playback audible in your speakers. |
+| `sidePanel` (Chromium) | Show Remora's local-only Side Panel workspace (chat with your local CLI/Ollama, Target Lens, zero-token Watchers, and value-free domain Playbooks). |
 
 ## Children
 

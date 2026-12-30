@@ -10,8 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = path.join(root, "extension");
 const base = JSON.parse(fs.readFileSync(path.join(src, "manifest.json"), "utf8"));
 
-// Firefox and Safari: no debugger, tabGroups, tabCapture or offscreen APIs.
-const CHROMIUM_ONLY_PERMS = new Set(["debugger", "tabGroups", "tabCapture", "offscreen"]);
+// Firefox and Safari: no debugger, tabGroups, tabCapture, offscreen or sidePanel APIs.
+const CHROMIUM_ONLY_PERMS = new Set(["debugger", "tabGroups", "tabCapture", "offscreen", "sidePanel"]);
 const CHROMIUM_ONLY_FILES = new Set(["offscreen.html", "offscreen.js"]);
 const withoutChromiumOnly = (perms) => perms.filter((p) => !CHROMIUM_ONLY_PERMS.has(p));
 const stripChromiumCommands = (cmds) => {
@@ -28,11 +28,12 @@ const targets = {
   // "key" fixes the Chromium extension ID for unpacked loads (the same ID wherever the folder is); the
   // other browsers have their own ids.
   firefox: (m) => {
-    const { minimum_chrome_version, key, ...rest } = m;
+    const { minimum_chrome_version, key, side_panel, ...rest } = m;
     return {
       ...rest,
       permissions: withoutChromiumOnly(m.permissions),
       commands: stripChromiumCommands(m.commands),
+      sidebar_action: { default_panel: "sidepanel.html", default_title: "Remora" },
       // Firefox MV3 has no extension service workers; it runs background scripts as an event page.
       background: { scripts: ["background.js"], type: "module" },
       content_security_policy: LOCAL_WS_CSP,
@@ -42,7 +43,7 @@ const targets = {
     };
   },
   safari: (m) => {
-    const { minimum_chrome_version, key, ...rest } = m;
+    const { minimum_chrome_version, key, side_panel, ...rest } = m;
     return {
       ...rest,
       permissions: withoutChromiumOnly(m.permissions),

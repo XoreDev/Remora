@@ -24,6 +24,9 @@ import { createChatAutopilot } from "./chat-loop.mjs";
 import { createWorkflowEngine } from "./workflows.mjs";
 import { extractPdfText } from "./pdf.mjs";
 import { getNative } from "./native.mjs";
+import { createAgentRunner } from "./agent-runner.mjs";
+import { createWatcherEngine } from "./watchers.mjs";
+import { createPlaybookEngine } from "./playbooks.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SELF), "..");
@@ -107,7 +110,7 @@ function resolveToolsetProfile() {
   if (!prof) {
     try { prof = String(JSON.parse(fs.readFileSync(path.join(DIR, "config.json"), "utf8")).toolset || "").toLowerCase(); } catch {}
   }
-  return prof === "core" || prof === "dev" ? prof : "full";
+  return prof === "nano" || prof === "core" || prof === "dev" ? prof : "full";
 }
 const TOOLSET_PROFILE = resolveToolsetProfile();
 
@@ -461,6 +464,10 @@ class Bridge {
         if (info) {
           if (!!msg.paused !== !!info.paused) log(msg.paused ? "paused by the user" : "resumed by the user");
           info.paused = !!msg.paused;
+          if (info.paused) {
+            autopilot.stopAll("paused by user");
+            agentRunner.stopAll("Paused by user (Alt+Shift+P).");
+          }
           const was = info.share?.tabId, now = msg.share?.tabId;
           if (was !== now) log(now ? `the user shares only tab ${now} (${msg.share.host}), read-only` : "sharing ended");
           info.share = msg.share || null;
@@ -489,6 +496,49 @@ class Bridge {
         } catch (e) {
           log("workflow_save error:", e.message);
         }
+        return;
+      }
+      if (role === "extension" && msg.type === "sp_rpc") {
+        const reply = (payload) => {
+          if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "sp_reply", id: msg.id, ...payload }));
+        };
+        (async () => {
+          try {
+            const p = msg.params || {};
+            if (msg.method === "__sp_agents") return reply({ result: await agentRunner.detectAgents(!!p.force) });
+            if (msg.method === "__sp_stop") return reply({ result: { stopped: p.runId ? agentRunner.stop(p.runId) : agentRunner.stopAll("Stopped by user.") } });
+            if (msg.method === "__sp_watchers") {
+              if (p.action === "add") return reply({ result: watcherEngine.add(p) });
+              if (p.action === "remove") return reply({ result: watcherEngine.remove(p.id) });
+              if (p.action === "pause") return reply({ result: watcherEngine.setPaused(p.id, !!p.paused) });
+              if (p.action === "check") return reply({ result: await runWatcherCheck(p.id) });
+              return reply({ result: watcherEngine.list() });
+            }
+            if (msg.method === "__sp_playbook") {
+              if (p.action === "save") return reply({ result: playbookEngine.save(p.domain, p) });
+              if (p.action === "remove") return reply({ result: playbookEngine.remove(p.domain) });
+              if (p.action === "list") return reply({ result: playbookEngine.list() });
+              return reply({ result: playbookEngine.get(p.domain) });
+            }
+            reply({ error: `Unknown side-panel method: ${msg.method}` });
+          } catch (e) {
+            reply({ error: e.message || String(e) });
+          }
+        })();
+        return;
+      }
+      if (role === "extension" && msg.type === "sp_run") {
+        if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "sp_reply", id: msg.id, result: { started: true, runId: msg.runId } }));
+        agentRunner.run({
+          runId: msg.runId,
+          agent: msg.agent || "auto",
+          prompt: msg.prompt || "",
+          pageContext: msg.pageContext || "",
+          pickedElement: msg.pickedElement || null,
+          onEvent: (event) => {
+            if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "sp_event", event }));
+          },
+        }).catch(() => {});
         return;
       }
       if (role === "extension") this.#onExtResponse(msg, sock.gen);
@@ -893,8 +943,48 @@ const workflowEngine = createWorkflowEngine({
     return r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
   },
 });
+const agentRunner = createAgentRunner({ log });
+const watcherEngine = createWatcherEngine({ dir: DIR, getNative, log });
+const playbookEngine = createPlaybookEngine({ dir: DIR });
+
+async function fetchWatcherSnapshot(w) {
+  if (w.mode === "visual") {
+    const tabRes = await bridge.call("tabs", { action: "create", url: w.url, active: false });
+    const tabId = Number(String(tabRes || "").match(/\b(\d+)\b/)?.[1] || 0);
+    if (!tabId) return null;
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      const shot = await bridge.call("screenshot", { tabId, force: true });
+      return { imageBase64: shot?.data || "" };
+    } finally {
+      await bridge.call("tabs", { action: "close", tabId }).catch(() => {});
+    }
+  }
+  // Fast zero-tab HTTP fetch for text watchers (0 browser disruption, 0 LLM tokens).
+  const res = await fetch(w.url, { redirect: "follow", signal: AbortSignal.timeout(12_000) });
+  const html = await res.text();
+  const stripped = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, "\n");
+  return { text: stripped };
+}
+
+async function runWatcherCheck(id) {
+  const w = watcherEngine.list().find((x) => x.id === id);
+  if (!w) throw new Error(`Watcher "${id}" not found`);
+  const snap = await fetchWatcherSnapshot(w);
+  return watcherEngine.evaluateSnapshot(id, snap);
+}
+
 for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => { autopilot.stopAll(sig); audioEngine.shutdown(); process.exit(0); });
+  process.on(sig, () => {
+    watcherEngine.stopLoop();
+    agentRunner.stopAll(sig);
+    autopilot.stopAll(sig);
+    audioEngine.shutdown();
+    process.exit(0);
+  });
 }
 
 if (process.argv.includes("--daemon")) {
@@ -927,6 +1017,9 @@ if (process.argv.includes("--daemon")) {
   };
   process.on("uncaughtException", (e) => log("uncaught:", e.stack || e.message));
   await bridge.startDaemon();
+  watcherEngine.startLoop(fetchWatcherSnapshot, (w, res) => {
+    log(`watcher change [${w.id}]: ${w.url} (${res.diff?.kind || "changed"})`);
+  });
   // Keep the process alive forever; the WebSocket server holds the event loop open.
   await new Promise(() => {});
 }
@@ -960,12 +1053,12 @@ const TOOLS = [
   ["read_page", "Compact [N] refs (nav/dialog/icon folded). scope:page|filter:all|diff:auto|true|false.",
     obj({ ...tabSel, scope: { enum: ["viewport", "page"] }, filter: { enum: ["interactive", "all"] }, diff: { type: ["boolean", "string"] }, maxChars: T.num }), A_READ_WEB],
   ["find", "Search page elements.", obj({ query: T.str, ...tabSel }, ["query"]), A_READ_WEB],
-  ["get_page_text", "Page text (6000 chars; from:end).",
-    obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] } }), A_READ_WEB],
+  ["get_page_text", "Page text (6000 chars; from:end; grep:regex).",
+    obj({ ...tabSel, offset: T.num, maxChars: T.num, from: { enum: ["start", "end"] }, grep: T.str }), A_READ_WEB],
   ["extract", "Structured data: products|table|article|chat|links|forms|pdf (pageRange, ocr). urls[] runs in parallel.",
     obj({ kind: { enum: ["products", "table", "article", "chat", "links", "forms", "pdf"] }, maxItems: T.num, pageRange: T.str, ocr: T.bool, urls: { type: "array", items: T.str }, keepTabs: T.bool, ...tabSel }), A_READ_WEB],
-  ["screenshot", "Tab WebP/JPEG (896px); annotate:[N] badges; fullPage; diff:true|\"crop\"; ocr:true (text+xy, ~90% fewer tokens).",
-    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, format: { enum: ["auto", "webp", "jpeg"] }, annotate: T.bool, fullPage: T.bool, diff: { type: ["boolean", "string"] }, ocr: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
+  ["screenshot", "Tab WebP/JPEG (896px); annotate:[N]; grid:true (px axes); fullPage; diff:true|\"crop\"; ocr:true (~90% fewer tokens).",
+    obj({ ...tabSel, ref: T.ref, target: T.target, waitMs: T.waitMs, maxWidth: T.num, quality: T.num, format: { enum: ["auto", "webp", "jpeg"] }, annotate: T.bool, grid: T.bool, gridStep: T.num, fullPage: T.bool, diff: { type: ["boolean", "string"] }, ocr: T.bool, force: T.bool, focus: T.bool }), A_READ_WEB],
   ["click", "Click ref, target, or x/y.",
     obj({ ...at, button: { enum: ["left", "right", "middle"] }, clickCount: T.num, modifiers: T.str }), A_ACT],
   ["hover", "Hover ref, target, or x/y.", obj({ ...at }), A_NAV],
@@ -974,8 +1067,8 @@ const TOOLS = [
   ["typing", "Live typing indicator: start|stop|pulse.",
     obj({ action: { enum: ["start", "stop", "pulse"] }, ref: T.ref, target: T.target, maxMs: T.num, ...tabSel }), A_ACT],
   ["key", 'Press keys ("Enter", "ctrl+a Backspace").', obj({ keys: T.str, repeat: T.num, ...tabSel }, ["keys"]), A_ACT],
-  ["scroll", "Scroll direction or ref into view.",
-    obj({ ...at, direction: { enum: ["up", "down", "left", "right", "top", "bottom"] }, amount: T.num }), A_NAV],
+  ["scroll", "Scroll direction, ref into view, or until:'text' (virtualized lists).",
+    obj({ ...at, direction: { enum: ["up", "down", "left", "right", "top", "bottom"] }, amount: T.num, until: T.str, maxSteps: T.num }), A_NAV],
   ["form_input", "Set input/select/checkbox value.",
     obj({ ref: T.ref, target: T.target, waitMs: T.waitMs, value: { type: ["string", "number", "boolean"] }, ...tabSel }, ["value"]), A_ACT],
   ["drag", "Drag ref onto ref or x/y.", obj({ ref: T.ref, to: T.ref, x: T.num, y: T.num, ...tabSel }, ["ref"]), A_ACT],
@@ -984,8 +1077,8 @@ const TOOLS = [
   ["javascript", "Run JS in page.", obj({ code: T.str, ...tabSel }, ["code"]), A_ACT],
   ["page_tool", "List or call WebMCP page tools.",
     obj({ action: { enum: ["list", "call"] }, name: T.str, args: { type: "object" }, ...tabSel }), A_ACT],
-  ["ask_user", "In-tab handoff banner (login/2FA/CAPTCHA/review) or apply user-approved native_fallback toggle.",
-    obj({ message: T.str, reason: { enum: ["login", "2fa", "captcha", "review", "input", "native_fallback"] }, enableNativeFallback: T.bool, timeoutSec: T.num, ...tabSel }, ["message"]), A_NAV],
+  ["ask_user", "In-tab handoff banner (login/2FA/CAPTCHA/review), Target Lens (pick_element), or native_fallback toggle.",
+    obj({ message: T.str, reason: { enum: ["login", "2fa", "captcha", "review", "input", "pick_element", "native_fallback"] }, enableNativeFallback: T.bool, timeoutSec: T.num, ...tabSel }, ["message"]), A_NAV],
   ["console_messages", "Recorded tab console logs.",
     obj({ ...tabSel, onlyErrors: T.bool, pattern: T.str, limit: T.num, clear: T.bool }), A_READ_WEB],
   ["network", "Recorded tab requests (id=body).",
@@ -1000,19 +1093,40 @@ const TOOLS = [
     obj({ steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) }, parallel: T.bool }, ["steps"]), A_ACT],
   ["workflow", "0-token local macros: save|run|list|delete.",
     obj({ action: { enum: ["save", "run", "list", "delete"] }, name: T.str, description: T.str, steps: { type: "array", items: obj({ tool: T.str, args: { type: "object" } }, ["tool"]) }, vars: { type: "object" }, ...tabSel }, ["action"]), A_ACT],
+  ["watch", "0-token scheduled page watchers (Rust dHash / text diff): add|list|check|pause|remove.",
+    obj({ action: { enum: ["add", "list", "check", "pause", "remove"] }, id: T.str, name: T.str, url: T.str, intervalSec: T.num, mode: { enum: ["text", "visual"] }, paused: T.bool, prompt: T.str }, ["action"]), A_ACT],
+  ["playbook", "Value-free per-domain playbooks (~/.remora/playbooks/): get|save|list|remove.",
+    obj({ action: { enum: ["get", "save", "list", "remove"] }, domain: T.str, notes: T.str, raw: T.str, webmcp: { type: "array", items: T.str }, workflows: { type: "array", items: T.str }, landmarks: { type: "array", items: T.str } }, ["action"]), A_ACT],
   ["chat_autopilot", "Sub-2s local chat loop (Ollama/API).",
     obj({ action: { enum: ["start", "status", "stop"] }, tabId: T.tab, tab: T.tabQ, target: T.target, persona: T.str, context: T.str, firstMessage: T.str, idleTimeoutSec: T.num, maxTurns: T.num, minDelayMs: T.num, autoTyping: T.bool, autoListen: T.bool, splitBubbles: T.bool, stopKeywords: { type: "array", items: T.str }, provider: { enum: ["auto", "ollama", "gemini", "groq", "openai"] }, model: T.str, baseUrl: T.str, apiKey: T.str }, ["action"]), A_ACT],
 ].map(([name, description, inputSchema, annotations]) => ({ name, description, inputSchema, annotations }));
 
-// MCP Toolset Profiles (v2.0): REMORA_TOOLSET=core|dev|full (or ~/.remora/config.json {"toolset":"core"}).
+// MCP Toolset Profiles (v3.0): REMORA_TOOLSET=nano|core|dev|full (or ~/.remora/config.json {"toolset":"nano"}).
+// "nano" exposes just 2 tools (browser + batch, ~420 schema tokens/turn = -85% vs full).
 // "core" trims per-turn schema overhead by ~55% (~1,700+ tokens saved on EVERY turn) while keeping full backwards-compat as default.
+const NANO_TOOLS = [
+  {
+    name: "browser",
+    description:
+      "Unified Remora browser tool. action: status|tabs|navigate|read_page|find|get_page_text|extract|" +
+      "screenshot|click|hover|type|key|scroll|form_input|drag|upload|javascript|page_tool|ask_user|listen|wait|devtools|workflow|watch.",
+    inputSchema: obj({
+      action: T.str,
+      params: { type: "object" },
+    }, ["action"]),
+    annotations: A_ACT,
+  },
+  TOOLS.find((t) => t.name === "batch"),
+];
 const CORE_TOOL_SET = new Set(["status", "tabs", "navigate", "read_page", "find", "extract", "screenshot", "click", "type", "key", "scroll", "batch", "ask_user"]);
 const DEV_TOOL_SET = new Set([...CORE_TOOL_SET, "console_messages", "network", "devtools", "javascript", "wait"]);
-const ACTIVE_TOOLS = TOOLSET_PROFILE === "core"
-  ? TOOLS.filter((t) => CORE_TOOL_SET.has(t.name))
-  : TOOLSET_PROFILE === "dev"
-    ? TOOLS.filter((t) => DEV_TOOL_SET.has(t.name))
-    : TOOLS;
+const ACTIVE_TOOLS = TOOLSET_PROFILE === "nano"
+  ? NANO_TOOLS
+  : TOOLSET_PROFILE === "core"
+    ? TOOLS.filter((t) => CORE_TOOL_SET.has(t.name))
+    : TOOLSET_PROFILE === "dev"
+      ? TOOLS.filter((t) => DEV_TOOL_SET.has(t.name))
+      : TOOLS;
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const CHANGE_TOOLS = new Set(["click", "hover", "type", "key", "form_input", "upload", "drag"]);
 
@@ -1119,9 +1233,32 @@ function readUploads(paths) {
 const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
 
 async function runTool(name, args) {
+  if (name === "browser") {
+    const action = String(args?.action || "").trim();
+    if (!action) throw new Error("browser requires action (e.g. read_page, click, type, navigate, screenshot)");
+    if (action === "browser") throw new Error("browser cannot call browser");
+    const topRest = Object.fromEntries(Object.entries(args || {}).filter(([k]) => k !== "action" && k !== "params"));
+    const inner = args?.params && typeof args.params === "object" ? { ...topRest, ...args.params } : topRest;
+    return runTool(action, inner);
+  }
   if (!TOOL_NAMES.has(name)) throw new Error(`Unknown tool ${name}`);
   if (name === "status") return text(await bridge.call("__status"));
   if (name === "batch") return runBatch(args.steps, !!args.parallel);
+  if (name === "watch") {
+    if (args.action === "add") return text(watcherEngine.add(args));
+    if (args.action === "list") return text(watcherEngine.list());
+    if (args.action === "remove") return text(watcherEngine.remove(args.id));
+    if (args.action === "pause") return text(watcherEngine.setPaused(args.id, !!args.paused));
+    if (args.action === "check") return text(await runWatcherCheck(args.id));
+    throw new Error("watch action must be add, list, check, pause, or remove");
+  }
+  if (name === "playbook") {
+    if (args.action === "get") return text(playbookEngine.get(args.domain));
+    if (args.action === "save") return text(playbookEngine.save(args.domain, args));
+    if (args.action === "list") return text(playbookEngine.list());
+    if (args.action === "remove") return text(playbookEngine.remove(args.domain));
+    throw new Error("playbook action must be get, save, list, or remove");
+  }
   if (name === "extract" && Array.isArray(args.urls) && args.urls.length) {
     return runParallelExtract(args);
   }
@@ -1140,7 +1277,11 @@ async function runTool(name, args) {
     const extArgs = { ...args, diff: args.diff === true };
     try {
       const r = await bridge.call("read_page", extArgs);
-      return text(args.diff === true ? r : applyAutoReadDiff(args, r));
+      let out = args.diff === true ? r : applyAutoReadDiff(args, r);
+      const urlMatch = typeof out === "string" ? out.match(/^[^\n]*\|\s*(https?:\/\/\S+)/) : null;
+      const pbHint = urlMatch ? playbookEngine.hintFor(urlMatch[1]) : "";
+      if (pbHint && !out.includes("[playbook ")) out = `${out}\n${pbHint}`;
+      return text(out);
     } catch (e) {
       const msg = String(e?.message || e);
       if (/Cannot control browser-internal page/i.test(msg)) {
@@ -1298,6 +1439,18 @@ async function runTool(name, args) {
           } else if (vr.changedPct != null) {
             nativeNote = ` | diff: ${vr.changedPct}% changed`;
           }
+        }
+      } catch {}
+    }
+    if (args.grid && imgData && nat.available && typeof nat.binding.overlayGrid === "function") {
+      try {
+        const gr = nat.binding.overlayGrid(imgData, args.gridStep || 100);
+        if (gr?.dataBase64) {
+          imgData = gr.dataBase64;
+          mimeType = gr.mimeType || mimeType;
+          outW = gr.width;
+          outH = gr.height;
+          nativeNote += ` | grid ${gr.stepPx}px`;
         }
       } catch {}
     }

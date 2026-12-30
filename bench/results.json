@@ -1,0 +1,38 @@
+{
+  "generatedAt": "2026-12-30T19:36:44.710Z",
+  "toolsets": {
+    "nano": {
+      "profile": "nano",
+      "toolCount": 2,
+      "schemaTokens": 234
+    },
+    "core": {
+      "profile": "core",
+      "toolCount": 13,
+      "schemaTokens": 1526
+    },
+    "dev": {
+      "profile": "dev",
+      "toolCount": 18,
+      "schemaTokens": 2122
+    },
+    "full": {
+      "profile": "full",
+      "toolCount": 30,
+      "schemaTokens": 3578
+    }
+  },
+  "savings": {
+    "nanoVsFullPct": 93,
+    "coreVsFullPct": 57
+  },
+  "vision": {
+    "available": true,
+    "fullTokens": 714,
+    "cropTokens": 33,
+    "diffCropSavingsPct": 95,
+    "gridMs": 12,
+    "gridSize": "896x597",
+    "pixelHex": "#e11d48"
+  }
+}
