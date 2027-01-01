@@ -2,6 +2,15 @@
 
 All notable changes to Remora are documented here. Every release keeps the Chromium, Firefox, Safari (`Remora.app`), and Node MCP/CLI connector locked to one unified version.
 
+## [3.1.1] - 2027-01-02
+
+### Changed
+- **Chrome Web Store Listing & Search Discoverability:** Updated extension name to `Remora - AI Browser Agent & MCP`, tightened the manifest summary (`124` chars, policy-clean), and refreshed `docs/store/listing.md` for v3.1 capabilities (AI Side Panel, voice dictation, Target Lens, local MCP bridge, Watchers, and Playbooks).
+- **Leaner MCP Tool Schemas (`server/index.mjs`):** Tightened redundant tool description prose across all 30 MCP tools (`~3,578` -> `~3,426` est. JSON tokens, saving ~152 tokens per turn while keeping every parameter intact).
+- **Package & Repo Discoverability:** Expanded `package.json` npm keywords and GitHub repository topics for browser-agent and MCP clients.
+
+---
+
 ## [3.1.0] - 2026-12-30
 
 ### Added
